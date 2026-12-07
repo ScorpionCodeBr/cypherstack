@@ -1,0 +1,133 @@
+# CypherStack — The Uncensorable Substack
+
+[![License: MIT](https://img.shields.io/github/license/ScorpionCodeBr/cypherstack-uncensorable-substack)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/ScorpionCodeBr/cypherstack-uncensorable-substack)](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/stargazers)
+[![CI](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/actions/workflows/ci.yml/badge.svg)](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/actions/workflows/ci.yml)
+
+**A Substack no one can shut down.** Writers publish under a cryptographic
+key, not a name. Readers follow authors by public key, not by account.
+Volunteer nodes around the world store and replicate every post, so a
+post survives its author, its origin node, and any attempt to delete it.
+
+> **Ideas are not crimes. Anonymity is a shield, not a mask.**
+> **No one should be attacked for an idea itself.**
+
+No company. No central server. No accounts. No logs. No global takedown
+switch. Just keys, hashes, and volunteers.
+
+- 📜 **[Read the Manifesto](docs/MANIFESTO.md)** — why this exists.
+- 📐 **[Protocol Spec](docs/SPEC.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Decentralized DB](docs/DECENTRALIZED_DB.md)**
+- 🕶️ **[Anonymity & Threat Model](docs/ANONYMITY.md)** — honest limits included.
+- ⚖️ **[Jurisdiction Model](docs/JURISDICTION.md)** — no centre to seize.
+- 🗺️ **[Roadmap](ROADMAP.md)** — what v0.2, v0.3, and v1.0 add.
+
+## How it works — in 3 steps
+
+1. **Create an identity.** One click generates an Ed25519 keypair in your
+   browser. Your public key is your pseudonym (`anon-e9e23c048349`). No
+   name, no email, no account — the private key never leaves your device.
+2. **Write and sign.** Your post is signed locally and published to a
+   volunteer node as a content-addressed document (`cs1-<sha256>`). The
+   node can verify it; it cannot edit it.
+3. **The network remembers.** Volunteer nodes gossip the post to each
+   other. Even if you go offline — even if the first node disappears —
+   readers still read your post from any other node.
+
+```text
+author (key only) ──sign──► volunteer node ──gossip──► volunteer nodes worldwide
+                                                              │
+reader ◄── verified post ─────────────────────────────────────┘
+```
+
+## Try it (under 5 minutes)
+
+Requires Python 3.10+ (and Node.js 20+ only if you want the frontend).
+
+```bash
+git clone https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack.git
+cd cypherstack-uncensorable-substack
+
+# 1. Run the tests and the end-to-end demo
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pytest tests/ -v
+.venv/bin/python scripts/demo.py
+
+# 2. Run a volunteer node
+.venv/bin/python scripts/run_node.py --name my-node --port 8777
+
+# 3. Run the frontend (in another terminal)
+cd frontend && npm install && npm run dev   # http://localhost:5173
+```
+
+The demo proves the core promise in one run:
+
+```text
+1. Anonymous author creates an identity (locally, in seconds)
+2. Author publishes a signed post to one volunteer node
+3. Post replicates across 3 volunteer nodes (gossip sync)
+4. Author and origin node go offline
+5. Reader still reads the post from a surviving node
+6. A new node joins late — it never saw the author, yet serves the post
+7. Tamper check: a forged copy is rejected by every node
+
+DEMO PASSED
+The idea outlived its author, its origin node, and a forgery attempt.
+```
+
+## Run a volunteer node
+
+You are the infrastructure. One command, no account, no logs:
+
+```bash
+.venv/bin/python scripts/run_node.py --name node-berlin --port 8777 \
+    --peer http://<another-node>:8777
+```
+
+See the [operator guide](docs/DECENTRALIZED_DB.md#6-volunteer-node-operator-guide).
+A node is tiny — a spare laptop, a VPS, a Raspberry Pi is enough. The
+network needs *many* small nodes more than a few big ones.
+
+## What v0.1 is — and is not
+
+| v0.1 has | v0.1 does NOT have |
+| -------- | ------------------ |
+| Anonymous Ed25519 identities, local key storage | Paid subscriptions (design only — see `docs/SPEC.md` §8) |
+| Signed, content-addressed posts (SHA-256 CID) | Comments, likes, private messages |
+| Volunteer nodes with gossip replication | Global search index |
+| Reader feed with follow / block, client-side filters | Tor onion-service support (Tor-friendly by design; see Roadmap) |
+| React frontend + Python reference library, both tested | Any central server, account, or log |
+
+**Status:** v0.1, research-grade. 25 Python tests passing; the frontend
+production build passes. The protocol is implemented in Python and in
+TypeScript, but it has not had an independent security review yet —
+see [`ROADMAP.md`](ROADMAP.md).
+
+**Honest limits:** CypherStack does not protect against endpoint
+compromise, writing-style fingerprinting, or a global passive
+adversary — and plain-HTTP node traffic in v0.1 is observable, so use
+Tor when that matters. Read
+[`docs/ANONYMITY.md`](docs/ANONYMITY.md) before relying on it for
+anything high-stakes.
+
+## Contribute — in 3 steps
+
+1. **Run it.** Follow "Try it" above and run the demo. If anything
+   fails or confuses you, that is already a useful issue.
+2. **Pick a starter task.** See [`GOOD_FIRST_ISSUES.md`](GOOD_FIRST_ISSUES.md)
+   — small, well-scoped tasks with acceptance criteria and exact file
+   pointers. No permission needed; no account required.
+3. **Open a pull request.** One change per PR, tests included, English
+   only. Full rules: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+You can also help without code: run a node, write a post, review the
+protocol, break it and tell us how. See
+[`CONTRIBUTING.md`](CONTRIBUTING.md) for all the ways in.
+
+## Security
+
+Found a flaw? See [`SECURITY.md`](SECURITY.md) for how to report it
+responsibly. Do not open a public issue for a vulnerability.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
