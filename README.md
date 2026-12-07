@@ -1,3 +1,5 @@
+![CypherStack logo](assets/logo.png)
+
 # CypherStack — The Uncensorable Substack
 
 [![License: MIT](https://img.shields.io/github/license/ScorpionCodeBr/cypherstack-uncensorable-substack)](LICENSE)
