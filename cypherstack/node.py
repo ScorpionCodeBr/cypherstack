@@ -26,6 +26,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import URLError
 
+from .directory import PeerDirectory
 from .post import Post
 from .store import ContentStore
 
@@ -63,6 +64,33 @@ class VolunteerNode:
         base_url = base_url.rstrip("/")
         if base_url not in self.peers and base_url != self.base_url:
             self.peers.append(base_url)
+
+    def load_directory(self, directory: PeerDirectory,
+                       now: int | None = None) -> int:
+        """Adopt the peers from a signed directory. Returns peers added.
+
+        The directory is verified first (signature, expiry, well-formed
+        URLs); a directory that fails verification adds nothing. Trust
+        in the *maintainer* is the operator's decision — this method
+        only checks that the list really came from them, unaltered.
+        """
+        if not directory.verify(now):
+            return 0
+        added = 0
+        for peer in directory.peer_urls:
+            if peer not in self.peers and peer != self.base_url:
+                self.peers.append(peer)
+                added += 1
+        return added
+
+    def load_directory_json(self, raw: str, now: int | None = None) -> int:
+        """Load a directory from its JSON text. Returns peers added (0 if
+        the JSON is malformed or the directory fails verification)."""
+        try:
+            directory = PeerDirectory.from_json(raw)
+        except (ValueError, KeyError, json.JSONDecodeError):
+            return 0
+        return self.load_directory(directory, now)
 
     @property
     def base_url(self) -> str:
