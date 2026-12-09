@@ -47,7 +47,11 @@ Replication is deliberately boring:
 
 1. Each node keeps a list of peer URLs (configured by the operator).
 2. Every round (default 60 s), a node asks each peer: "what CIDs do
-   you have?" (`GET /posts`).
+   you have?" (`GET /posts`). A `ws://` / `wss://` peer instead runs
+   one WebSocket exchange (`GET /gossip`) that carries the whole
+   round in both directions at once — and a peer may subscribe to
+   receive new posts pushed live the moment they are published; see
+   `docs/WEBSOCKET_GOSSIP.md`.
 3. For each CID it lacks, it fetches the post (`GET /post/<cid>`) and
    stores it — **only after verifying the signature and the hash**.
    A malicious or buggy peer cannot inject a forgery; it is dropped
@@ -68,8 +72,12 @@ Properties:
 ## 4. Pinning and redundancy
 
 - **Pinning is automatic**: every post a node receives is stored on
-  disk until the operator deletes it. There is no expiry, no garbage
-  collection, no "unpopular posts get dropped" in v0.1.
+  disk until the operator deletes it. By default there is no expiry
+  and no garbage collection — but an operator MAY set an explicit
+  pruning policy (age, post count, or disk budget) to keep a small
+  node running forever; pruned posts are archived first and never
+  leave the network, only this node's disk. See
+  `docs/STORAGE_PRUNING.md`.
 - **Redundancy is the durability strategy.** A post with 1 copy is
   fragile; with 10 copies across 10 countries it is effectively
   permanent. The health of the network is measured in copies, not
@@ -104,7 +112,9 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 Options: `--data` (storage directory, default `./data`),
 `--sync-every` (gossip interval in seconds, default 60),
-`--peer` (repeatable).
+`--peer` (repeatable), and the pruning flags `--max-posts`,
+`--max-age-days`, `--max-bytes-mb`, `--pin-cid`, `--pin-author`,
+`--archive-dir` (see `docs/STORAGE_PRUNING.md`).
 
 ### What you are (and are not) responsible for
 
@@ -122,7 +132,10 @@ Options: `--data` (storage directory, default `./data`),
 
 ### Hardening (recommended)
 
-- Put TLS in front (reverse proxy) and publish the `https://` URL.
+- Put TLS in front (reverse proxy) or serve HTTPS directly — see
+  `docs/TLS.md` for the full guide, with a copy-paste Caddyfile and
+  nginx config. A node bound to a public address without TLS warns at
+  startup; the traffic is readable by anyone on the path.
 - Run behind Tor as an onion service if your jurisdiction makes that
   safer for you — the protocol is plain HTTP with no cookies, so it
   works unchanged.
@@ -142,9 +155,15 @@ needs a few big ones.
 - A post is only as durable as its number of copies. A post nobody
   replicated is a post one disk failure away from gone. Replication
   needs volunteers — run a node.
-- Nodes see which CIDs are requested over plain HTTP in v0.1. Readers
-  who need stronger privacy should use Tor (see `docs/ANONYMITY.md`).
-- There is no global search index in v0.1; discovery is by author
-  public key and by browsing a node's feed.
-- Storage grows forever in v0.1. A pruning/archival policy (e.g.
-  community archives, opt-in expiry) is a Roadmap item.
+- Nodes see which CIDs are requested. Over plain HTTP that is visible
+  to anyone on the path; over TLS it is visible only to the node
+  itself (see `docs/TLS.md` and `docs/ANONYMITY.md`). Readers who
+  need stronger privacy should use Tor (see `docs/ANONYMITY.md`).
+- There is no global search index; discovery is by author public
+  key, by browsing a node's feed, and by full-text search over the
+  posts held locally (see `docs/SEARCH.md`).
+- Storage grows forever unless the operator opts into pruning.
+  A pruning/archival policy (community archives, opt-in expiry,
+  pins) is implemented in v0.2 — see `docs/STORAGE_PRUNING.md`.
+  A network where every node expires posts and nobody archives has
+  only as much memory as its shortest expiry; run an archive node.

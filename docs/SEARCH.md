@@ -1,0 +1,83 @@
+# Full-text search (v0.3)
+
+Search in CypherStack is an index, not a service. There is no search
+server to ask, to trust, or to censor: every reader builds the index
+locally, over the posts their own node already holds, and it never
+leaves the device. A post your node never fetched cannot be found —
+that is by design, not a limitation to work around.
+
+## What it searches
+
+- **Python library** — `cypherstack/search.py`: `SearchIndex`,
+  `search_posts()`, and `ContentStore.search()` in `cypherstack/store.py`.
+- **Reader** — `frontend/src/lib/search.ts`, the same logic in
+  TypeScript, with a search box in the Read tab. Both implementations
+  were checked to agree on the same posts and queries (see below).
+
+## Query language
+
+| Query | Meaning |
+|---|---|
+| `mesh` | posts containing the word `mesh` |
+| `mesh censorship` | posts containing **both** words (AND) |
+| `"mesh network"` | posts containing the exact phrase, in order |
+| `mesh*` | posts containing a word starting with `mesh` (`mesh`, `meshes`, `meshing`) |
+| `cafe` | finds `café` — matching is case- and accent-insensitive |
+
+An empty query finds nothing (the reader shows the full feed instead).
+Single-letter tokens are ignored. A term with `*` is a prefix term;
+anything else is an exact term.
+
+## Ranking
+
+Ranking is deliberately simple and explainable, so a reader can tell
+why a post ranked first. Each clause contributes a fixed weight per
+field it hits in:
+
+| Hit | Weight |
+|---|---|
+| exact tag token | 4 |
+| title token | 3 |
+| body token | 1, plus up to +2 for extra occurrences |
+| quoted phrase in title | 6 |
+| quoted phrase in tags | 4 |
+| quoted phrase in body | 3 |
+
+Results are ordered by score (highest first), then newest first. The
+library exposes `search_scored()` when the caller wants the scores.
+
+## What the index holds
+
+The index is in-memory only. It maps each term to the CIDs that carry
+it, per field (tags / title / body), and keeps the post objects so a
+search can return them ranked. The store owns the ground truth on
+disk; the index is rebuilt from it at load, updated on `put()`, and
+pruned posts are removed from it when they are pruned from the store.
+
+## Guarantees
+
+- **No network call.** Search runs entirely on the local store.
+- **No unverified posts.** The store only indexes posts that passed
+  verification at the door, so a search can never surface a forgery.
+- **No tracking.** The index records which local posts contain which
+  words. It records nothing about who searched, what they searched
+  for, or when — and it is never sent anywhere.
+
+## Cross-implementation agreement
+
+`search.py` and `search.ts` share tokenization, weights, AND
+semantics, and tie-breaking. They were verified to return the same
+posts in the same order for the same queries (single term,
+accent-insensitive term, exact phrase, prefix + AND combination) on a
+shared fixture. If either side changes the ranking, the other must
+change with it — the two files carry a comment saying so.
+
+## Limits, stated plainly
+
+- Search only sees what the local node holds. A reader who wants to
+  find a post must first fetch it (follow the author, or sync with a
+  node that has it).
+- There is no stemming: `censor` does not match `censorship` — use a
+  prefix term (`censor*`) for that.
+- There is no typo tolerance. A misspelled query finds nothing, and
+  the reader says so rather than silently guessing.

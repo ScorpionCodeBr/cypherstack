@@ -44,8 +44,8 @@ Read this before relying on CypherStack for anything high-stakes.
 - **Network observation (v0.1).** A node sees the IP that fetches or
   publishes a post over plain HTTP. An observer watching your network
   can see *that* you contacted a node. **Use Tor** (or a trusted VPN)
-  when this matters: the protocol works unchanged over Tor, and
-  onion-service nodes are a Roadmap item.
+  when this matters: the protocol works unchanged over Tor, and nodes
+  can run as onion services (see `docs/TOR.md`).
 - **A global passive adversary.** No v0.1 system resists an adversary
   watching the whole internet. CypherStack raises the cost of
   identifying an author; it does not make it impossible.

@@ -63,7 +63,8 @@ mirrors:
 | `identity.py` | Ed25519 identity: generate, restore, sign, verify.      |
 | `post.py`     | Signed post, canonical form, CID, verification.         |
 | `store.py`    | Directory-backed content-addressed store (verify at the door). |
-| `node.py`     | Volunteer node: store + HTTP API + gossip client.       |
+| `node.py`     | Volunteer node: store + HTTP/WebSocket API + gossip client. |
+| `websocket.py` | Stdlib-only RFC 6455 framing for WebSocket gossip (`GET /gossip`). |
 | `sync.py`     | Gossip replication: pair sync, network-wide sync.       |
 | `feed.py`     | Reader feed: follows, chronological order, local filters. |
 
@@ -77,8 +78,10 @@ python scripts/run_node.py --name node-berlin --port 8777 --peer http://<other-n
 
 - Stores verified posts on disk (`./data` by default).
 - Serves the HTTP API from `node.py` (`/info`, `/posts`, `/post/<cid>`,
-  `POST /post`, `POST /sync`).
-- Gossips with peers every 60 s (configurable).
+  `POST /post`, `POST /sync`) plus WebSocket gossip (`GET /gossip`).
+- Gossips with peers every 60 s (configurable) — over HTTP, or over
+  one WebSocket connection per `ws://` / `wss://` peer, with live push
+  to subscribed peers (see `docs/WEBSOCKET_GOSSIP.md`).
 - **Logs nothing by default**: the HTTP handler overrides
   `log_message` to a no-op. No IPs, no user agents, no access log.
 

@@ -1,0 +1,110 @@
+# WebSocket gossip
+
+HTTP gossip works, but it is chatty: one sync round costs a request
+for the CID list plus one request *per missing post*, and a new post
+only reaches a peer on the next polling round (default 60 s). A
+WebSocket connection carries the whole round in both directions at
+once — and it can stay open afterwards, so a node can *push* a fresh
+post to a subscriber the moment it is published.
+
+No new dependency: the framing is a small, deliberate subset of
+RFC 6455 in `cypherstack/websocket.py` (stdlib only) — text frames
+(fragmented or not), ping/pong, and the close handshake. It is not a
+general-purpose WebSocket library and does not try to be one.
+
+## Using it
+
+The WebSocket endpoint rides on the same port as the HTTP API — there
+is nothing extra to configure or open:
+
+```
+GET /gossip        → 101 Switching Protocols (WebSocket gossip session)
+GET /gossip        → 426 Upgrade Required (plain GET, no Upgrade header)
+```
+
+Add a WebSocket peer exactly like an HTTP one — `sync_with_peer`
+and `gossip()` dispatch on the URL scheme:
+
+```bash
+python scripts/run_node.py --name my-node --port 8777 \
+    --peer ws://203.0.113.10:8777 \
+    --peer wss://node.example.org:8777
+```
+
+`wss://` verifies the peer's certificate exactly like `https://`
+gossip (system trust store, or `--tls-cafile` for a self-signed
+peer); an untrusted `wss://` peer syncs nothing. A `.onion` peer
+(`ws://<address>.onion:8777`) goes through the node's Tor proxy
+(`--tor-proxy`); without one it is unreachable by design — see
+`docs/TOR.md`.
+
+`/info` reports `"websocket": true` on every node.
+
+## The protocol
+
+JSON text messages, one per frame. Either side may send `post`
+messages; every received post is verified at the store door, exactly
+like one received over HTTP — a forged post is dropped, no matter who
+served it.
+
+```
+client → server   {"type": "hello", "cids": ["cs1-…", …]}   # CIDs I hold
+server → client   {"type": "have", "cids": ["cs1-…", …]}    # CIDs it holds
+server → client   {"type": "post", "post": {…}}             # each post I lack
+server → client   {"type": "done"}
+client → server   {"type": "post", "post": {…}}             # each post it lacks
+client → server   {"type": "bye"}
+server → client   {"type": "stored", "new": N}              # posts it stored from me
+```
+
+The `stored` acknowledgement is what makes a finished sync mean
+something: without it, "sync returned" would not prove the peer
+stored what was sent. A peer running an older version that closes
+without the acknowledgement is fine too — the client treats a close
+as the end of the round.
+
+Unknown message types are ignored on both sides, so a future version
+can add fields without breaking gossip with this one.
+
+## Live push: subscribe
+
+After the sync exchange, a client may send `{"type": "subscribe"}`
+instead of `bye`. The session then stays open, and every post
+published to that node afterwards is pushed to the subscriber as a
+`{"type": "post", …}` message, the moment it is published — no
+waiting for the next round. The subscriber keeps the connection
+alive; a quiet peer that never subscribes is dropped after 30 s so
+its thread is not held forever.
+
+In Python:
+
+```python
+from cypherstack.node import VolunteerNode
+
+node = VolunteerNode("reader", "./data", port=8778)
+stop = threading.Event()
+node.subscribe_to_peer("ws://127.0.0.1:8777",
+                       on_post=lambda post: print("new:", post.cid),
+                       stop_event=stop)
+```
+
+`subscribe_to_peer` first runs one sync round (so the subscriber
+starts with everything the peer holds), then calls `on_post` for
+each pushed post. Only verified posts reach the callback. It blocks
+until `stop_event` is set or the connection drops.
+
+## Limits, stated plainly
+
+| Limit | Value | Why |
+| ----- | ----- | --- |
+| Max single message | 1 MiB | Posts are small JSON; a bigger frame is refused with close code 1009, not buffered. |
+| Binary frames | rejected (1002) | Gossip speaks JSON text only. |
+| Unmasked client frames | rejected (1002) | The RFC requires clients to mask; an unmasked frame is a protocol error. |
+| Idle, unsubscribed peer | dropped after 30 s | A quiet socket must not hold a server thread forever. |
+| `.onion` without Tor proxy | unreachable | A `.onion` name is never handed to a clearnet resolver. |
+
+WebSocket gossip changes nothing about trust: the transport proves
+nothing about a post. TLS hides *who reads what* from observers on
+the path; the signature is what makes a post trustworthy. A node
+that serves plain `ws://` on a public address warns at startup
+exactly like a plain-HTTP node — see `docs/TLS.md`.

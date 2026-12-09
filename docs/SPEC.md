@@ -65,7 +65,9 @@ The canonical form of a post body (all fields except `cid` and
 
 Both the Python and TypeScript implementations MUST produce
 byte-identical canonical forms; a post created in one MUST verify in
-the other.
+the other. This is tested in both directions by
+`scripts/interop_check.py` (fixtures in `tests/fixtures/`, see
+`docs/INTEROP.md`); a failure means the implementations drifted.
 
 ## 3. Content addressing
 
@@ -108,27 +110,54 @@ The CID *is* the address of the post. Consequences:
 - A **feed** is the reader's local view: posts from followed authors
   (or all known posts), newest first, after the reader's own filters.
 
-## 6. Node protocol (HTTP, v0.1)
+## 6. Node protocol (HTTP(S), v0.2)
 
-Volunteer nodes speak plain HTTP. No authentication, no TLS requirement
-in v0.1 (operators SHOULD put TLS in front in production; the content
-is self-verifying either way).
+Volunteer nodes speak HTTP, and HTTPS when configured. No
+authentication; the content is self-verifying either way — a
+signature, not a transport, is what makes a post trustworthy. TLS
+hides *who reads what* from observers on the path; it does not hide
+a post's existence from the node that stores it. A node may also run
+as a Tor onion service, hiding its own IP address from readers and
+peers; see `docs/TOR.md`. See `docs/TLS.md`
+for the guide: a reverse proxy (Caddy or nginx, public certificate)
+for public nodes, or built-in TLS (`--tls-cert` / `--tls-key`) for
+private nodes, plus `--tls-cafile` for gossiping with peers that use
+self-signed certificates. A node bound to a public address without
+TLS warns at startup; a node given only half a TLS configuration
+refuses to start rather than silently serving plain HTTP. Gossip
+with an untrusted `https://` peer fails closed (nothing syncs).
 
 | Method | Path          | Description                                  |
 | ------ | ------------- | -------------------------------------------- |
-| GET    | `/info`       | Node metadata: name, post count, peers.      |
+| GET    | `/info`       | Node metadata: name, post count, disk bytes, peers, TLS on/off, Tor on/off, WebSocket on/off and — when set — the node's onion address, and — when set — the node's pruning policy. |
 | GET    | `/posts`      | `{"cids": [...]}` — every CID the node holds. |
 | GET    | `/post/<cid>` | The signed post, or 404.                     |
+| GET    | `/gossip`     | WebSocket gossip session (101 Switching Protocols); plain GET gets 426. See `docs/WEBSOCKET_GOSSIP.md`. |
 | POST   | `/post`       | Submit a signed post. Stored only if it verifies; otherwise 400. |
 | POST   | `/sync`       | Trigger a gossip round with known peers.     |
 
-Future versions may add WebSocket gossip and Tor onion-service
-operation; the post format does not change.
+A node may run as a Tor onion service and gossip with `.onion` peers
+through a local Tor daemon (SOCKS5 proxy); see `docs/TOR.md`. The
+`.onion` name is sent to the proxy, never to a clearnet DNS resolver,
+and a `.onion` peer with no proxy configured is unreachable by
+design. Nodes also gossip over WebSocket (`GET /gossip`, `ws://` /
+`wss://` peers): one connection carries the whole sync round in both
+directions, and a peer may subscribe to receive new posts pushed live
+the moment they are published; see `docs/WEBSOCKET_GOSSIP.md`. The
+post format does not change.
 
 ## 7. Replication (gossip)
 
-1. A node keeps a list of peer base URLs.
-2. Each round, it asks each peer for its CID list (`GET /posts`).
+1. A node keeps a list of peer base URLs. Operators can add peers
+   manually, or adopt them from a **signed peer directory** — a
+   volunteer-published, expiring list any node may publish and any
+   reader may choose; see `docs/PEER_DIRECTORY.md`. A directory is
+   verified (signature, expiry, well-formed URLs) before any peer is
+   adopted, and no maintainer is trusted by default.
+2. Each round, it asks each peer for its CID list (`GET /posts`), or
+   runs one WebSocket exchange (`GET /gossip`, `ws://` / `wss://`
+   peers) that carries the whole round in both directions at once;
+   see `docs/WEBSOCKET_GOSSIP.md`.
 3. For every CID it lacks, it fetches the post and stores it — only
    after verification (§4). A forged post from a malicious peer is
    dropped at the door.
@@ -139,6 +168,19 @@ There is no leader, no election, no consensus. Posts spread like
 rumour. A post published to any one reachable node reaches the whole
 reachable network within a few rounds, and survives as long as any
 single node keeps a copy.
+
+Retention is a local decision, not a protocol one: an operator MAY
+prune their own store under an explicit policy (age, count, or disk
+budget) and SHOULD archive pruned posts to a community archive first.
+Pruning removes a post from one node only and never deletes it from
+the network; pinned posts and pinned authors are never pruned. See
+`docs/STORAGE_PRUNING.md`.
+
+Discovery is local too: there is no global search index. A reader
+searches the posts their own node holds, with an inverted index built
+in memory from the local store (terms, quoted phrases, prefix terms;
+tag hits outrank title hits, title hits outrank body hits). See
+`docs/SEARCH.md`.
 
 ## 8. Paid subscriptions (design only — NOT in v0.1)
 
