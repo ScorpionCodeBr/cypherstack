@@ -1,0 +1,60 @@
+name: Feature request
+description: Propose a new capability or an improvement to the protocol
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing. Before writing: check `ROADMAP.md` — the idea
+        may already be planned there. Proposals that add a central server,
+        a required account, a global blocklist, or a remote delete command
+        contradict the project; if you think one is needed, argue for it
+        here first (see `CONTRIBUTING.md` rule 3).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Who has this problem, and what happens today without the feature?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work? Keep it concrete and small if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve the same problem, and why they are worse.
+    validations:
+      required: false
+  - type: textarea
+    id: decentralization
+    attributes:
+      label: Decentralization check
+      description: Does this need any central server, account, registry, or trusted party? If yes, explain why it cannot be done without one.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Python reference library (cypherstack/)
+        - Volunteer node / scripts (scripts/, node HTTP API)
+        - Frontend (frontend/)
+        - Protocol spec (docs/SPEC.md)
+        - Documentation (docs/, README.md)
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: willing
+    attributes:
+      label: Are you willing to work on this?
+      options:
+        - label: I would like to try implementing this (see GOOD_FIRST_ISSUES.md for starter tasks)

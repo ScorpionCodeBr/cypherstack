@@ -1,0 +1,65 @@
+name: Bug report
+description: Report something that is broken or behaves differently from the docs
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please keep it universal: no personal details,
+        no real names, no private keys, no node operator identities.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong?
+      placeholder: I ran `python scripts/demo.py` and step 3 failed with…
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+      description: What does the documentation or the spec say should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows the problem.
+      placeholder: |
+        1. Clone the repo
+        2. Run `...`
+        3. See the error
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Python reference library (cypherstack/)
+        - Volunteer node / scripts (scripts/, node HTTP API)
+        - Frontend (frontend/)
+        - Documentation / spec (docs/, README.md)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, Node version, operating system.
+      placeholder: |
+        Python 3.12, Node 20, Linux
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      description: Paste the relevant output. Remove any private keys or personal data first.
+      render: shell
+    validations:
+      required: false
