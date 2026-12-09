@@ -13,6 +13,7 @@ import {
 import { defaultNodeUrl, NodeClient } from './lib/api'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
+import { searchPosts } from './lib/search'
 
 type Tab = 'read' | 'write' | 'identity'
 
@@ -57,6 +58,7 @@ export default function App() {
   const [blocked, setBlocked] = useState<Set<string>>(() => loadSet(BLOCKED_KEY))
   const [showFollowedOnly, setShowFollowedOnly] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
 
   // Writer state
   const [title, setTitle] = useState('')
@@ -105,6 +107,13 @@ export default function App() {
       return true
     })
   }, [posts, blocked, follows, showFollowedOnly])
+
+  // Full-text search runs locally, over the posts already fetched — no
+  // server is asked. An empty query shows the feed as usual.
+  const searchedPosts = useMemo(() => {
+    if (!query.trim()) return visiblePosts
+    return searchPosts(visiblePosts, query).map((r) => r.post)
+  }, [visiblePosts, query])
 
   const toggleFollow = (author: string) => {
     setFollows((prev) => {
@@ -236,7 +245,19 @@ export default function App() {
               />
               followed only
             </label>
+            <label className="node-url">
+              search:
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="words, &quot;exact phrase&quot;, prefix*"
+                spellCheck={false}
+              />
+            </label>
             <span className="count">
+              {query.trim()
+                ? `${searchedPosts.length} match(es) for “${query.trim()}” · `
+                : ''}
               {visiblePosts.length} post(s) · {follows.size} followed · {blocked.size} blocked
             </span>
           </div>
@@ -260,13 +281,16 @@ export default function App() {
               />
               <p className="cid">CID: <code>{selected.cid}</code></p>
             </article>
-          ) : visiblePosts.length === 0 ? (
+          ) : searchedPosts.length === 0 ? (
             <p className="empty">
-              Nothing here yet. {showFollowedOnly ? 'Follow a publication, or turn off “followed only”.' : 'Run a volunteer node and publish the first post.'}
+              {query.trim()
+                ? `No posts match “${query.trim()}”. Search only covers posts this browser already fetched — try fewer words, or “exact phrase”, or a prefix like mesh*.`
+                : 'Nothing here yet. '}
+              {!query.trim() && (showFollowedOnly ? 'Follow a publication, or turn off “followed only”.' : 'Run a volunteer node and publish the first post.')}
             </p>
           ) : (
             <ul className="feed">
-              {visiblePosts.map((post) => (
+              {searchedPosts.map((post) => (
                 <li key={post.cid} className="card" onClick={() => setSelected(post)}>
                   <h2>{post.title}</h2>
                   <PostMeta
