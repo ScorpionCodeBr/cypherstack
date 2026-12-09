@@ -20,6 +20,7 @@ switch. Just keys, hashes, and volunteers.
 - 📜 **[Read the Manifesto](docs/MANIFESTO.md)** — why this exists.
 - 📐 **[Protocol Spec](docs/SPEC.md)** · **[Architecture](docs/ARCHITECTURE.md)** · **[Decentralized DB](docs/DECENTRALIZED_DB.md)**
 - 🕶️ **[Anonymity & Threat Model](docs/ANONYMITY.md)** — honest limits included.
+- 🔒 **[TLS for nodes](docs/TLS.md)** — HTTPS via reverse proxy or built-in, with copy-paste configs.
 - ⚖️ **[Jurisdiction Model](docs/JURISDICTION.md)** — no centre to seize.
 - 🗺️ **[Roadmap](ROADMAP.md)** — what v0.2, v0.3, and v1.0 add.
 
@@ -86,8 +87,11 @@ You are the infrastructure. One command, no account, no logs:
 ```
 
 See the [operator guide](docs/DECENTRALIZED_DB.md#6-volunteer-node-operator-guide).
-A node is tiny — a spare laptop, a VPS, a Raspberry Pi is enough. The
-network needs *many* small nodes more than a few big ones.
+For a public node, serve HTTPS — [TLS guide](docs/TLS.md) with a
+copy-paste Caddyfile/nginx config, or `--tls-cert`/`--tls-key` for
+built-in TLS. A node is tiny — a spare laptop, a VPS, a Raspberry Pi
+is enough. The network needs *many* small nodes more than a few big
+ones.
 
 ## What v0.1 is — and is not
 
@@ -96,18 +100,21 @@ network needs *many* small nodes more than a few big ones.
 | Anonymous Ed25519 identities, local key storage | Paid subscriptions (design only — see `docs/SPEC.md` §8) |
 | Signed, content-addressed posts (SHA-256 CID) | Comments, likes, private messages |
 | Volunteer nodes with gossip replication | Global search index |
-| Reader feed with follow / block, client-side filters | Tor onion-service support (Tor-friendly by design; see Roadmap) |
+| Reader feed with follow / block, client-side filters | Tor onion-service support (done in v0.2 — see [`docs/TOR.md`](docs/TOR.md)) |
 | React frontend + Python reference library, both tested | Any central server, account, or log |
 
-**Status:** v0.1, research-grade. 25 Python tests passing; the frontend
-production build passes. The protocol is implemented in Python and in
-TypeScript, but it has not had an independent security review yet —
-see [`ROADMAP.md`](ROADMAP.md).
+**Status:** v0.2 done, and v0.3 has started: full-text search over
+the local store is done (client-side index, no central search server
+— see [`docs/SEARCH.md`](docs/SEARCH.md)); publication pages,
+RSS/Atom bridge, and the mobile reader are next.
+138 Python tests passing; the frontend production build passes. The
+protocol is implemented in Python and in TypeScript, but it has not
+had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
 
 **Honest limits:** CypherStack does not protect against endpoint
 compromise, writing-style fingerprinting, or a global passive
-adversary — and plain-HTTP node traffic in v0.1 is observable, so use
-Tor when that matters. Read
+adversary — and node traffic without TLS is observable, so use TLS
+([`docs/TLS.md`](docs/TLS.md)) or Tor when that matters. Read
 [`docs/ANONYMITY.md`](docs/ANONYMITY.md) before relying on it for
 anything high-stakes.
 
