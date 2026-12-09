@@ -8,4 +8,4 @@ name. A key is an identity; a signature is a byline; a hash is an address.
 """
 
 __version__ = "0.1.0"
-__all__ = ["identity", "post", "store", "node", "sync", "feed", "directory", "tls", "tor", "search"]
+__all__ = ["identity", "post", "store", "node", "sync", "feed", "directory", "tls", "tor", "search", "publication"]

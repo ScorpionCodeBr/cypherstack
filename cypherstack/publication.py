@@ -1,0 +1,290 @@
+"""Publication pages and the RSS/Atom bridge (v0.3).
+
+A *publication* is the set of posts by one author public key — there is
+no publication object to register (see ``docs/SPEC.md``): publishing
+*is* the publication. This module turns that set into things the
+outside world already knows how to read:
+
+- a stable, shareable **publication page** per author key:
+  ``GET /author/<pubkey-hex>`` — the author's pseudonym, their public
+  key, and every verified post they published, newest first, each
+  linking to its own stable page (``GET /page/<cid>``);
+- an **RSS 2.0 feed** per author: ``GET /author/<hex>/feed.xml``;
+- an **Atom 1.0 feed** per author: ``GET /author/<hex>/atom.xml``.
+
+That is the bridge to the existing web: any feed reader, podcast app,
+or aggregator can subscribe to a CypherStack author without knowing
+anything about Ed25519, CIDs, or gossip. The reader subscribes to a
+*key*, not an account — unsubscribing is just deleting a URL, and no
+server is ever told who reads what.
+
+Safety rules, same as everywhere else in this codebase:
+
+- Only verified posts are ever rendered. The store only holds verified
+  posts, and the renderers take posts from the store, so a forged post
+  can never appear on a page or in a feed.
+- Titles and bodies are author-controlled text, so everything rendered
+  into HTML or XML is escaped. Bodies are Markdown in the protocol,
+  but the page renders them as plain escaped text — no Markdown parser
+  runs on untrusted input, and no HTML from a post ever reaches a
+  reader's browser.
+- Nothing here tracks readers: the pages carry no JavaScript, no
+  external resources, no analytics. A feed URL contains only the
+  author's public key, which is public by design.
+"""
+
+from __future__ import annotations
+
+import html
+from datetime import datetime, timezone
+from email.utils import formatdate
+
+from .post import Post
+
+#: Maximum posts rendered on one page or in one feed. A publication
+#: with more posts still works — readers paginate by following the
+#: newest first, and the node API (``/posts``) lists everything.
+MAX_ITEMS = 50
+
+
+# -- addressing ------------------------------------------------------------
+
+def is_author_hex(value: str) -> bool:
+    """True when ``value`` looks like an Ed25519 public key in hex."""
+    if len(value) != 64:
+        return False
+    try:
+        bytes.fromhex(value)
+    except ValueError:
+        return False
+    return True
+
+
+def author_pseudonym(author_pubkey_hex: str) -> str:
+    """The short human-readable name for a key: ``anon-<first 12 hex>``."""
+    return f"anon-{author_pubkey_hex[:12]}"
+
+
+def publication_url(base_url: str, author_pubkey_hex: str) -> str:
+    return f"{base_url.rstrip('/')}/author/{author_pubkey_hex}"
+
+
+def post_page_url(base_url: str, cid: str) -> str:
+    return f"{base_url.rstrip('/')}/page/{cid}"
+
+
+def rss_url(base_url: str, author_pubkey_hex: str) -> str:
+    return f"{publication_url(base_url, author_pubkey_hex)}/feed.xml"
+
+
+def atom_url(base_url: str, author_pubkey_hex: str) -> str:
+    return f"{publication_url(base_url, author_pubkey_hex)}/atom.xml"
+
+
+# -- dates -------------------------------------------------------------------
+
+def _rfc2822(timestamp: int) -> str:
+    """RSS pubDate: RFC 2822 in GMT (``formatdate`` handles the format)."""
+    return formatdate(timestamp, usegmt=True)
+
+
+def _rfc3339(timestamp: int) -> str:
+    """Atom timestamp: RFC 3339 in UTC, e.g. ``2026-12-09T12:00:00Z``."""
+    return (datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _human_date(timestamp: int) -> str:
+    """A plain UTC date for the HTML pages, e.g. ``2026-12-09 12:00 UTC``."""
+    return (datetime.fromtimestamp(timestamp, tz=timezone.utc)
+            .strftime("%Y-%m-%d %H:%M UTC"))
+
+
+# -- shared rendering helpers --------------------------------------------------
+
+def _esc(text: str) -> str:
+    """Escape text for HTML and XML (quotes included)."""
+    return html.escape(text, quote=True)
+
+
+def _markdown_as_safe_html(body: str) -> str:
+    """Render Markdown body as safe HTML: escaped text, paragraphs kept.
+
+    Deliberately *not* a Markdown renderer: a post body is untrusted
+    author input, and the safest rendering is escaped text with its
+    blank-line paragraph breaks preserved. No author HTML ever reaches
+    a browser.
+    """
+    paragraphs = []
+    for chunk in body.split("\n\n"):
+        chunk = chunk.strip("\n")
+        if not chunk.strip():
+            continue
+        paragraphs.append("<p>" + _esc(chunk).replace("\n", "<br>") + "</p>")
+    return "\n".join(paragraphs) if paragraphs else "<p></p>"
+
+
+def _sorted_recent(posts: list[Post], limit: int = MAX_ITEMS) -> list[Post]:
+    """Verified posts only, newest first, capped at ``limit``."""
+    verified = [p for p in posts if p.verify()]
+    verified.sort(key=lambda p: (p.created_at, p.cid), reverse=True)
+    return verified[:limit]
+
+
+# -- publication page (HTML) ---------------------------------------------------
+
+def render_publication_page(author_pubkey_hex: str, posts: list[Post],
+                            base_url: str, limit: int = MAX_ITEMS) -> str:
+    """Stable, shareable HTML page for one author's publication.
+
+    Lists the author's verified posts, newest first, each linking to
+    its own stable page. Links the RSS and Atom feeds so browsers and
+    feed readers can discover them. Returns the full HTML document.
+    """
+    recent = _sorted_recent(posts, limit)
+    name = author_pseudonym(author_pubkey_hex)
+    page_url = publication_url(base_url, author_pubkey_hex)
+    items = []
+    for post in recent:
+        tags = (" " + " ".join(f"#{_esc(t)}" for t in post.tags)
+                if post.tags else "")
+        items.append(
+            f'      <li><a href="{_esc(post_page_url(base_url, post.cid))}">'
+            f"{_esc(post.title)}</a>"
+            f' <span class="date">{_human_date(post.created_at)}</span>'
+            f'<span class="tags">{tags}</span></li>')
+    if items:
+        listing = "<ul>\n" + "\n".join(items) + "\n    </ul>"
+    else:
+        listing = "    <p>This publication has no posts yet.</p>"
+    count_note = (f"    <p>Showing {len(recent)} post(s).</p>"
+                  if len(posts) > len(recent) else "")
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(name)} — CypherStack</title>
+<link rel="alternate" type="application/rss+xml" title="{_esc(name)} (RSS)" href="{_esc(rss_url(base_url, author_pubkey_hex))}">
+<link rel="alternate" type="application/atom+xml" title="{_esc(name)} (Atom)" href="{_esc(atom_url(base_url, author_pubkey_hex))}">
+<style>body{{font-family:system-ui,sans-serif;max-width:38rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}code{{word-break:break-all}}.date{{color:#555;font-size:.9em}}.tags{{color:#555;font-size:.9em}}</style>
+</head>
+<body>
+<h1>{_esc(name)}</h1>
+<p>A CypherStack publication. The author is a public key, not a name:
+<code>{_esc(author_pubkey_hex)}</code></p>
+<p>Subscribe with any feed reader:
+<a href="{_esc(rss_url(base_url, author_pubkey_hex))}">RSS</a> ·
+<a href="{_esc(atom_url(base_url, author_pubkey_hex))}">Atom</a></p>
+<p><a href="{_esc(page_url)}">Permanent link to this page</a></p>
+{listing}
+{count_note}
+<hr>
+<p><small>Published on CypherStack — signed, content-addressed, no
+central server. Verify any post yourself: its address is its hash.</small></p>
+</body>
+</html>
+"""
+
+
+def render_post_page(post: Post, base_url: str) -> str:
+    """Stable, shareable HTML page for one post, addressed by its CID."""
+    name = author_pseudonym(post.author)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_esc(post.title)} — {_esc(name)}</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:38rem;margin:2rem auto;padding:0 1rem;line-height:1.5}}code{{word-break:break-all}}</style>
+</head>
+<body>
+<h1>{_esc(post.title)}</h1>
+<p>By <a href="{_esc(publication_url(base_url, post.author))}">{_esc(name)}</a>
+· {_human_date(post.created_at)}</p>
+{_markdown_as_safe_html(post.body)}
+<p><small>Tags: {" ".join("#" + _esc(t) for t in post.tags) or "none"}</small></p>
+<p><small>Content ID: <code>{_esc(post.cid)}</code> — the address is the
+hash of the content. If any byte of this post changed, the address
+would change too.</small></p>
+</body>
+</html>
+"""
+
+
+# -- RSS 2.0 -------------------------------------------------------------------
+
+def render_rss(author_pubkey_hex: str, posts: list[Post],
+               base_url: str, limit: int = MAX_ITEMS) -> str:
+    """RSS 2.0 feed for one author's publication.
+
+    Channel link and item links point at the stable HTML pages, so a
+    reader that follows a link lands on a page any node can serve.
+    Item GUIDs are the post CIDs: stable, unique, and content-bound —
+    a re-published post keeps the same GUID, so readers never see it
+    twice.
+    """
+    recent = _sorted_recent(posts, limit)
+    name = author_pseudonym(author_pubkey_hex)
+    items = []
+    for post in recent:
+        item_url = post_page_url(base_url, post.cid)
+        items.append(
+            "    <item>\n"
+            f"      <title>{_esc(post.title)}</title>\n"
+            f"      <link>{_esc(item_url)}</link>\n"
+            f"      <guid isPermaLink=\"false\">{_esc(post.cid)}</guid>\n"
+            f"      <pubDate>{_rfc2822(post.created_at)}</pubDate>\n"
+            f"      <description>{_esc(post.body)}</description>\n"
+            "    </item>")
+    last_build = (_rfc2822(recent[0].created_at) if recent
+                  else _rfc2822(0))
+    return ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<rss version=\"2.0\">\n"
+            "  <channel>\n"
+            f"    <title>{_esc(name)} — CypherStack</title>\n"
+            f"    <link>{_esc(publication_url(base_url, author_pubkey_hex))}</link>\n"
+            "    <description>A CypherStack publication: signed, "
+            "content-addressed posts by one author key. No accounts, "
+            "no tracking.</description>\n"
+            f"    <lastBuildDate>{last_build}</lastBuildDate>\n"
+            + ("\n".join(items) + "\n" if items else "")
+            + "  </channel>\n"
+            "</rss>\n")
+
+
+# -- Atom 1.0 ------------------------------------------------------------------
+
+def render_atom(author_pubkey_hex: str, posts: list[Post],
+                base_url: str, limit: int = MAX_ITEMS) -> str:
+    """Atom 1.0 feed for one author's publication.
+
+    Entry IDs are the post-page URLs (stable, dereferenceable); the
+    feed ID is the publication-page URL. ``updated`` is the newest
+    post's time, or the epoch when the publication is empty.
+    """
+    recent = _sorted_recent(posts, limit)
+    name = author_pseudonym(author_pubkey_hex)
+    feed_url = publication_url(base_url, author_pubkey_hex)
+    updated = (_rfc3339(recent[0].created_at) if recent else _rfc3339(0))
+    entries = []
+    for post in recent:
+        item_url = post_page_url(base_url, post.cid)
+        entries.append(
+            "  <entry>\n"
+            f"    <title>{_esc(post.title)}</title>\n"
+            f"    <link href=\"{_esc(item_url)}\" />\n"
+            f"    <id>{_esc(item_url)}</id>\n"
+            f"    <updated>{_rfc3339(post.created_at)}</updated>\n"
+            f"    <author><name>{_esc(name)}</name></author>\n"
+            f"    <content type=\"text\">{_esc(post.body)}</content>\n"
+            "  </entry>")
+    return ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+            f"  <title>{_esc(name)} — CypherStack</title>\n"
+            f"  <link href=\"{_esc(feed_url)}\" />\n"
+            f"  <link rel=\"self\" type=\"application/atom+xml\" href=\"{_esc(atom_url(base_url, author_pubkey_hex))}\" />\n"
+            f"  <id>{_esc(feed_url)}</id>\n"
+            f"  <updated>{updated}</updated>\n"
+            + ("\n".join(entries) + "\n" if entries else "")
+            + "</feed>\n")

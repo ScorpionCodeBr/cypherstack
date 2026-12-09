@@ -38,6 +38,8 @@ from urllib.error import URLError
 from .directory import PeerDirectory
 from .post import Post
 from .pruning import PrunePolicy
+from .publication import (is_author_hex, render_atom, render_post_page,
+                          render_publication_page, render_rss)
 from .store import ContentStore
 from .tls import is_loopback_host, load_client_context, load_server_context
 from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
@@ -541,7 +543,83 @@ class VolunteerNode:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _send_text(self, body: str, content_type: str,
+                           status: int = 200) -> None:
+                data = body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _serve_publication_page(self, author: str) -> None:
+                """GET /author/<hex>: the author's stable HTML page.
+
+                A malformed key, or a key with no posts on this node,
+                is a 404 — there is no publication here to show.
+                """
+                if not is_author_hex(author):
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                posts = node.store.by_author(author)
+                if not posts:
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                self._send_text(
+                    render_publication_page(author, posts, node.base_url),
+                    "text/html; charset=utf-8")
+
+            def _serve_feed(self, author: str, kind: str) -> None:
+                """GET /author/<hex>/feed.xml (RSS) or /atom.xml (Atom).
+
+                A malformed key is a 404; a well-formed key with no
+                posts yet still gets a valid, empty feed — a reader
+                can subscribe before the first post exists.
+                """
+                if not is_author_hex(author):
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                posts = node.store.by_author(author)
+                if kind == "rss":
+                    self._send_text(
+                        render_rss(author, posts, node.base_url),
+                        "application/rss+xml; charset=utf-8")
+                else:
+                    self._send_text(
+                        render_atom(author, posts, node.base_url),
+                        "application/atom+xml; charset=utf-8")
+
             def do_GET(self):  # noqa: N802 - http.server naming
+                # Publication pages and feeds (v0.3, see
+                # docs/PUBLICATIONS.md): /author/<hex>, /page/<cid>,
+                # /author/<hex>/feed.xml (RSS) and /atom.xml (Atom).
+                # Query strings are ignored — the path is the address.
+                path = urlparse(self.path).path
+                if path.startswith("/author/"):
+                    rest = path[len("/author/"):]
+                    if rest.endswith("/feed.xml"):
+                        author = rest[: -len("/feed.xml")]
+                        self._serve_feed(author, "rss")
+                        return
+                    if rest.endswith("/atom.xml"):
+                        author = rest[: -len("/atom.xml")]
+                        self._serve_feed(author, "atom")
+                        return
+                    if "/" not in rest:
+                        self._serve_publication_page(rest)
+                        return
+                    self._send_json({"error": "unknown endpoint"}, status=404)
+                    return
+                if path.startswith("/page/"):
+                    cid = path[len("/page/"):]
+                    post = node.store.get(cid)
+                    if post is None:
+                        self._send_json({"error": "not found"}, status=404)
+                    else:
+                        self._send_text(
+                            render_post_page(post, node.base_url),
+                            "text/html; charset=utf-8")
+                    return
                 if self.path == "/posts":
                     self._send_json({"cids": sorted(node.store.cids())})
                 elif self.path == "/gossip":
@@ -582,6 +660,7 @@ class VolunteerNode:
                         "tls": node.tls_enabled,
                         "tor": node.tor_enabled,
                         "websocket": True,
+                        "publications": True,
                         "version": "cypherstack/0.1",
                     }
                     if node.onion_address is not None:

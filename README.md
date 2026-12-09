@@ -23,6 +23,8 @@ switch. Just keys, hashes, and volunteers.
 - 🔒 **[TLS for nodes](docs/TLS.md)** — HTTPS via reverse proxy or built-in, with copy-paste configs.
 - ⚖️ **[Jurisdiction Model](docs/JURISDICTION.md)** — no centre to seize.
 - 🗺️ **[Roadmap](ROADMAP.md)** — what v0.2, v0.3, and v1.0 add.
+- 📰 **[Publication pages & RSS/Atom](docs/PUBLICATIONS.md)** — a stable
+  page and a standard feed per author key, for any feed reader.
 
 ## How it works — in 3 steps
 
@@ -103,11 +105,14 @@ ones.
 | Reader feed with follow / block, client-side filters | Tor onion-service support (done in v0.2 — see [`docs/TOR.md`](docs/TOR.md)) |
 | React frontend + Python reference library, both tested | Any central server, account, or log |
 
-**Status:** v0.2 done, and v0.3 has started: full-text search over
+**Status:** v0.2 done, and v0.3 is underway: full-text search over
 the local store is done (client-side index, no central search server
-— see [`docs/SEARCH.md`](docs/SEARCH.md)); publication pages,
-RSS/Atom bridge, and the mobile reader are next.
-138 Python tests passing; the frontend production build passes. The
+— see [`docs/SEARCH.md`](docs/SEARCH.md)); publication pages and the
+RSS/Atom bridge per author are done too (stable page per author key,
+`GET /author/<hex>/feed.xml` and `/atom.xml` — see
+[`docs/PUBLICATIONS.md`](docs/PUBLICATIONS.md)); the mobile reader
+is next.
+160 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript, but it has not
 had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
 

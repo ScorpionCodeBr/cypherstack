@@ -85,9 +85,20 @@
   (`frontend/src/lib/search.ts`) with a search box in the Read tab,
   verified to agree with the Python side on a shared fixture,
   24 tests, see `docs/SEARCH.md`.
-- [ ] Publication pages: a stable, shareable page per author key.
-- [ ] RSS/Atom bridge per author, so existing readers can subscribe
+- [x] Publication pages: a stable, shareable page per author key.
+  Implemented 2026-12-09: `cypherstack/publication.py`
+  (`render_publication_page()`, `render_post_page()`, escaped HTML,
+  no JavaScript, no external resources), node routes
+  `GET /author/<hex>` and `GET /page/<cid>`, 22 tests, see
+  `docs/PUBLICATIONS.md`.
+- [x] RSS/Atom bridge per author, so existing readers can subscribe
   with tools they already use.
+  Implemented 2026-12-09: `cypherstack/publication.py`
+  (`render_rss()` RSS 2.0, `render_atom()` Atom 1.0; GUIDs are the
+  post CIDs, links point at the stable post pages, 50-item cap),
+  node routes `GET /author/<hex>/feed.xml` and `/atom.xml`, valid
+  empty feeds for keys with no posts yet, 22 tests, see
+  `docs/PUBLICATIONS.md`.
 - [ ] Mobile-friendly reader; offline reading of already-fetched posts.
 - [ ] Independent security review of the crypto and the threat model.
 
