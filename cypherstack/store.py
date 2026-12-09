@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 from .post import Post
+from .search import SearchIndex
 
 
 class ContentStore:
@@ -25,6 +26,7 @@ class ContentStore:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._posts: dict[str, Post] = {}
+        self._index = SearchIndex()
         self._load_all()
 
     # -- persistence --------------------------------------------------------
@@ -37,6 +39,7 @@ class ContentStore:
                 post = Post.from_json(file.read_text(encoding="utf-8"))
                 if post.verify():
                     self._posts[post.cid] = post
+                    self._index.add(post)
             except (ValueError, KeyError, json.JSONDecodeError):
                 continue  # a damaged file is skipped, never trusted
 
@@ -52,6 +55,7 @@ class ContentStore:
         if post.cid in self._posts:
             return True  # already stored; content addressing makes this a no-op
         self._posts[post.cid] = post
+        self._index.add(post)
         self._file_for(post.cid).write_text(post.to_json(), encoding="utf-8")
         return True
 
@@ -73,5 +77,51 @@ class ContentStore:
     def cids(self) -> set[str]:
         return set(self._posts)
 
+    def search(self, query: str, limit: int | None = None) -> list[Post]:
+        """Full-text search over the posts held locally, best match first.
+
+        The index is built from this store only — no server is asked, and
+        a post this node never fetched cannot be found. See
+        ``cypherstack/search.py`` and ``docs/SEARCH.md``.
+        """
+        return self._index.search(query, limit)
+
     def __len__(self) -> int:
         return len(self._posts)
+
+    # -- storage pruning ------------------------------------------------------
+    def disk_usage_bytes(self) -> int:
+        """Bytes currently used by stored post files on disk."""
+        total = 0
+        for file in self.path.glob("cs1-*.json"):
+            try:
+                total += file.stat().st_size
+            except OSError:
+                continue
+        return total
+
+    def prune(self, policy, now: int | None = None,
+              archive_path: str | Path | None = None) -> list[str]:
+        """Apply a pruning policy to this store. Returns pruned CIDs.
+
+        Posts are archived first (when ``archive_path`` is given) and
+        only then deleted from disk. A policy with no limits prunes
+        nothing. Pruning is local: it never touches any other node.
+        """
+        from .pruning import select_for_prune, write_archive
+
+        selected = select_for_prune(self.all(), policy, now)
+        if not selected:
+            return []
+        if archive_path is not None:
+            write_archive(selected, archive_path, now)
+        pruned: list[str] = []
+        for post in selected:
+            self._posts.pop(post.cid, None)
+            self._index.remove(post.cid)
+            try:
+                self._file_for(post.cid).unlink(missing_ok=True)
+            except OSError:
+                pass
+            pruned.append(post.cid)
+        return pruned

@@ -4,8 +4,14 @@ A volunteer node is the only "server" CypherStack has — and there is no
 center, because anyone can run one and every node is equal:
 
 - it stores verified posts (content-addressed, on disk);
-- it serves them over plain HTTP to readers and to other nodes;
-- it gossips with its peers, pulling any post it does not have yet;
+- it serves them over HTTP(S) to readers and to other nodes — HTTPS
+  when given a certificate, or behind a reverse proxy (see docs/TLS.md);
+- it can run as a Tor onion service and gossip with .onion peers
+  through a local Tor daemon (see docs/TOR.md);
+- it gossips with its peers, pulling any post it does not have yet —
+  over HTTP, or over a single WebSocket connection that also lets a
+  peer subscribe and receive new posts pushed live the moment they
+  are published (see docs/WEBSOCKET_GOSSIP.md);
 - it logs nothing about readers by default — no IPs, no user agents,
   no access log at all. A node operator who wants logs must opt in
   explicitly, and readers are told so by the node's own policy.
@@ -19,36 +25,161 @@ the point: taking down one node takes down nothing.
 from __future__ import annotations
 
 import json
+import queue
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 from .directory import PeerDirectory
 from .post import Post
+from .pruning import PrunePolicy
 from .store import ContentStore
+from .tls import is_loopback_host, load_client_context, load_server_context
+from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
+from .websocket import (WebSocketConnection, WebSocketError,
+                        client_connect, is_websocket_request,
+                        server_accept)
 
 DEFAULT_PORT = 8777
+
+#: Sentinel distinguishing "recv timed out, nothing arrived" from
+#: "the peer closed the connection" (recv_text returns None) in the
+#: WebSocket gossip session loop.
+_WS_TIMEOUT = object()
 
 
 class VolunteerNode:
     """A store + HTTP server + gossip peer, all in one small object."""
 
     def __init__(self, name: str, data_dir: str | Path,
-                 port: int = DEFAULT_PORT) -> None:
+                 port: int = DEFAULT_PORT,
+                 prune_policy: PrunePolicy | None = None,
+                 tls_cert: str | Path | None = None,
+                 tls_key: str | Path | None = None,
+                 tls_cafile: str | Path | None = None,
+                 tor_proxy: str | None = None,
+                 onion_address: str | None = None) -> None:
         self.name = name
         self.port = port
         self.store = ContentStore(Path(data_dir))
-        self.peers: list[str] = []          # peer base URLs, e.g. http://host:8777
+        self.prune_policy = prune_policy
+        # TLS is opt-in per node, but on by construction for a node that
+        # asks for it: a certificate without a key (or vice versa) is a
+        # configuration error, not a silent fallback to plain HTTP.
+        if (tls_cert is None) != (tls_key is None):
+            raise ValueError("tls_cert and tls_key must be given together")
+        self.tls_cert = tls_cert
+        self.tls_key = tls_key
+        # Trust anchor for gossiping with peers that use self-signed
+        # certificates (their certificate is the CA). None means the
+        # system trust store: public certificates verify as-is.
+        self.tls_cafile = tls_cafile
+        # Tor: a SOCKS5 proxy ("host:port", usually 127.0.0.1:9050)
+        # through which .onion peers are reached. A bad address is a
+        # startup error, not a silent no-Tor. The node's own onion
+        # address — read from Tor's hostname file, see docs/TOR.md —
+        # is advertised in /info so readers and peers can find it.
+        self.tor_proxy = parse_proxy(tor_proxy) if tor_proxy else None
+        if onion_address is not None and not is_onion_host(onion_address):
+            raise ValueError(
+                f"onion_address must be a .onion hostname: {onion_address!r}")
+        self.onion_address = onion_address
+        self.peers: list[str] = []          # peer base URLs, e.g. https://host:8777
+        # Live WebSocket subscribers: one queue per open /gossip session
+        # that asked to be pushed new posts. publish() drops a post's
+        # JSON into every queue; the session thread sends it on. A
+        # queue is removed when its session ends, so a dead subscriber
+        # never accumulates posts forever.
+        self._ws_subscribers: set[queue.Queue] = set()
+        self._ws_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
+    @property
+    def tls_enabled(self) -> bool:
+        """True when this node is configured to serve HTTPS."""
+        return self.tls_cert is not None and self.tls_key is not None
+
+    @property
+    def tor_enabled(self) -> bool:
+        """True when this node can reach .onion peers (Tor proxy set)."""
+        return self.tor_proxy is not None
+
+    @property
+    def onion_url(self) -> str | None:
+        """This node's own onion-service base URL, if it has one."""
+        if self.onion_address is None:
+            return None
+        return f"http://{self.onion_address}:{self.port}"
+
+    def _open(self, url: str, data: bytes | None = None,
+              headers: dict[str, str] | None = None,
+              method: str | None = None, timeout: int = 10):
+        """Open a URL, verifying TLS for https peers.
+
+        Plain-http peers work exactly as before. For https peers the
+        certificate is verified against the system trust store, or
+        against ``tls_cafile`` when set — a self-signed peer that is
+        not trusted is unreachable, by design, rather than silently
+        downgraded.
+
+        A ``.onion`` peer is reached only through the configured Tor
+        SOCKS5 proxy; without one it raises URLError, so a .onion
+        name never leaks to a clearnet DNS resolver. See docs/TOR.md.
+        """
+        if is_onion_host(urlparse(url).hostname):
+            return open_onion_url(url, proxy=self.tor_proxy,
+                                  cafile=self.tls_cafile,
+                                  timeout=timeout, data=data,
+                                  headers=headers, method=method)
+        kwargs: dict = {"timeout": timeout}
+        if url.startswith("https://"):
+            kwargs["context"] = load_client_context(self.tls_cafile)
+        req = Request(url, data=data, headers=headers or {}, method=method)
+        return urlopen(req, **kwargs)
+
     # -- publishing & reading ----------------------------------------------
     def publish(self, post: Post) -> bool:
-        """Accept a post into this node (verified at the store door)."""
-        return self.store.put(post)
+        """Accept a post into this node (verified at the store door).
+
+        A post that is newly stored is also pushed to every live
+        WebSocket subscriber, so a subscribed peer learns about it
+        immediately instead of on its next gossip round.
+        """
+        stored = self.store.put(post)
+        if stored:
+            self._notify_ws_subscribers(post)
+        return stored
+
+    def _notify_ws_subscribers(self, post: Post) -> None:
+        """Hand a newly stored post to every live WebSocket subscriber."""
+        payload = json.dumps({"type": "post", "post": post.to_dict()})
+        with self._ws_lock:
+            subscribers = list(self._ws_subscribers)
+        for subscriber in subscribers:
+            try:
+                subscriber.put_nowait(payload)
+            except queue.Full:
+                # A subscriber that never reads is dropped by its own
+                # session thread when the send fails; never block a
+                # publish on a slow reader.
+                pass
+
+    def _subscribe_ws(self) -> queue.Queue:
+        """Register a queue to receive newly published posts. Returns it."""
+        subscriber: queue.Queue = queue.Queue()
+        with self._ws_lock:
+            self._ws_subscribers.add(subscriber)
+        return subscriber
+
+    def _unsubscribe_ws(self, subscriber: queue.Queue) -> None:
+        with self._ws_lock:
+            self._ws_subscribers.discard(subscriber)
 
     def get_post(self, cid: str) -> Post | None:
         return self.store.get(cid)
@@ -58,6 +189,21 @@ class VolunteerNode:
 
     def post_count(self) -> int:
         return len(self.store)
+
+    # -- storage pruning ------------------------------------------------------
+    def prune(self, policy: PrunePolicy | None = None,
+              now: int | None = None,
+              archive_path: str | Path | None = None) -> list[str]:
+        """Apply a pruning policy to this node's store.
+
+        Uses the node's configured policy when none is passed. Returns
+        the CIDs removed from *this* node only; the network keeps its
+        copies. A node with no policy prunes nothing.
+        """
+        policy = policy if policy is not None else self.prune_policy
+        if policy is None or policy.is_empty:
+            return []
+        return self.store.prune(policy, now=now, archive_path=archive_path)
 
     # -- peers & gossip ------------------------------------------------------
     def add_peer(self, base_url: str) -> None:
@@ -94,12 +240,25 @@ class VolunteerNode:
 
     @property
     def base_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+        scheme = "https" if self.tls_enabled else "http"
+        return f"{scheme}://127.0.0.1:{self.port}"
 
     def sync_with_peer(self, peer_url: str) -> int:
-        """Pull every post the peer has that we lack. Returns new posts."""
+        """Pull every post the peer has that we lack. Returns new posts.
+
+        ``ws://`` / ``wss://`` peers sync over a single WebSocket
+        connection (see :meth:`sync_with_peer_ws`); ``http://`` /
+        ``https://`` peers use the older request-per-post sync. Any
+        other scheme, or any failure, syncs nothing — a peer that
+        cannot be reached is skipped, never trusted.
+        """
+        scheme = urlparse(peer_url).scheme.lower()
+        if scheme in ("ws", "wss"):
+            return self.sync_with_peer_ws(peer_url)
+        if scheme not in ("http", "https"):
+            return 0
         try:
-            with urlopen(f"{peer_url.rstrip('/')}/posts", timeout=10) as resp:
+            with self._open(f"{peer_url.rstrip('/')}/posts", timeout=10) as resp:
                 listing = json.loads(resp.read().decode("utf-8"))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             return 0
@@ -108,7 +267,7 @@ class VolunteerNode:
             if self.store.has(cid):
                 continue
             try:
-                with urlopen(f"{peer_url.rstrip('/')}/post/{cid}", timeout=10) as resp:
+                with self._open(f"{peer_url.rstrip('/')}/post/{cid}", timeout=10) as resp:
                     post = Post.from_json(resp.read().decode("utf-8"))
             except (URLError, OSError, ValueError, json.JSONDecodeError):
                 continue
@@ -116,13 +275,256 @@ class VolunteerNode:
                 new += 1
         return new
 
+    def sync_with_peer_ws(self, peer_url: str, timeout: int = 10) -> int:
+        """Sync with a peer over one WebSocket connection.
+
+        One connection carries the whole round in both directions:
+        hello, have-lists, the posts each side lacks, done. Returns
+        the number of new posts stored here (0 when the peer is
+        unreachable, the handshake fails, or the peer speaks no
+        WebSocket). A ``wss://`` peer's certificate is verified; a
+        ``.onion`` peer goes through the node's Tor proxy, or fails
+        closed without one.
+        """
+        ws_url = f"{peer_url.rstrip('/')}/gossip"
+        try:
+            conn = client_connect(ws_url, cafile=self.tls_cafile,
+                                  tor_proxy=self.tor_proxy, timeout=timeout)
+        except WebSocketError:
+            return 0
+        try:
+            new = self._ws_sync_exchange(conn, timeout=timeout)
+            try:
+                conn.send_text(json.dumps({"type": "bye"}))
+                # Wait for the peer's "stored" acknowledgement, so a
+                # returned sync means the peer really stored what we
+                # sent. An older peer that just closes is fine too.
+                try:
+                    conn.recv_text(timeout=timeout)
+                except TimeoutError:
+                    pass
+            except WebSocketError:
+                pass
+            return new
+        except (WebSocketError, OSError, ValueError, json.JSONDecodeError):
+            return 0
+        finally:
+            conn.close()
+
+    def _ws_sync_exchange(self, conn: WebSocketConnection,
+                          timeout: int = 10) -> int:
+        """Run the hello/have/post exchange over an open connection.
+
+        Sends our CID list, stores every post the peer sends that we
+        lack (verified at the store door, as always), then sends the
+        posts the peer lacks. Returns new posts stored. Leaves the
+        connection open for the caller — for a live subscription, or
+        to say bye and close.
+        """
+        conn.send_text(json.dumps({
+            "type": "hello",
+            "cids": sorted(self.store.cids()),
+        }))
+        peer_cids: set[str] | None = None
+        new = 0
+        while True:
+            raw = conn.recv_text(timeout=timeout)
+            if raw is None:
+                break  # peer closed; keep whatever we already stored
+            message = json.loads(raw)
+            kind = message.get("type")
+            if kind == "have":
+                peer_cids = set(message.get("cids") or [])
+            elif kind == "post":
+                try:
+                    post = Post.from_dict(message["post"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if self.store.put(post):
+                    new += 1
+            elif kind == "done":
+                break
+            # Any other message type is ignored: a peer may send
+            # things this version does not understand, and gossip
+            # must not break over an unknown field.
+        if peer_cids is not None:
+            for cid in sorted(self.store.cids()):
+                if cid not in peer_cids:
+                    post = self.store.get(cid)
+                    if post is not None:
+                        conn.send_text(json.dumps({
+                            "type": "post", "post": post.to_dict()}))
+        return new
+
+    def subscribe_to_peer(self, peer_url: str, on_post,
+                          stop_event: threading.Event,
+                          timeout: int = 10) -> int:
+        """Sync with a peer, then stay subscribed for live pushes.
+
+        Runs one WebSocket sync round first (returns the new posts
+        stored), then sends ``subscribe`` and calls ``on_post(post)``
+        for every post the peer pushes afterwards — a post published
+        to the peer reaches this callback without waiting for the
+        next gossip round. Blocks until ``stop_event`` is set or the
+        connection drops; returns the sync-round new-post count.
+        ``on_post`` receives verified posts only: a pushed post that
+        fails verification is dropped, never delivered.
+        """
+        ws_url = f"{peer_url.rstrip('/')}/gossip"
+        try:
+            conn = client_connect(ws_url, cafile=self.tls_cafile,
+                                  tor_proxy=self.tor_proxy, timeout=timeout)
+        except WebSocketError:
+            return 0
+        try:
+            new = self._ws_sync_exchange(conn, timeout=timeout)
+            conn.send_text(json.dumps({"type": "subscribe"}))
+            while not stop_event.is_set():
+                try:
+                    raw = conn.recv_text(timeout=1)
+                except TimeoutError:
+                    continue  # wake up, re-check the stop flag
+                if raw is None:
+                    break
+                try:
+                    message = json.loads(raw)
+                except (ValueError, json.JSONDecodeError):
+                    continue
+                if message.get("type") != "post":
+                    continue
+                try:
+                    post = Post.from_dict(message["post"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if post.verify():
+                    on_post(post)
+            return new
+        except (WebSocketError, OSError, ValueError, json.JSONDecodeError):
+            return 0
+        finally:
+            conn.close()
+
     def gossip(self) -> dict[str, int]:
         """One sync round with every known peer. Returns {peer: new_posts}."""
         return {peer: self.sync_with_peer(peer) for peer in self.peers}
 
+    # -- WebSocket gossip (server side) -------------------------------------
+    def _handle_gossip_ws(self, ws: WebSocketConnection) -> None:
+        """Run one server-side WebSocket gossip session (``GET /gossip``).
+
+        The peer sends ``hello`` with its CIDs; this node replies with
+        its own have-list, the posts the peer lacks, and ``done``; then
+        it reads the posts the peer sends (each verified at the store
+        door) until the peer says ``bye`` or closes. When the peer
+        sends ``subscribe`` instead, the session stays open and every
+        post published here afterwards is pushed to it live. A peer
+        that sends nothing for 30 seconds without subscribing is
+        dropped — the thread is not held forever by a quiet socket.
+        """
+        subscriber: queue.Queue | None = None
+        idle_since = time.monotonic()
+        stored_from_peer = 0
+        try:
+            raw = ws.recv_text(timeout=30)
+            if raw is None:
+                return
+            try:
+                hello = json.loads(raw)
+            except (ValueError, json.JSONDecodeError):
+                ws.close(1002)
+                return
+            if (hello.get("type") != "hello"
+                    or not isinstance(hello.get("cids"), list)):
+                ws.close(1002)
+                return
+            peer_cids = set(hello["cids"])
+            ws.send_text(json.dumps({
+                "type": "have",
+                "cids": sorted(self.store.cids()),
+            }))
+            for cid in sorted(self.store.cids()):
+                if cid not in peer_cids:
+                    post = self.store.get(cid)
+                    if post is not None:
+                        ws.send_text(json.dumps({
+                            "type": "post", "post": post.to_dict()}))
+            ws.send_text(json.dumps({"type": "done"}))
+            while True:
+                try:
+                    raw = ws.recv_text(timeout=5)
+                except TimeoutError:
+                    raw = _WS_TIMEOUT
+                if raw is None:
+                    break  # peer closed the connection
+                if raw is not _WS_TIMEOUT:
+                    idle_since = time.monotonic()
+                    try:
+                        message = json.loads(raw)
+                    except (ValueError, json.JSONDecodeError):
+                        continue
+                    kind = message.get("type")
+                    if kind == "bye":
+                        # Acknowledge first, so the peer knows its
+                        # posts landed before it closes: without the
+                        # ack, "sync returned" would not mean "the
+                        # peer stored what I sent".
+                        ws.send_text(json.dumps({
+                            "type": "stored",
+                            "new": stored_from_peer,
+                        }))
+                        break
+                    if kind == "post":
+                        try:
+                            post = Post.from_dict(message["post"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        # Verified at the store door; also pushed on
+                        # to this node's own live subscribers.
+                        if self.publish(post):
+                            stored_from_peer += 1
+                    elif kind == "subscribe":
+                        if subscriber is None:
+                            subscriber = self._subscribe_ws()
+                    # Unknown message types are ignored, as in the
+                    # client exchange: gossip must not break over a
+                    # field this version does not understand.
+                if subscriber is not None:
+                    while True:
+                        try:
+                            payload = subscriber.get_nowait()
+                        except queue.Empty:
+                            break
+                        ws.send_text(payload)
+                    if time.monotonic() - idle_since > 30:
+                        ws.send_ping()
+                        idle_since = time.monotonic()
+                elif raw is _WS_TIMEOUT and \
+                        time.monotonic() - idle_since > 30:
+                    break  # quiet peer, not subscribed: let go
+        except (WebSocketError, OSError, ValueError, json.JSONDecodeError):
+            pass  # a broken peer ends the session, nothing more
+        finally:
+            if subscriber is not None:
+                self._unsubscribe_ws(subscriber)
+            ws.close()
+
     # -- HTTP serving ---------------------------------------------------------
     def serve(self, host: str = "127.0.0.1") -> None:
-        """Serve the HTTP API in a background thread (non-blocking)."""
+        """Serve the HTTP(S) API in a background thread (non-blocking).
+
+        Serves HTTPS when the node was constructed with ``tls_cert`` /
+        ``tls_key``; plain HTTP otherwise. Binding a non-loopback
+        address without TLS serves readable traffic to the public
+        internet, so that combination prints a loud warning — use a
+        reverse proxy (see ``docs/TLS.md``) or built-in TLS instead.
+        The node still starts: the operator may have their own TLS in
+        front and this library does not pretend to know their network.
+        """
+        if not is_loopback_host(host) and not self.tls_enabled:
+            print(f"WARNING: serving plain HTTP on {host}:{self.port} — "
+                  "anyone on the path can watch readers. Put TLS in "
+                  "front (reverse proxy) or pass --tls-cert/--tls-key; "
+                  "see docs/TLS.md.", file=sys.stderr)
         node = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -142,6 +544,28 @@ class VolunteerNode:
             def do_GET(self):  # noqa: N802 - http.server naming
                 if self.path == "/posts":
                     self._send_json({"cids": sorted(node.store.cids())})
+                elif self.path == "/gossip":
+                    # WebSocket gossip: GET /gossip with an Upgrade
+                    # header becomes a bidirectional gossip session.
+                    # A plain GET (no upgrade) gets 426, not a silent
+                    # HTTP fallback — the client asked for the wrong
+                    # thing, and guessing would hide the mistake.
+                    if not is_websocket_request(self):
+                        self._send_json(
+                            {"error": "websocket upgrade required"},
+                            status=426)
+                        return
+                    ws = server_accept(self)
+                    if ws is None:
+                        self._send_json(
+                            {"error": "invalid websocket upgrade"},
+                            status=400)
+                        return
+                    node._handle_gossip_ws(ws)
+                    # The socket was hijacked for the WebSocket session
+                    # and is closed now; do not let the HTTP loop try
+                    # to parse another request on it.
+                    self.close_connection = True
                 elif self.path.startswith("/post/"):
                     cid = self.path[len("/post/"):]
                     post = node.store.get(cid)
@@ -150,12 +574,22 @@ class VolunteerNode:
                     else:
                         self._send_json(post.to_dict())
                 elif self.path == "/info":
-                    self._send_json({
+                    info = {
                         "node": node.name,
                         "posts": node.post_count(),
+                        "disk_bytes": node.store.disk_usage_bytes(),
                         "peers": node.peers,
+                        "tls": node.tls_enabled,
+                        "tor": node.tor_enabled,
+                        "websocket": True,
                         "version": "cypherstack/0.1",
-                    })
+                    }
+                    if node.onion_address is not None:
+                        info["onion_address"] = node.onion_address
+                        info["onion_url"] = node.onion_url
+                    if node.prune_policy is not None:
+                        info["prune_policy"] = node.prune_policy.to_dict()
+                    self._send_json(info)
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
@@ -178,6 +612,10 @@ class VolunteerNode:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
         self._server = ThreadingHTTPServer((host, self.port), Handler)
+        if self.tls_enabled:
+            context = load_server_context(self.tls_cert, self.tls_key)
+            self._server.socket = context.wrap_socket(
+                self._server.socket, server_side=True)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -197,14 +635,37 @@ class VolunteerNode:
         return new
 
 
-def publish_post(node_url: str, post: Post, timeout: int = 10) -> bool:
-    """Publish a post to a remote node over HTTP. Returns success."""
+def publish_post(node_url: str, post: Post, timeout: int = 10,
+                 cafile: str | Path | None = None,
+                 tor_proxy: str | None = None) -> bool:
+    """Publish a post to a remote node over HTTP(S). Returns success.
+
+    For an ``https://`` node the certificate is verified (system trust
+    store, or ``cafile`` for a self-signed peer); an untrusted node
+    returns False rather than publishing over an unverified channel.
+
+    For a ``.onion`` node, ``tor_proxy`` must be the Tor SOCKS5
+    address (``"127.0.0.1:9050"``); without it the publish fails
+    closed — a .onion name is never resolved on the clearnet.
+    """
     try:
+        if is_onion_url(node_url):
+            proxy = parse_proxy(tor_proxy) if tor_proxy else None
+            with open_onion_url(
+                    f"{node_url.rstrip('/')}/post", proxy=proxy,
+                    cafile=cafile, timeout=timeout,
+                    data=post.to_json().encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST") as resp:
+                return resp.status == 200
+        kwargs: dict = {"timeout": timeout}
+        if node_url.startswith("https://"):
+            kwargs["context"] = load_client_context(cafile)
         req = Request(f"{node_url.rstrip('/')}/post",
                       data=post.to_json().encode("utf-8"),
                       headers={"Content-Type": "application/json"},
                       method="POST")
-        with urlopen(req, timeout=timeout) as resp:
+        with urlopen(req, **kwargs) as resp:
             return resp.status == 200
-    except (URLError, OSError):
+    except (URLError, OSError, ValueError):
         return False
