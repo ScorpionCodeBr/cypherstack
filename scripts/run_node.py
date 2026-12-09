@@ -3,6 +3,10 @@
 Usage:
     python scripts/run_node.py [--name NAME] [--port PORT] [--data DIR]
                                [--peer URL] [--sync-every SECONDS]
+                               [--host HOST] [--tls-cert CERT] [--tls-key KEY]
+                               [--tls-cafile CA]
+                               [--tor-proxy HOST:PORT]
+                               [--onion-address HOSTNAME.onion]
 
 Example:
     python scripts/run_node.py --name node-berlin --port 8777 \\
@@ -10,10 +14,18 @@ Example:
 
 What a node does:
   * stores verified posts on disk (content-addressed, ./data by default);
-  * serves them over HTTP:  GET /posts, GET /post/<cid>, GET /info;
+  * serves them over HTTP(S):  GET /posts, GET /post/<cid>, GET /info;
   * accepts signed posts:   POST /post;
   * gossips with its peers every --sync-every seconds, pulling posts
     it does not have yet.
+
+TLS (see docs/TLS.md): the node binds 127.0.0.1 by default. For a
+public node, either put a reverse proxy (Caddy or nginx) in front and
+keep the node on localhost, or pass --tls-cert/--tls-key so the node
+serves HTTPS itself. Binding a public address without TLS prints a
+warning — it is your traffic, but it is readable by anyone on the
+path. Peers with self-signed certificates need --tls-cafile pointing
+at the peer's certificate.
 
 What a node does NOT do (by design):
   * no accounts, no registration, no email;
@@ -34,6 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cypherstack.node import VolunteerNode  # noqa: E402
+from cypherstack.pruning import PrunePolicy  # noqa: E402
 
 
 def main() -> int:
@@ -41,26 +54,87 @@ def main() -> int:
     parser.add_argument("--name", default="volunteer-node",
                         help="human-readable node name")
     parser.add_argument("--port", type=int, default=8777,
-                        help="HTTP port to listen on (default: 8777)")
+                        help="HTTP(S) port to listen on (default: 8777)")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="address to listen on (default: 127.0.0.1, "
+                             "localhost only; use a reverse proxy or TLS "
+                             "for a public node — see docs/TLS.md)")
+    parser.add_argument("--tls-cert", default=None,
+                        help="TLS: PEM certificate file — serve HTTPS "
+                             "(requires --tls-key)")
+    parser.add_argument("--tls-key", default=None,
+                        help="TLS: PEM private key file (requires --tls-cert)")
+    parser.add_argument("--tls-cafile", default=None,
+                        help="TLS: certificate to trust when gossiping with "
+                             "a peer that uses a self-signed certificate")
+    parser.add_argument("--tor-proxy", default=None,
+                        help="Tor: SOCKS5 proxy of a local Tor daemon "
+                             "(default: 127.0.0.1:9050) — needed to gossip "
+                             "with .onion peers; see docs/TOR.md")
+    parser.add_argument("--onion-address", default=None,
+                        help="Tor: this node's own .onion hostname (from "
+                             "Tor's hostname file) — advertised in /info")
     parser.add_argument("--data", default="./data",
                         help="directory for stored posts (default: ./data)")
     parser.add_argument("--peer", action="append", default=[],
                         help="peer node base URL (repeatable)")
     parser.add_argument("--sync-every", type=int, default=60,
                         help="seconds between gossip rounds (default: 60)")
+    parser.add_argument("--max-posts", type=int, default=None,
+                        help="pruning: keep at most this many posts (oldest first out)")
+    parser.add_argument("--max-age-days", type=int, default=None,
+                        help="pruning: drop posts older than this many days (opt-in expiry)")
+    parser.add_argument("--max-bytes-mb", type=int, default=None,
+                        help="pruning: keep stored posts under this many MB (oldest first out)")
+    parser.add_argument("--pin-cid", action="append", default=[],
+                        help="pruning: never prune this post CID (repeatable)")
+    parser.add_argument("--pin-author", action="append", default=[],
+                        help="pruning: never prune posts by this author public key (repeatable)")
+    parser.add_argument("--archive-dir", default=None,
+                        help="pruning: write pruned posts to a JSON-lines archive in this directory before deleting them")
     args = parser.parse_args()
 
-    node = VolunteerNode(args.name, args.data, port=args.port)
+    policy = None
+    if args.max_posts is not None or args.max_age_days is not None or args.max_bytes_mb is not None:
+        policy = PrunePolicy(
+            max_posts=args.max_posts,
+            max_bytes=(args.max_bytes_mb * 1024 * 1024
+                       if args.max_bytes_mb is not None else None),
+            max_age_seconds=(args.max_age_days * 86400
+                             if args.max_age_days is not None else None),
+            pinned_cids=frozenset(args.pin_cid),
+            pinned_authors=frozenset(args.pin_author),
+        )
+
+    node = VolunteerNode(args.name, args.data, port=args.port,
+                         prune_policy=policy,
+                         tls_cert=args.tls_cert, tls_key=args.tls_key,
+                         tls_cafile=args.tls_cafile,
+                         tor_proxy=args.tor_proxy,
+                         onion_address=args.onion_address)
     for peer in args.peer:
         node.add_peer(peer)
-    node.serve()
+    node.serve(host=args.host)
 
     print(f"CypherStack volunteer node '{args.name}' is up.")
     print(f"  serving:  {node.base_url}")
+    print(f"  tls:      {'on (HTTPS)' if node.tls_enabled else 'off — localhost only by default; see docs/TLS.md for public nodes'}")
+    if node.tor_enabled:
+        print(f"  tor:      on — SOCKS5 {args.tor_proxy}, .onion peers reachable"
+              + (f"; onion address {node.onion_url}" if node.onion_url else ""))
+    else:
+        print("  tor:      off — .onion peers unreachable; pass --tor-proxy "
+              "127.0.0.1:9050 with a local Tor daemon (see docs/TOR.md)")
     print(f"  data dir: {Path(args.data).resolve()}")
     print(f"  posts:    {node.post_count()}")
     print(f"  peers:    {', '.join(node.peers) if node.peers else '(none yet)'}")
     print("  logging:  none (no IPs, no access log — by design)")
+    if policy is not None:
+        archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
+        pruned = node.prune(archive_path=archive_path)
+        print(f"  pruning:  {policy.to_dict()}"
+              + (f" — {len(pruned)} post(s) pruned at startup"
+                 if pruned else " — nothing to prune at startup"))
     print("  stop:     Ctrl+C")
     if node.peers:
         results = node.gossip()
@@ -74,10 +148,24 @@ def main() -> int:
             if gained:
                 print(f"  gossip: +{gained} new post(s) from peers "
                       f"(total: {node.post_count()})")
+            if policy is not None:
+                archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
+                pruned = node.prune(archive_path=archive_path)
+                if pruned:
+                    print(f"  pruning: -{len(pruned)} post(s) "
+                          f"(total: {node.post_count()})")
     except KeyboardInterrupt:
         print("\nShutting down. Stored posts remain on disk.")
         node.stop()
     return 0
+
+
+def _archive_path(archive_dir: str) -> Path:
+    """One archive file per day, so a long-running node keeps a dated
+    trail an archive volunteer can collect."""
+    directory = Path(archive_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"archive-{time.strftime('%Y-%m-%d')}.jsonl"
 
 
 if __name__ == "__main__":
