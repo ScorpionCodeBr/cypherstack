@@ -1,0 +1,13 @@
+{
+  "author": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "body": "Café, naïve façade — an interop check with non-ASCII text: üñïçødé.",
+  "cid": "cs1-d37e34786cf6a4c5ef2f1d7ad01bc04e9187bb1ad30cdd0aaf6c3167ea3221b3",
+  "created_at": 1765171200,
+  "signature": "caebb53d017d2e6712308d38a3b1a9105cafae53bd5f247594500a258aede1dc9c660c98c84c5aba1fc22452fe58bfb1962316db16703b4dd7a27aa383ae8e0a",
+  "tags": [
+    "interop",
+    "test"
+  ],
+  "title": "Interop test post (Python)",
+  "version": 1
+}

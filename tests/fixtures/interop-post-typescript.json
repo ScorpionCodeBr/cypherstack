@@ -1,0 +1,13 @@
+{
+  "author": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+  "body": "Café, naïve façade — an interop check with non-ASCII text: üñïçødé.",
+  "cid": "cs1-1424448034aeeff4fb5b383f12b832a9dbfaafe7485f924067e61afb6ccdd967",
+  "created_at": 1765171200,
+  "signature": "0f440c4beabe370c2550691311e1c45d18fe8763a06ea763d0fb9560aed7acdf7ce802db90d4459f4dbd57168ae2916f54030d29740063b297bf36471fd5da05",
+  "tags": [
+    "interop",
+    "test"
+  ],
+  "title": "Interop test post (TypeScript)",
+  "version": 1
+}
