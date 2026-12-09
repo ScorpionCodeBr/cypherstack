@@ -1,0 +1,215 @@
+"""Tests for full-text search over the local store (v0.3).
+
+Run with:  .venv/bin/python -m pytest tests/ -v
+"""
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from cypherstack.identity import Identity
+from cypherstack.post import Post
+from cypherstack.pruning import PrunePolicy
+from cypherstack.search import (
+    SearchIndex,
+    parse_query,
+    search_posts,
+    tokenize,
+)
+from cypherstack.store import ContentStore
+
+
+@pytest.fixture()
+def author():
+    return Identity.generate()
+
+
+def _post(author, title, body, tags=None, created_at=1000):
+    return Post.create(author, title, body, tags=tags, created_at=created_at)
+
+
+# ---------------------------------------------------------------------------
+# Tokenization
+# ---------------------------------------------------------------------------
+
+def test_tokenize_lowercases_and_splits_punctuation():
+    assert tokenize("Hello, World! Mesh-networks.") == [
+        "hello", "world", "mesh", "networks",
+    ]
+
+
+def test_tokenize_folds_accents():
+    assert tokenize("Café naïve façade") == ["cafe", "naive", "facade"]
+
+
+def test_tokenize_drops_one_letter_tokens():
+    assert tokenize("a I x ray") == ["ray"]
+
+
+def test_tokenize_keeps_non_ascii_words():
+    # Accents fold away (ü→u, ñ→n, ï→i, ç→c, é→e); ø has no
+    # decomposition, so it stays.
+    assert tokenize("üñïçødé tambaqui") == ["unicøde", "tambaqui"]
+
+
+# ---------------------------------------------------------------------------
+# Query parsing
+# ---------------------------------------------------------------------------
+
+def test_parse_query_empty_is_no_clauses():
+    assert parse_query("") == []
+    assert parse_query("   ") == []
+    assert parse_query('""') == []
+
+
+def test_parse_query_phrase_and_prefix():
+    clauses = parse_query('"mesh network" censorship mesh*')
+    assert len(clauses) == 3
+    assert clauses[0].phrase == "mesh network"
+    assert clauses[1].term == "censorship" and not clauses[1].prefix
+    assert clauses[2].term == "mesh" and clauses[2].prefix
+
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
+
+def test_empty_query_finds_nothing(author):
+    index = SearchIndex([_post(author, "Hello", "world")])
+    assert index.search("") == []
+    assert index.search("   ") == []
+
+
+def test_single_term_matches_body(author):
+    post = _post(author, "Unrelated title", "the mesh keeps messages moving")
+    assert SearchIndex([post]).search("mesh") == [post]
+
+
+def test_search_is_case_and_accent_insensitive(author):
+    post = _post(author, "Café society", "naïve thoughts on the façade")
+    index = SearchIndex([post])
+    assert index.search("CAFE") == [post]
+    assert index.search("naive") == [post]
+    assert index.search("facade") == [post]
+
+
+def test_all_terms_must_match(author):
+    both = _post(author, "Mesh", "censorship and mesh", created_at=2000)
+    one = _post(author, "Mesh only", "mesh alone", created_at=1000)
+    index = SearchIndex([both, one])
+    assert index.search("mesh censorship") == [both]
+
+
+def test_no_match_returns_empty(author):
+    index = SearchIndex([_post(author, "Hello", "world")])
+    assert index.search("zebra") == []
+
+
+def test_phrase_requires_order_and_adjacency(author):
+    exact = _post(author, "Notes", "the mesh network survives", created_at=2000)
+    scattered = _post(author, "Notes", "the network has a mesh", created_at=1000)
+    index = SearchIndex([exact, scattered])
+    assert index.search('"mesh network"') == [exact]
+
+
+def test_prefix_term_matches_longer_words(author):
+    post = _post(author, "Meshes", "meshing the network together")
+    index = SearchIndex([post])
+    assert index.search("mesh*") == [post]
+    assert index.search("mes*") == [post]
+    # An exact term does not match longer words — that is what "*" is for.
+    assert index.search("mesh") == []
+
+
+def test_tag_match_outranks_body_match(author):
+    tagged = _post(author, "Other title", "other body", tags=["mesh"],
+                   created_at=1000)
+    bodied = _post(author, "Other title", "mesh in the body", created_at=2000)
+    index = SearchIndex([tagged, bodied])
+    assert index.search("mesh") == [tagged, bodied]
+
+
+def test_title_match_outranks_body_match(author):
+    titled = _post(author, "Mesh", "other body", created_at=1000)
+    bodied = _post(author, "Other title", "mesh in the body", created_at=2000)
+    index = SearchIndex([titled, bodied])
+    assert index.search("mesh") == [titled, bodied]
+
+
+def test_ties_break_newest_first(author):
+    older = _post(author, "Mesh", "body", created_at=1000)
+    newer = _post(author, "Mesh", "body", created_at=2000)
+    assert SearchIndex([older, newer]).search("mesh") == [newer, older]
+
+
+def test_limit_caps_results(author):
+    posts = [_post(author, f"Mesh {i}", "mesh", created_at=1000 + i)
+             for i in range(5)]
+    assert len(SearchIndex(posts).search("mesh", limit=2)) == 2
+
+
+def test_search_scores_explain_ranking(author):
+    tagged = _post(author, "Other", "other", tags=["mesh"], created_at=1000)
+    titled = _post(author, "Mesh", "other", created_at=1000)
+    results = SearchIndex([tagged, titled]).search_scored("mesh")
+    assert [r.post for r in results] == [tagged, titled]
+    assert results[0].score > results[1].score  # tag (4) beats title (3)
+
+
+def test_remove_unindexes(author):
+    post = _post(author, "Mesh", "mesh body")
+    index = SearchIndex([post])
+    index.remove(post.cid)
+    assert index.search("mesh") == []
+    assert len(index) == 0
+
+
+def test_search_posts_one_shot_helper(author):
+    post = _post(author, "Mesh", "mesh body")
+    assert search_posts([post], "mesh") == [post]
+    assert search_posts([post], "zebra") == []
+
+
+# ---------------------------------------------------------------------------
+# Store integration
+# ---------------------------------------------------------------------------
+
+def test_store_search_finds_stored_posts(author):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(Path(tmp))
+        post = _post(author, "Mesh diary", "notes on the mesh network")
+        assert store.put(post)
+        assert store.search("mesh") == [post]
+        assert store.search("zebra") == []
+
+
+def test_store_search_rebuilds_from_disk(author):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(Path(tmp))
+        post = _post(author, "Mesh diary", "notes on the mesh network")
+        store.put(post)
+        reopened = ContentStore(Path(tmp))
+        assert reopened.search("mesh") == [post]
+
+
+def test_store_search_ignores_unverified_posts(author):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(Path(tmp))
+        post = _post(author, "Mesh diary", "notes on the mesh network")
+        post.body = "tampered mesh body"  # breaks the CID/signature
+        assert not store.put(post)
+        assert store.search("mesh") == []
+
+
+def test_pruned_posts_leave_the_search_index(author):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(Path(tmp))
+        old = _post(author, "Old mesh post", "mesh", created_at=1000)
+        new = _post(author, "New mesh post", "mesh", created_at=1_800_000_000)
+        store.put(old)
+        store.put(new)
+        pruned = store.prune(PrunePolicy(max_age_seconds=100),
+                             now=1_800_000_000)
+        assert pruned == [old.cid]
+        assert store.search("mesh") == [new]
