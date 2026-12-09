@@ -1,0 +1,13 @@
+# Caddyfile — CypherStack volunteer node behind Caddy
+#
+# Copy this file, replace node.example.org with your domain, and run:
+#   python scripts/run_node.py --name node-example --port 8777
+#   caddy run --config Caddyfile
+#
+# Caddy obtains and renews a Let's Encrypt certificate automatically
+# when the domain points at this server. The node stays on 127.0.0.1
+# and is never reachable directly from the internet.
+
+node.example.org {
+    reverse_proxy 127.0.0.1:8777
+}
