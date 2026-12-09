@@ -149,13 +149,14 @@ export async function createPost(
   title: string,
   body: string,
   tags: string[],
+  createdAt?: number,
 ): Promise<Post> {
   const base = {
     author: identity.publicKeyHex,
     title: title.trim(),
     body,
     tags,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: createdAt ?? Math.floor(Date.now() / 1000),
   }
   const cid = await computeCid(unsignedPayload(base))
   const secretKey = fromHex(identity.secretKeyHex)
