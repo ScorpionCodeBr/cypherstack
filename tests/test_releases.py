@@ -1749,3 +1749,98 @@ def test_signing_refuses_tree_carrying_the_private_key(
         assert not (tmp_path / "out").exists()
     finally:
         planted.unlink()
+
+
+def test_unreadable_entries_refuse_by_name_not_crash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Unreadable files/directories refuse by name, never crash or skip.
+
+    Regression: a listed file the verifier could not read (mode
+    000 in a hostile tarball) crashed verification with a
+    PermissionError traceback instead of a named error; the same
+    crash hit manifest building, assembly preflight, and the
+    private-key scan. Worse, collection walked with rglob, which
+    swallows permission errors — an unreadable subdirectory beside
+    readable files collected as if it did not exist, and the
+    signed manifest blessed a tree missing part of itself.
+    """
+    from cypherstack import release as release_module
+
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+
+    def _unreadable(path: Path) -> str:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    # Verification names the unreadable listed file.
+    monkeypatch.setattr(release_module, "sha256_file", _unreadable)
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("unreadable file:" in e for e in errors)
+
+    # Assembly preflight refuses the same way, before wiping.
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="unreadable source file"):
+        assemble_release_tree(tmp_path, out, manifest)
+    assert not out.exists()
+
+    # Manifest building refuses by name instead of crashing.
+    with pytest.raises(ValueError, match="unreadable file"):
+        build_manifest(tmp_path, "9.9.9", 0)
+    monkeypatch.undo()
+
+    # The private-key scan cannot clear a file it cannot read.
+    import builtins
+
+    real_open = builtins.open
+
+    def _bad_open(path, *args, **kwargs):
+        if str(path).endswith("SPEC.md"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _bad_open)
+    with pytest.raises(ValueError, match="cannot scan docs/SPEC.md"):
+        private_key_leak_paths(tmp_path, ["docs/SPEC.md"], "ab" * 32)
+    monkeypatch.undo()
+
+    # Collection refuses an unreadable directory instead of
+    # silently omitting whatever it holds.
+    real_walk = os.walk
+
+    def _walk_with_unreadable(base, onerror=None, **kwargs):
+        if Path(base).name == "docs":
+            assert onerror is not None
+            onerror(
+                PermissionError(
+                    13, "Permission denied", str(Path(base) / "private")
+                )
+            )
+            yield str(base), [], ["SPEC.md"]
+            return
+        yield from real_walk(base, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(os, "walk", _walk_with_unreadable)
+    with pytest.raises(
+        ValueError, match=r"docs/private \(unreadable directory\)"
+    ):
+        collect_release_files(tmp_path)
+    monkeypatch.undo()
+
+    # A copy failing midway removes the partial tree and refuses
+    # by name instead of leaving it publishable behind a traceback.
+    real_copyfile = release_module.shutil.copyfile
+    calls = {"count": 0}
+
+    def _failing_copyfile(src, dst, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 3:
+            raise PermissionError(13, "Permission denied", str(src))
+        return real_copyfile(src, dst, **kwargs)
+
+    monkeypatch.setattr(
+        release_module.shutil, "copyfile", _failing_copyfile
+    )
+    with pytest.raises(ValueError, match="partial tree was removed"):
+        assemble_release_tree(tmp_path, out, manifest)
+    assert not out.exists()

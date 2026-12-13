@@ -52,7 +52,10 @@ directory component counts too (`docs/.env/prod` ships nothing),
 and a non-regular entry (FIFO, socket, device) in a walked
 directory stops assembly instead of being silently skipped; a
 directory or FIFO named `RELEASE_KEY.pub` is likewise refused —
-the anchor is optional only when absent. Names must also be
+the anchor is optional only when absent. An unreadable directory
+refuses by name too, never silently omitting whatever it holds,
+and an unreadable collected file refuses the cut the same way
+instead of crashing it. Names must also be
 portable and collision-free: `docs/Readme.md` beside
 `docs/README.md`, an NFC/NFD pair for one accented name, or
 `Docs/` beside `docs/` would merge on extraction to a
@@ -124,7 +127,9 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes, base64, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
-must be treated as exposed. That scan finds this key in those
+must be treated as exposed; a shipped file the scan cannot read
+cannot be cleared, so it refuses the cut by name too. That scan
+finds this key in those
 encodings; it is not a general secret scanner, and an unsigned
 cut, which never sees the key, cannot run it. Assembly wipes
 its destination first, so `--out` pointing at
@@ -188,7 +193,9 @@ is refused before parsing (a real manifest is tens of kilobytes;
 the anchor is one key line plus comments), the private key file
 is refused over 4 KiB, and a listed file whose size alone
 mismatches is refused without hashing it, so a planted huge file
-cannot hang the check on a tree already rejected. The
+cannot hang the check on a tree already rejected, and a listed
+file or directory the verifier cannot read is a named
+verification error, never a traceback. The
 schema is exact: unknown top-level, entry, or signature fields
 fail even when signed — a field this verifier ignores could mean
 something to another tool — and `format` must be the integer 1,
@@ -218,7 +225,9 @@ assembled tree is verified against the manifest as written to
 disk: a source file that changed during assembly (or a copy that
 went wrong) fails the cut and removes the assembled tree, instead
 of reporting a signed release whose manifest does not describe
-its bytes. This does not replace verifying before publishing —
+its bytes; a copy that fails midway (source turned unreadable
+after preflight, disk full) likewise removes the partial tree
+and refuses by name. This does not replace verifying before publishing —
 it means the tool never claims success on a tree it has not
 checked.
 

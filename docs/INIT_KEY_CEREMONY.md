@@ -178,7 +178,9 @@ What happens:
   private key itself (raw bytes, hex in any case with optional
   separators between bytes, base64, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
-  cut naming the paths, never the key. Treat that key as exposed
+  cut naming the paths, never the key; a shipped file the scan
+  cannot read cannot be cleared and refuses the cut by name too.
+  Treat that key as exposed
   too; deleting the note and re-cutting with the same key is not
   enough if it was ever committed or shipped.
 - Assembly refuses an incomplete tree (for example a missing
@@ -236,7 +238,8 @@ The script checks three things and fails loudly on any of them:
 The verifier's inputs are bounded — an oversized manifest or
 public-key file is refused before parsing, and a file whose size
 alone mismatches is refused without hashing it — so checking an
-untrusted download cannot exhaust or hang the tool. Exit code 0
+untrusted download cannot exhaust or hang the tool, and a listed
+file or directory it cannot read is a named error, never a crash. Exit code 0
 means the directory is exactly what the key holder signed. Verify the pristine directory, before running anything from
 it — caches created by running the code count as extra files and
 fail the check. Do not publish the release until this passes.

@@ -358,11 +358,15 @@ def check_no_private_key_leak(
     Scan every file the manifest lists (names included) for this
     key before signing; name the offending paths, never the key.
     """
-    leaks = private_key_leak_paths(
-        repo_root,
-        [entry["path"] for entry in manifest["files"]],
-        identity.private_key_hex,
-    )
+    try:
+        leaks = private_key_leak_paths(
+            repo_root,
+            [entry["path"] for entry in manifest["files"]],
+            identity.private_key_hex,
+        )
+    except ValueError as exc:
+        # A shipped file that cannot be read cannot be cleared.
+        raise SystemExit(f"no release was cut: {exc}") from exc
     if leaks:
         raise SystemExit(
             "no release was cut: the private release key itself "

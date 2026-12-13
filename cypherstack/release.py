@@ -324,49 +324,72 @@ def collect_release_files(root: Path) -> list[Path]:
             missing.append(f"{dirname}/")
             continue
         contributed = 0
-        for path in sorted(base.rglob("*")):
-            relative = path.relative_to(root)
-            # A symlink's target can live anywhere — including the
-            # maintainer's private release key — and copying it would
-            # ship the target's bytes under the link's innocent name.
-            # A hard link does the same with no visible link at all:
-            # the innocent name *is* the key file. Secret-looking
-            # names are refused for the same reason. All three stop
-            # the release instead of being silently skipped, so the
-            # maintainer moves the file out of the tree.
-            if path.is_symlink():
-                refused.append(f"{_display_path(relative.as_posix())} (symlink)")
-                continue
-            # A secret-looking directory component is a secret too:
-            # docs/.env/prod or scripts/id_rsa/backup carries an
-            # innocent file name under a name that must never ship.
-            if any(_looks_like_secret(part) for part in relative.parts):
-                refused.append(
-                    f"{_display_path(relative.as_posix())} "
-                    "(looks like a secret)"
-                )
-                continue
-            if path.is_dir():
-                continue
-            if not path.is_file():
-                # A FIFO, socket, or device is present but not a
-                # file that can ship; skipping it silently would
-                # hide exactly the kind of stray entry the loud
-                # refusals above exist to surface.
-                refused.append(
-                    f"{_display_path(relative.as_posix())} "
-                    "(not a regular file)"
-                )
-                continue
-            if _link_count(path) > 1:
-                refused.append(
-                    f"{_display_path(relative.as_posix())} (hard link, "
-                    f"{_link_count(path)} links)"
-                )
-                continue
-            if _is_included(relative):
-                found.append(relative)
-                contributed += 1
+
+        def _walk_error(exc: OSError) -> None:
+            # An unreadable directory must refuse by name, never
+            # silently omit whatever it holds: rglob/glob swallow
+            # permission errors, so a mode-000 subdirectory beside
+            # readable files collected as if it did not exist and
+            # the signed manifest blessed a tree missing part of
+            # itself. os.walk reports the failure instead.
+            where = (
+                Path(exc.filename).relative_to(root).as_posix()
+                if exc.filename
+                else dirname
+            )
+            refused.append(
+                f"{_display_path(where)} (unreadable directory)"
+            )
+
+        for dirpath, dirnames, filenames in os.walk(
+            base, onerror=_walk_error
+        ):
+            dirnames.sort()
+            filenames.sort()
+            for name in dirnames + filenames:
+                path = Path(dirpath) / name
+                relative = path.relative_to(root)
+                # A symlink's target can live anywhere — including the
+                # maintainer's private release key — and copying it would
+                # ship the target's bytes under the link's innocent name.
+                # A hard link does the same with no visible link at all:
+                # the innocent name *is* the key file. Secret-looking
+                # names are refused for the same reason. All three stop
+                # the release instead of being silently skipped, so the
+                # maintainer moves the file out of the tree.
+                if path.is_symlink():
+                    refused.append(f"{_display_path(relative.as_posix())} (symlink)")
+                    continue
+                # A secret-looking directory component is a secret too:
+                # docs/.env/prod or scripts/id_rsa/backup carries an
+                # innocent file name under a name that must never ship.
+                if any(_looks_like_secret(part) for part in relative.parts):
+                    refused.append(
+                        f"{_display_path(relative.as_posix())} "
+                        "(looks like a secret)"
+                    )
+                    continue
+                if path.is_dir():
+                    continue
+                if not path.is_file():
+                    # A FIFO, socket, or device is present but not a
+                    # file that can ship; skipping it silently would
+                    # hide exactly the kind of stray entry the loud
+                    # refusals above exist to surface.
+                    refused.append(
+                        f"{_display_path(relative.as_posix())} "
+                        "(not a regular file)"
+                    )
+                    continue
+                if _link_count(path) > 1:
+                    refused.append(
+                        f"{_display_path(relative.as_posix())} (hard link, "
+                        f"{_link_count(path)} links)"
+                    )
+                    continue
+                if _is_included(relative):
+                    found.append(relative)
+                    contributed += 1
         if contributed == 0:
             missing.append(f"{dirname}/ (empty)")
     # Portable, collision-free names only (see _portable_path_error):
@@ -393,7 +416,8 @@ def collect_release_files(root: Path) -> list[Path]:
             + ", ".join(sorted(refused))
             + ". Move secrets outside the repository, replace "
             "symlinks and hard links with regular copies, remove "
-            "non-regular entries, and rename paths that are not "
+            "non-regular entries, make unreadable directories "
+            "readable or remove them, and rename paths that are not "
             "portable or that collide when case-folded, then cut "
             "the release again."
         )
@@ -617,11 +641,25 @@ def build_manifest(
     entries = []
     for relative in collected:
         full = root / relative
+        try:
+            size = full.stat().st_size
+            digest = sha256_file(full)
+        except OSError as exc:
+            # An unreadable collected file (mode 000, a race with
+            # another process) refuses by name: hashing it used to
+            # crash the cut with a traceback instead of the
+            # refusal every other bad tree gets.
+            raise ValueError(
+                "refusing to assemble a release with an unreadable "
+                f"file: {relative.as_posix()} "
+                f"({exc.strerror or exc}). Make it readable or "
+                "remove it, then cut the release again."
+            ) from exc
         entries.append(
             {
-                "bytes": full.stat().st_size,
+                "bytes": size,
                 "path": relative.as_posix(),
-                "sha256": sha256_file(full),
+                "sha256": digest,
             }
         )
     return {
@@ -719,15 +757,25 @@ def private_key_leak_paths(
         if full.is_symlink() or not full.is_file():
             continue
         tail = b""
-        with open(full, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                window = tail + chunk
-                if carries(window):
-                    leaks.append(relative)
-                    break
-                # Longer than any searched encoding, so a match
-                # split across chunks is whole in the next window.
-                tail = window[-512:]
+        try:
+            with open(full, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    window = tail + chunk
+                    if carries(window):
+                        leaks.append(relative)
+                        break
+                    # Longer than any searched encoding, so a match
+                    # split across chunks is whole in the next window.
+                    tail = window[-512:]
+        except OSError as exc:
+            # A file that cannot be read cannot be cleared: the
+            # scan must refuse by name, never crash mid-ceremony
+            # and never sign a tree it could not fully scan.
+            raise ValueError(
+                f"cannot scan {relative} for the private release "
+                f"key ({exc.strerror or exc}); refusing to sign a "
+                "tree that could not be fully scanned"
+            ) from exc
     return sorted(leaks)
 
 
@@ -1008,16 +1056,31 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
         if full.is_symlink() or not full.is_file():
             errors.append(f"missing file: {_display_path(path)}")
             continue
-        if full.stat().st_size != entry["bytes"]:
-            # Already refused; do not hash it. Hashing a file whose
-            # size alone condemns it lets a planted huge file (a
-            # sparse terabyte, say) hang the verifier on a tree it
-            # has already decided to reject.
+        try:
+            size = full.stat().st_size
+            # Already refused on size; do not hash it. Hashing a
+            # file whose size alone condemns it lets a planted
+            # huge file (a sparse terabyte, say) hang the verifier
+            # on a tree it has already decided to reject.
+            digest = (
+                sha256_file(full) if size == entry["bytes"] else None
+            )
+        except OSError as exc:
+            # A listed file the verifier cannot read (mode 000 in
+            # a hostile tarball, say) is a verification error
+            # naming the path, never a traceback: this tool runs
+            # on an untrusted download.
+            errors.append(
+                f"unreadable file: {_display_path(path)} "
+                f"({exc.strerror or exc})"
+            )
+            continue
+        if size != entry["bytes"]:
             errors.append(
                 f"size mismatch: {_display_path(path)} "
-                f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
+                f"(manifest {entry['bytes']}, disk {size})"
             )
-        elif sha256_file(full) != entry["sha256"].lower():
+        elif digest != entry["sha256"].lower():
             errors.append(f"hash mismatch: {_display_path(path)}")
     # Every file in the tree must be listed, not just files matching
     # the include patterns: an extra file the patterns would never
@@ -1047,7 +1110,24 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
         errors.append(root_mode_error)
     actual_files: set[str] = set()
     actual_dirs: set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def _walk_error(exc: OSError) -> None:
+        # An unreadable directory hides whatever it holds from
+        # the walk; name it instead of letting the extra-file
+        # check pass over contents nobody could see.
+        where = (
+            Path(exc.filename).relative_to(root).as_posix()
+            if exc.filename
+            else "."
+        )
+        errors.append(
+            "unreadable directory in release tree: "
+            f"{_display_path(where)}"
+        )
+
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_walk_error
+    ):
         for name in dirnames + filenames:
             candidate = Path(dirpath) / name
             relative = candidate.relative_to(root).as_posix()
@@ -1295,14 +1375,25 @@ def assemble_release_tree(
                 f"({_link_count(full)} links)"
             )
             continue
-        if full.stat().st_size != entry["bytes"]:
+        try:
+            size = full.stat().st_size
             # As in verification: a size mismatch already refuses,
             # so a huge changed source file is not hashed either.
+            digest = (
+                sha256_file(full) if size == entry["bytes"] else None
+            )
+        except OSError as exc:
+            problems.append(
+                f"unreadable source file: {_display_path(path)} "
+                f"({exc.strerror or exc})"
+            )
+            continue
+        if size != entry["bytes"]:
             problems.append(
                 f"size mismatch: {_display_path(path)} "
-                f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
+                f"(manifest {entry['bytes']}, disk {size})"
             )
-        elif sha256_file(full) != entry["sha256"].lower():
+        elif digest != entry["sha256"].lower():
             problems.append(f"hash mismatch: {_display_path(path)}")
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):
         embedded = source_root / "RELEASE_KEY.pub"
@@ -1345,34 +1436,47 @@ def assemble_release_tree(
             "manifest (" + "; ".join(problems) + "); nothing was wiped"
         )
     check_release_dest_wipe_safe(dest_root)
-    if dest_root.exists():
-        shutil.rmtree(dest_root)
-    # Pin modes instead of inheriting the umask: under umask 0 the
-    # copies would be world-writable — a signed release any local
-    # user could rewrite — and under any umask two maintainers
-    # would assemble trees differing in everything but bytes.
-    # 0644 files in 0755 directories, whatever the shell said.
-    dest_root.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(dest_root, 0o755)
-    for entry in manifest["files"]:
-        relative = Path(entry["path"])
-        target = dest_root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if dest_root.exists():
+            shutil.rmtree(dest_root)
+        # Pin modes instead of inheriting the umask: under umask 0 the
+        # copies would be world-writable — a signed release any local
+        # user could rewrite — and under any umask two maintainers
+        # would assemble trees differing in everything but bytes.
+        # 0644 files in 0755 directories, whatever the shell said.
+        dest_root.mkdir(parents=True, exist_ok=True)
         if os.name == "posix":
-            parent = target.parent
-            while parent != dest_root:
-                os.chmod(parent, 0o755)
-                parent = parent.parent
-        shutil.copyfile(source_root / relative, target)
+            os.chmod(dest_root, 0o755)
+        for entry in manifest["files"]:
+            relative = Path(entry["path"])
+            target = dest_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "posix":
+                parent = target.parent
+                while parent != dest_root:
+                    os.chmod(parent, 0o755)
+                    parent = parent.parent
+            shutil.copyfile(source_root / relative, target)
+            if os.name == "posix":
+                os.chmod(target, 0o644)
+        (dest_root / MANIFEST_FILENAME).write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
         if os.name == "posix":
-            os.chmod(target, 0o644)
-    (dest_root / MANIFEST_FILENAME).write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    if os.name == "posix":
-        os.chmod(dest_root / MANIFEST_FILENAME, 0o644)
+            os.chmod(dest_root / MANIFEST_FILENAME, 0o644)
+    except OSError as exc:
+        # A copy that fails midway (source turned unreadable
+        # after preflight, disk full, destination unwritable)
+        # must not leave a partial tree behind for someone to
+        # publish by mistake, nor crash with a traceback after
+        # the previous release was wiped: remove the partial
+        # tree and refuse by name, like a mismatch below.
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError(
+            f"assembling the release failed ({exc}); the "
+            "partial tree was removed"
+        ) from exc
     # The manifest was hashed (and possibly signed) before copying,
     # so a source file that changed in between — or a copy that went
     # wrong — would leave a signed manifest that does not describe
@@ -1380,9 +1484,16 @@ def assemble_release_tree(
     # the assembled tree against the manifest as written to disk,
     # and remove the tree rather than leave a bad release behind
     # for someone to publish by mistake.
-    errors = verify_release_tree(
-        dest_root, load_manifest(dest_root / MANIFEST_FILENAME)
-    )
+    try:
+        errors = verify_release_tree(
+            dest_root, load_manifest(dest_root / MANIFEST_FILENAME)
+        )
+    except OSError as exc:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError(
+            f"assembled release could not be re-read for "
+            f"verification ({exc}); the tree was removed"
+        ) from exc
     if errors:
         shutil.rmtree(dest_root, ignore_errors=True)
         raise ValueError(
