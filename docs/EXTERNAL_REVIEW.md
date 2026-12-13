@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 296 tests, all passing. **No independent security review has been
+has 297 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -98,16 +98,24 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   collected file and an unreadable directory in a walked tree —
   collection never silently omits what it could not read.
 - Release verification refuses symlinks, hard links,
-  non-regular files, unsafe permission bits, and directories the
+  non-regular files, unsafe permission bits, foreign ownership,
+  and directories the
   manifest does not imply, anywhere in the tree. The manifest
   attests bytes, not modes, so a setuid/setgid or world-writable
   file, directory, manifest, or release directory itself fails —
   verified code must not be rewritable by any local user after
-  the check or run with its owner's privilege — and an empty
+  the check or run with its owner's privilege — and so does a
+  `0644` file owned by another local user, who can rewrite it
+  afterwards whatever the modes say, or a tree under a
+  foreign-owned ancestor or in a world-writable non-sticky
+  directory, where a stranger can rename the whole verified tree
+  away and replace it (sticky `/tmp` is fine). An empty
   planted directory is an extra entry like an extra file.
-  Assembly pins `0644`/`0755` instead of inheriting the umask,
+  Assembly pins `0644`/`0755` (destination parents it creates
+  included) instead of inheriting the umask,
   so a cut under umask 0 cannot produce the world-writable tree
-  itself. A listed symlink would
+  itself, and assembling into a swappable destination directory
+  refuses before anything is built or deleted. A listed symlink would
   verify against its target's bytes today and run whatever the
   target holds tomorrow, a hard link lets a write through its
   other name change the verified file after verification, and a
@@ -157,7 +165,9 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   different key than its manifest signer fails, `--pubkey-file`
   pointing inside the release directory is refused (an anchor
   inside the tree attests only itself), and reading a public-key
-  file refuses a symlink, a hard link, or any non-regular file.
+  file refuses a symlink, a hard link, any non-regular file, or
+  a file owned by another local user, who could have planted it
+  naming their key.
   Present-but-wrong-typed entries are never silently skipped: a
   directory or FIFO named `RELEASE_KEY.pub` fails collection and
   verification by name (the anchor is optional only when absent),
@@ -287,10 +297,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-296 figure assumes all three are present.
+297 figure assumes all three are present.
 
 ```sh
-# Full test suite (296 tests; takes about a minute)
+# Full test suite (297 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

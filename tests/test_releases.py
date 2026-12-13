@@ -372,6 +372,81 @@ def test_verify_refuses_unsafe_modes_and_planted_directories(
     assert verify_release_tree(dest, manifest) == []
 
 
+def test_verify_refuses_foreign_owners_and_swappable_ancestors(
+    tmp_path: Path,
+) -> None:
+    """Modes were checked; owners and ancestors were not.
+
+    Regression: a ``0644`` code file owned by another local user
+    verified clean (its owner can rewrite the verified bytes
+    afterwards), and so did a tree sitting in a world-writable
+    non-sticky directory or under a foreign-owned ancestor (a
+    stranger can rename the whole verified tree away and replace
+    it). The trust anchor had the same hole: a ``RELEASE_KEY.pub``
+    owned by another user could have been planted naming their
+    key. Assembly also created missing destination parents at the
+    umask's mercy, so a cut under umask 0 into a new parent
+    produced exactly that swappable tree.
+    """
+    if os.name != "posix":
+        pytest.skip("ownership and directory modes are POSIX-only")
+    root = tmp_path / "repo"
+    root.mkdir()
+    _fake_tree(root)
+    manifest = build_manifest(root, "9.9.9", 0)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    dest = shared / "rel"
+    assemble_release_tree(root, dest, manifest)
+    assert verify_release_tree(dest, manifest) == []
+
+    # A world-writable non-sticky ancestor allows a wholesale
+    # swap; the sticky bit (only the owner may rename) does not.
+    shared.chmod(0o777)
+    errors = verify_release_tree(dest, manifest)
+    assert any("world-writable directory" in e for e in errors)
+    with pytest.raises(ValueError, match="world-writable directory"):
+        assemble_release_tree(root, shared / "other", manifest)
+    assert not (shared / "other").exists()
+    shared.chmod(0o1777)
+    assert verify_release_tree(dest, manifest) == []
+    shared.chmod(0o755)
+
+    # Missing parents assembly creates are pinned 0755, not left
+    # to the umask.
+    old_umask = os.umask(0)
+    try:
+        nested = tmp_path / "newparent" / "rel"
+        assemble_release_tree(root, nested, manifest)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE((tmp_path / "newparent").stat().st_mode) == 0o755
+    assert verify_release_tree(nested, manifest) == []
+
+    # Foreign ownership needs a chown this process may not be
+    # allowed to make (only root can give a file away); where it
+    # cannot, the ancestor checks above still stand.
+    script = dest / "scripts" / "run_node.py"
+    try:
+        os.chown(script, 1000, 1000)
+    except OSError:
+        return
+    try:
+        if script.stat().st_uid == os.geteuid():
+            return
+        errors = verify_release_tree(dest, manifest)
+        assert any(
+            "foreign-owned" in e and "run_node.py" in e for e in errors
+        )
+        anchor = tmp_path / "RELEASE_KEY.pub"
+        anchor.write_text("ab" * 32 + "\n")
+        os.chown(anchor, 1000, 1000)
+        with pytest.raises(ValueError, match="foreign-owned"):
+            read_public_key_file(anchor)
+    finally:
+        os.chown(script, os.geteuid(), os.getegid())
+
+
 def test_verify_rejects_malformed_manifest_entries(tmp_path: Path) -> None:
     """Hostile manifest entries fail verification, never crash it."""
     _fake_tree(tmp_path)

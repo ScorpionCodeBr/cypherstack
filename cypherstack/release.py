@@ -980,6 +980,78 @@ def _unsafe_mode_error(path: Path, label: str) -> str | None:
     )
 
 
+def _foreign_owner_error(path: Path, label: str) -> str | None:
+    """Error string if ``path`` is owned by neither you nor root.
+
+    Modes are not the whole story: a ``0644`` file owned by another
+    local user verified clean, and its owner could rewrite the
+    verified bytes afterwards — the owner needs no write bit for
+    anyone else. The same goes for a directory in the tree, the
+    release directory itself, and every ancestor holding it (an
+    ancestor's owner can rename the whole tree away and put another
+    in its place, whatever the modes say). A tree you extracted
+    yourself, or a root-owned system copy, is unaffected; a tree
+    someone else owns must be copied or re-extracted as yourself
+    before its verification means anything. POSIX only.
+    """
+    if os.name != "posix":
+        return None
+    try:
+        owner = os.lstat(path).st_uid
+    except OSError:
+        return None
+    if owner in (os.geteuid(), 0):
+        return None
+    return (
+        f"foreign-owned entry in release tree: {label} is owned "
+        f"by uid {owner}, not by you or root; its owner can "
+        f"rewrite or replace it after verification, so the tree "
+        f"checked is not the tree that stays checked. Copy or "
+        f"re-extract the release as yourself, then verify again"
+    )
+
+
+def _ancestor_errors(root: Path, noun: str) -> list[str]:
+    """Errors for directories holding ``root`` that allow a swap.
+
+    A world-writable ancestor without the sticky bit lets any
+    local user rename the verified tree away and replace it, even
+    when every byte inside it is ``0644`` and yours; a
+    foreign-owned ancestor lets its owner do the same. A sticky
+    directory (``/tmp``, mode ``1777``) is the exception: there
+    only an entry's owner may rename it. Group-write stays
+    allowed, exactly as inside the tree. ``root`` must already be
+    resolved, so the ancestors checked are the ones that actually
+    hold the tree, not the ones a symlinked path spells. Missing
+    ancestors are skipped: assembly creates them pinned ``0755``,
+    and a verification root that does not exist fails on its
+    missing files anyway.
+    """
+    if os.name != "posix":
+        return []
+    errors: list[str] = []
+    for parent in root.parents:
+        owner_error = _foreign_owner_error(
+            parent, _display_path(parent.as_posix())
+        )
+        if owner_error is not None:
+            errors.append(owner_error)
+        try:
+            mode = parent.stat().st_mode & 0o7777
+        except OSError:
+            continue
+        if mode & 0o002 and not mode & 0o1000:
+            errors.append(
+                f"{noun} sits in a world-writable directory: "
+                f"{_display_path(parent.as_posix())} is mode "
+                f"{mode:04o} without the sticky bit, so another "
+                f"local user can rename or replace the verified "
+                f"tree after the check. Move it into a directory "
+                f"only you (or root) can write to, then verify again"
+            )
+    return errors
+
+
 def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     """Check a release tree against its manifest; returns error strings.
 
@@ -991,7 +1063,10 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     ``verify_manifest_signature`` themselves — but a *bad* signature
     is.
     """
-    root = Path(root)
+    # Resolved, so the ownership and ancestor checks below judge
+    # the directories that actually hold the tree, not the ones a
+    # symlinked or ``..``-carrying path spells.
+    root = Path(root).expanduser().resolve()
     errors = _manifest_header_errors(manifest)
     fmt = manifest.get("format") if isinstance(manifest, dict) else None
     if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt != RELEASE_FORMAT:
@@ -1108,6 +1183,17 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     root_mode_error = _unsafe_mode_error(root, "the release directory itself")
     if root_mode_error is not None:
         errors.append(root_mode_error)
+    # Ownership, for the same reason as modes: a foreign-owned
+    # file, directory, or release directory can be rewritten by
+    # its owner after the check, and a foreign-owned or
+    # world-writable (non-sticky) ancestor lets a stranger rename
+    # the whole verified tree away and replace it.
+    root_owner_error = _foreign_owner_error(
+        root, "the release directory itself"
+    )
+    if root_owner_error is not None:
+        errors.append(root_owner_error)
+    errors.extend(_ancestor_errors(root, "the release directory"))
     actual_files: set[str] = set()
     actual_dirs: set[str] = set()
 
@@ -1142,6 +1228,11 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             )
             if mode_error is not None:
                 errors.append(mode_error)
+            owner_error = _foreign_owner_error(
+                candidate, _display_path(relative)
+            )
+            if owner_error is not None:
+                errors.append(owner_error)
             if candidate.is_file():
                 if _link_count(candidate) > 1:
                     errors.append(
@@ -1187,7 +1278,8 @@ def read_public_key_file(path: Path) -> str:
     must be the file the verifier named, not whatever a link in a
     copied tree points at today. A hard link is refused for the
     same reason: another name for the same file can rewrite the
-    anchor after it was read.
+    anchor after it was read, and so is a file owned by another
+    local user, who could have planted it naming their key.
     """
     if Path(path).is_symlink() or not Path(path).is_file():
         raise ValueError(
@@ -1199,6 +1291,14 @@ def read_public_key_file(path: Path) -> str:
             f"public key file must not be a hard link "
             f"({_link_count(Path(path))} links): {path}. Replace it "
             f"with a regular copy."
+        )
+    owner_error = _foreign_owner_error(Path(path), str(path))
+    if owner_error is not None:
+        # The anchor is the trust root for the whole check: one
+        # another local user owns is one they could have planted,
+        # naming their key instead of the maintainer's.
+        raise ValueError(
+            f"public key file is not yours to trust: {owner_error}"
         )
     if Path(path).stat().st_size > PUBLIC_KEY_FILE_MAX_BYTES:
         raise ValueError(
@@ -1281,6 +1381,15 @@ def check_release_dest_wipe_safe(dest_root: Path) -> None:
     destroyed with its edits. Anything else is refused with its
     contents untouched; the maintainer moves or deletes it
     themselves if the wipe is really intended.
+
+    The directories holding the destination are checked too, for
+    a destination that does not exist yet or is empty (a previous
+    release is judged by ``verify_release_tree``, ancestors
+    included): assembling into a world-writable non-sticky or
+    foreign-owned directory would produce a tree a stranger can
+    rename away and replace, and the post-assembly verification
+    would only discover that after the wipe. Refuse before
+    anything is built or deleted instead.
     """
     dest = Path(dest_root)
     if dest.is_symlink():
@@ -1289,12 +1398,39 @@ def check_release_dest_wipe_safe(dest_root: Path) -> None:
             f"destination: {dest}"
         )
     if not dest.exists():
+        ancestor_errors = _ancestor_errors(
+            dest.expanduser().resolve(), "the release destination"
+        )
+        if ancestor_errors:
+            raise ValueError(
+                "refusing to assemble a release there: "
+                + "; ".join(ancestor_errors)
+            )
         return
     if not dest.is_dir():
         raise ValueError(
             f"refusing to assemble a release over a non-directory: {dest}"
         )
-    if not any(dest.iterdir()):
+    try:
+        empty = not any(dest.iterdir())
+    except OSError as exc:
+        # An unreadable destination cannot be shown empty or a
+        # previous release, so it cannot be wiped: refuse by
+        # name instead of crashing the cut.
+        raise ValueError(
+            f"refusing to wipe {dest}: cannot list it "
+            f"({exc.strerror or exc}), so it cannot be shown to "
+            f"be empty or a previous CypherStack release"
+        ) from exc
+    if empty:
+        ancestor_errors = _ancestor_errors(
+            dest.expanduser().resolve(), "the release destination"
+        )
+        if ancestor_errors:
+            raise ValueError(
+                "refusing to assemble a release there: "
+                + "; ".join(ancestor_errors)
+            )
         return
     manifest_path = dest / MANIFEST_FILENAME
     problems: list[str] = []
@@ -1444,6 +1580,21 @@ def assemble_release_tree(
         # user could rewrite — and under any umask two maintainers
         # would assemble trees differing in everything but bytes.
         # 0644 files in 0755 directories, whatever the shell said.
+        # The missing parents assembly creates are pinned too:
+        # ``mkdir(parents=True)`` would leave them at the umask's
+        # mercy, and a world-writable parent lets a stranger rename
+        # the finished tree away and replace it.
+        missing_parents: list[Path] = []
+        cursor = dest_root.parent
+        while not cursor.exists():
+            missing_parents.append(cursor)
+            if cursor.parent == cursor:
+                break
+            cursor = cursor.parent
+        for parent in reversed(missing_parents):
+            parent.mkdir(mode=0o755)
+            if os.name == "posix":
+                os.chmod(parent, 0o755)
         dest_root.mkdir(parents=True, exist_ok=True)
         if os.name == "posix":
             os.chmod(dest_root, 0o755)

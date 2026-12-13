@@ -231,7 +231,13 @@ The script checks three things and fails loudly on any of them:
    nothing in the tree (the directory itself included) is
    setuid/setgid or world-writable — the manifest attests bytes,
    not modes, so verified code must not be rewritable by any
-   local user after the check.
+   local user after the check. Nothing in the tree may be owned
+   by another local user either (its owner can rewrite it
+   afterwards), and the tree must not sit under a foreign-owned
+   ancestor or in a world-writable directory without the sticky
+   bit, where a stranger could rename the verified tree away and
+   replace it; assembling into such a destination refuses before
+   anything is built or deleted.
 3. The manifest signature is valid **and** was made by the public key
    you expected. A signature from any other key fails.
 

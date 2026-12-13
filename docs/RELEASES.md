@@ -171,9 +171,21 @@ too: the manifest attests bytes, not modes, so a setuid/setgid or
 world-writable file, directory, manifest, or release directory
 itself is refused — verified code must not be rewritable by any
 local user after the check, nor run with its owner's privilege.
-Assembly pins modes (`0644` files, `0755` directories) instead of
+Ownership counts the same way: a file, directory, manifest, or
+release directory owned by another local user (not you, not root)
+fails, because its owner can rewrite the verified bytes afterwards
+whatever the modes say, and so does a tree sitting under a
+foreign-owned ancestor or in a world-writable directory without
+the sticky bit, where a stranger can rename the whole verified
+tree away and replace it (a sticky directory such as `/tmp` is
+fine — there only an entry's owner may rename it). Copy or
+re-extract such a release as yourself, then verify again.
+Assembly pins modes (`0644` files, `0755` directories, including
+any destination parents it creates) instead of
 inheriting the umask, so a cut under umask 0 cannot produce that
-world-writable tree itself. A directory the manifest does not
+world-writable tree itself, and assembling into a swappable
+destination directory is refused before anything is built or
+deleted. A directory the manifest does not
 imply (an empty planted directory, say) is an extra entry and
 fails the same way an extra file does. A
 malformed manifest entry, a duplicate, or a path escaping the
@@ -206,7 +218,9 @@ malformed key is refused by name, not misreported as a different
 signer. `RELEASE_KEY.pub` must hold exactly one key line (comments
 and blank lines allowed): a second non-comment line is refused,
 so the trust anchor can never name two keys at once, and reading
-it refuses a symlink, a hard link, or any non-regular file. The anchor embedded
+it refuses a symlink, a hard link, any non-regular file, or a file
+owned by another local user, who could have planted it naming
+their key. The anchor embedded
 in the release tree must also name the manifest signer — a tree
 whose embedded `RELEASE_KEY.pub` is malformed or names a different
 key fails, a non-regular entry carrying the anchor's name fails
