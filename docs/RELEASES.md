@@ -28,8 +28,11 @@ release". A malformed or negative `SOURCE_DATE_EPOCH`/`--epoch`
 and a version containing a path separator are refused by name too,
 never silently substituted.
 
-Assembly refuses to run while a secret-looking file (`*.key`,
-`*.pem`, `.env*`, `id_rsa` and friends), any symlink, or any hard
+Assembly refuses to run while a secret-looking file (`*.key` —
+including a backup such as `release.key.bak` — `*.pem`, key
+containers such as `*.p12`, `.env`/`.env.*`/`.envrc`, `id_rsa`
+and friends, or a credential store such as `credentials.json`
+or `private_key.txt`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

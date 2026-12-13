@@ -34,3 +34,13 @@ Thumbs.db
 .env
 # TypeScript build info
 *.tsbuildinfo
+*.key.*
+*.pem.*
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.kdbx
+.env.*
+.envrc
+credentials*

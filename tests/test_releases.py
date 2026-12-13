@@ -138,6 +138,44 @@ def test_collect_refuses_secret_looking_files(tmp_path: Path) -> None:
         collect_release_files(tmp_path)
 
 
+def test_collect_refuses_secret_backups_and_credential_stores(
+    tmp_path: Path,
+) -> None:
+    """Secret-looking means more than a secret suffix at the end.
+
+    Regression: matching was suffix-only (``*.key``, ``*.pem``,
+    ``.env``/``.env.*``, ``id_rsa*``), so a key backup
+    (``docs/release.key.bak``), a direnv file (``docs/.envrc`` —
+    the docs claimed ``.env*``), a key container
+    (``scripts/cert.p12``), and credential stores
+    (``docs/credentials.json``, ``scripts/private_key.txt``)
+    collected and would have shipped inside a signed release.
+    Innocent names merely containing a substring, and "key" alone
+    (the ceremony guide must ship), still collect.
+    """
+    _fake_tree(tmp_path)
+    (tmp_path / "docs" / "INIT_KEY_CEREMONY.md").write_text("# guide\n")
+    (tmp_path / "docs" / "secretary-notes.md").write_text("# notes\n")
+    (tmp_path / "scripts" / "tokenizer.py").write_text("# tokens\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    assert "docs/INIT_KEY_CEREMONY.md" in paths
+    assert "docs/secretary-notes.md" in paths
+    assert "scripts/tokenizer.py" in paths
+
+    for relative in (
+        "docs/release.key.bak",
+        "docs/.envrc",
+        "scripts/cert.p12",
+        "docs/credentials.json",
+        "scripts/private_key.txt",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_collect_refuses_symlinks(tmp_path: Path) -> None:
     """A symlink in a walked directory must stop the release.
 

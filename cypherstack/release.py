@@ -93,19 +93,60 @@ EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".tsbuildinfo")
 # release loudly, because silently dropping it would hide the fact
 # that it was one include-pattern away from shipping in a signed
 # release, and silently including it would publish the secret.
-SECRET_SUFFIXES = (".key", ".pem")
+SECRET_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".keystore", ".jks", ".kdbx")
 SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+# Whole delimited words that name a credential store wherever they
+# appear in a file or directory name: credentials.json, secrets/,
+# password.txt. Delimited, so tokenizer.ts and secretary.md — words
+# merely containing a substring — are not refused.
+SECRET_WORDS = {
+    "credential",
+    "credentials",
+    "secret",
+    "secrets",
+    "password",
+    "passwords",
+    "passwd",
+    "apikey",
+    "privatekey",
+}
+# Delimited word pairs with the same meaning: private_key.txt,
+# api-key.json, access_token.txt. "key" alone is not secret-looking
+# (INIT_KEY_CEREMONY.md must ship).
+SECRET_WORD_PAIRS = {
+    ("private", "key"),
+    ("api", "key"),
+    ("access", "token"),
+    ("auth", "token"),
+}
 
 
 def _looks_like_secret(name: str) -> bool:
-    """True if a file name looks like a private key or credential file."""
+    """True if a file name looks like a private key or credential file.
+
+    A secret suffix counts in the middle of a name too:
+    ``release.key.bak`` is a backup of a key, not a document about
+    one, and suffix-only matching shipped it. ``.envrc`` counts
+    with ``.env``/``.env.*`` — it is where direnv users keep the
+    same values. Key containers (``.p12``/``.pfx``/``.keystore``/
+    ``.jks``) and password databases (``.kdbx``) count with
+    ``.key``/``.pem``.
+    """
     lowered = name.lower()
-    return (
+    if (
         lowered.endswith(SECRET_SUFFIXES)
+        or any(f"{suffix}." in lowered for suffix in SECRET_SUFFIXES)
         or lowered in SECRET_NAMES
         or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
-        or lowered == ".env"
+        or lowered in (".env", ".envrc")
         or lowered.startswith(".env.")
+    ):
+        return True
+    words = [word for word in re.split(r"[^a-z0-9]+", lowered) if word]
+    if any(word in SECRET_WORDS for word in words):
+        return True
+    return any(
+        pair in SECRET_WORD_PAIRS for pair in zip(words, words[1:])
     )
 
 
