@@ -8,15 +8,57 @@ content hash.
 Verification happens at the door: ``put()`` refuses any post that does
 not verify, so a corrupt or forged post can never enter the store, and
 therefore can never be replicated to other nodes.
+
+Deletion that sticks (adversarial review 2026-12-09, finding C2): a
+post the operator deletes, and a post the pruning policy removes, must
+not walk back in on the next gossip round. The store therefore keeps a
+persistent local record, ``denylist.json`` in the data directory, with
+two sets of CIDs:
+
+- ``denied`` — CIDs the operator deleted from this node (for any
+  reason, including a legal order in their jurisdiction). ``put()``
+  refuses them, gossip never re-fetches them, and the refusal survives
+  restarts. Only an explicit operator action (``undeny``) lifts it.
+- ``pruned`` — CIDs the pruning policy removed to bound disk use.
+  ``put()`` refuses them too, so pruning actually bounds disk on a
+  connected node instead of oscillating. An explicit operator action
+  (``forget_pruned``, or restoring a community archive) lifts it;
+  gossip and direct publication cannot.
+
+This is local policy, not a protocol feature: the denylist is never
+advertised to peers (what an operator deleted is their business), no
+other node is affected, and there is still no network-wide delete.
+The author-signed retract message the review also asks for is a
+protocol change and is deliberately not decided here.
+
+The record fails closed: a ``denylist.json`` that exists but cannot be
+parsed raises instead of being silently ignored, because silently
+forgetting a deletion is exactly the failure this file exists to
+prevent. The operator fixes or removes the file by hand.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 
 from .post import Post
 from .search import SearchIndex
+
+#: Local deletion record, kept beside the post files. It does not match
+#: the ``cs1-*.json`` post glob, so the loader never mistakes it for a
+#: post.
+DENYLIST_FILE = "denylist.json"
+DENYLIST_FORMAT = "cypherstack-denylist/1"
+
+_CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
+
+
+def is_valid_cid(cid: object) -> bool:
+    """True for a well-formed post CID (``cs1-`` + 64 lowercase hex)."""
+    return isinstance(cid, str) and _CID_RE.match(cid) is not None
 
 
 class ContentStore:
@@ -27,6 +69,13 @@ class ContentStore:
         self.path.mkdir(parents=True, exist_ok=True)
         self._posts: dict[str, Post] = {}
         self._index = SearchIndex()
+        # The deletion record loads first, so a denied/pruned post file
+        # still sitting on disk (crash between recording the deletion
+        # and unlinking, or a file copied back by hand) is never
+        # loaded, served, or re-gossiped.
+        self._denied: set[str] = set()
+        self._pruned: set[str] = set()
+        self._load_denylist()
         self._load_all()
 
     # -- persistence --------------------------------------------------------
@@ -37,19 +86,130 @@ class ContentStore:
         for file in self.path.glob("cs1-*.json"):
             try:
                 post = Post.from_json(file.read_text(encoding="utf-8"))
-                if post.verify():
+                if post.verify() and not self.refuses(post.cid):
                     self._posts[post.cid] = post
                     self._index.add(post)
             except (ValueError, KeyError, json.JSONDecodeError):
                 continue  # a damaged file is skipped, never trusted
 
+    # -- local deletion record (denylist + pruned memory) -------------------
+    def _load_denylist(self) -> None:
+        file = self.path / DENYLIST_FILE
+        if not file.exists():
+            return
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) \
+                    or data.get("format") != DENYLIST_FORMAT:
+                raise ValueError("unknown format")
+            for key in ("denied", "pruned"):
+                entries = data.get(key)
+                if not isinstance(entries, list) \
+                        or not all(is_valid_cid(c) for c in entries):
+                    raise ValueError(f"{key} is not a list of CIDs")
+            self._denied = set(data["denied"])
+            self._pruned = set(data["pruned"]) - self._denied
+        except (ValueError, json.JSONDecodeError) as exc:
+            # Fail closed: starting with a forgotten denylist would
+            # resurrect posts the operator deleted on purpose.
+            raise ValueError(
+                f"{file} is unreadable ({exc}); refusing to start "
+                "with a forgotten deletion record — fix or remove "
+                "the file by hand") from exc
+
+    def _save_denylist(self) -> None:
+        """Persist the deletion record atomically (tmp file + rename),
+        so a crash mid-write cannot leave a truncated record that the
+        next start would have to reject."""
+        payload = {
+            "format": DENYLIST_FORMAT,
+            "denied": sorted(self._denied),
+            "pruned": sorted(self._pruned),
+        }
+        tmp = self.path / f"{DENYLIST_FILE}.tmp"
+        tmp.write_text(json.dumps(payload, sort_keys=True) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, self.path / DENYLIST_FILE)
+
+    def refuses(self, cid: str) -> bool:
+        """True if this node will not store ``cid``: the operator
+        deleted it, or pruning removed it and no operator action has
+        lifted that since."""
+        return cid in self._denied or cid in self._pruned
+
+    def is_denied(self, cid: str) -> bool:
+        return cid in self._denied
+
+    def is_pruned(self, cid: str) -> bool:
+        return cid in self._pruned
+
+    def denied_cids(self) -> list[str]:
+        return sorted(self._denied)
+
+    def pruned_cids(self) -> list[str]:
+        return sorted(self._pruned)
+
+    def _remove(self, cid: str) -> bool:
+        """Drop a stored post from memory, index, and disk."""
+        present = self._posts.pop(cid, None) is not None
+        self._index.remove(cid)
+        try:
+            self._file_for(cid).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return present
+
+    def deny(self, cid: str) -> bool:
+        """Delete ``cid`` from this node and refuse it from now on.
+
+        The CID is recorded persistently *before* the post file is
+        unlinked, so even a crash in between cannot resurrect it: the
+        next start loads the record first and skips the file. Denying
+        a CID this node does not hold yet is allowed and meaningful —
+        it pre-blocks a post the operator must not store. Returns
+        True if the CID was newly denied.
+        """
+        if not is_valid_cid(cid):
+            raise ValueError(f"not a post CID: {cid!r}")
+        newly = cid not in self._denied
+        self._denied.add(cid)
+        self._pruned.discard(cid)  # denied is the stronger record
+        self._save_denylist()
+        self._remove(cid)
+        return newly
+
+    def undeny(self, cid: str) -> bool:
+        """Lift an operator deletion. The post is not re-fetched here;
+        the next gossip round (or a direct publication) may store it
+        again. Returns True if the CID was denied."""
+        if cid not in self._denied:
+            return False
+        self._denied.discard(cid)
+        self._save_denylist()
+        return True
+
+    def forget_pruned(self, cid: str) -> bool:
+        """Lift the pruned memory for ``cid`` (operator action only),
+        so gossip may fetch it again. Never lifts a denial. Returns
+        True if the CID was remembered as pruned."""
+        if cid not in self._pruned:
+            return False
+        self._pruned.discard(cid)
+        self._save_denylist()
+        return True
+
     # -- write --------------------------------------------------------------
     def put(self, post: Post) -> bool:
         """Store a post after verifying it. Returns False if rejected.
 
-        Rejection reasons: bad signature, hash/CID mismatch, malformed
-        fields. A rejected post is never written to disk.
+        Rejection reasons: the operator deleted this CID from this
+        node, pruning removed it (see the module docstring), bad
+        signature, hash/CID mismatch, malformed fields. A rejected
+        post is never written to disk. The local-policy check runs
+        first: a refused post is not even verified, let alone stored.
         """
+        if self.refuses(post.cid):
+            return False
         if not post.verify():
             return False
         if post.cid in self._posts:
@@ -107,6 +267,14 @@ class ContentStore:
         Posts are archived first (when ``archive_path`` is given) and
         only then deleted from disk. A policy with no limits prunes
         nothing. Pruning is local: it never touches any other node.
+
+        Pruned CIDs are remembered persistently (the ``pruned`` set
+        in ``denylist.json``) before their files are unlinked, so the
+        next gossip round does not simply download them again —
+        without that memory, pruning on a connected node oscillates
+        instead of bounding disk (adversarial review C2). The memory
+        is lifted only by an operator action: ``forget_pruned`` or
+        restoring a community archive.
         """
         from .pruning import select_for_prune, write_archive
 
@@ -115,13 +283,12 @@ class ContentStore:
             return []
         if archive_path is not None:
             write_archive(selected, archive_path, now)
+        for post in selected:
+            if post.cid not in self._denied:
+                self._pruned.add(post.cid)
+        self._save_denylist()
         pruned: list[str] = []
         for post in selected:
-            self._posts.pop(post.cid, None)
-            self._index.remove(post.cid)
-            try:
-                self._file_for(post.cid).unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._remove(post.cid)
             pruned.append(post.cid)
         return pruned

@@ -92,6 +92,10 @@ def main() -> int:
                         help="pruning: never prune posts by this author public key (repeatable)")
     parser.add_argument("--archive-dir", default=None,
                         help="pruning: write pruned posts to a JSON-lines archive in this directory before deleting them")
+    parser.add_argument("--delete-cid", action="append", default=[],
+                        help="local deletion: delete this post CID from this node and refuse it from now on, across restarts and gossip (repeatable; this node only, never network-wide)")
+    parser.add_argument("--undelete-cid", action="append", default=[],
+                        help="lift a previous --delete-cid for this CID; the next gossip round may fetch it again (repeatable)")
     args = parser.parse_args()
 
     policy = None
@@ -114,6 +118,18 @@ def main() -> int:
                          onion_address=args.onion_address)
     for peer in args.peer:
         node.add_peer(peer)
+    # Local deletions apply before serving or gossiping, so a post the
+    # operator must not hold is gone (and refused) from the first
+    # round, not after it. A malformed CID is a startup error.
+    for cid in args.undelete_cid:
+        if node.undelete_post(cid):
+            print(f"  undelete: {cid} may be fetched again")
+    for cid in args.delete_cid:
+        try:
+            node.delete_post(cid)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"  delete:   {cid} deleted from this node and refused")
     node.serve(host=args.host)
 
     print(f"CypherStack volunteer node '{args.name}' is up.")

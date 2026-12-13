@@ -1,0 +1,109 @@
+# Reproducible builds and signed releases
+
+CypherStack has no central server, so there is no central place to
+download it from — but there still has to be a trustworthy way to get
+the code. A release is a directory of files plus a signed manifest,
+so anyone can check that the files they received are exactly the
+files the maintainer released, and rebuild them from source to
+confirm.
+
+## What a release contains
+
+`scripts/make_release.py` assembles `release/<version>/` from:
+
+- the Python node (`cypherstack/`, `scripts/`, `pyproject.toml`,
+  `requirements.txt`),
+- the built frontend (`frontend/dist/`, built by `npm run build`),
+  plus the frontend source and lockfile,
+- the docs, the tests, the logo (`assets/`, referenced by the README),
+  and the top-level README/ROADMAP/LICENSE.
+
+It writes `manifest.json` into the release directory: the version,
+the `SOURCE_DATE_EPOCH` used, and the SHA-256 and byte size of every
+file. The manifest is signed with the maintainer's Ed25519 release
+key — the same key type as author identities, but a different key
+with a different job.
+
+## Cutting a release
+
+First time only, the maintainer creates the release key. The private
+half lives outside the repo, offline, and is never committed:
+
+```sh
+python scripts/make_release.py --init-key ~/.cypherstack-release.key
+```
+
+That prints the public key. Publish it as `RELEASE_KEY.pub` at the
+repo root (one hex line; `#` comment lines are allowed) so verifiers
+can find it.
+
+Then cut the release (Node.js 20 or newer, with the frontend
+dependencies installed once via `cd frontend && npm ci && cd ..` —
+the release builds the frontend, and on a clean checkout without
+`npm ci` that build fails and no release is cut):
+
+```sh
+python scripts/make_release.py --key-file ~/.cypherstack-release.key
+```
+
+This builds the frontend, assembles `release/0.1.0/`, and signs the
+manifest. Without `--key-file` the manifest is written unsigned and
+the script warns — an unsigned release is a draft, not a release.
+
+## Verifying a release
+
+```sh
+python scripts/verify_release.py release/0.1.0 --pubkey-file RELEASE_KEY.pub
+```
+
+This checks three things and fails loudly on any of them:
+
+1. every listed file exists in the directory with the recorded size
+   and SHA-256 (a changed byte fails);
+2. no file is missing and no extra file is present;
+3. the manifest signature is valid **and** was made by the public key
+   you expected (a signature from any other key fails).
+
+Exit code 0 means the directory is exactly what the key holder
+signed. Verify a pristine copy, before running anything from it:
+the check counts every file in the tree, so caches (`__pycache__/`,
+`.pyc`) created by running the code are reported as extra files. Without `--pubkey-file` the script still checks the file
+hashes, but says plainly that no signer is attested.
+
+## Reproducing a build
+
+A release is reproducible from the same source tree, the same epoch,
+and the same dependency versions (`requirements.txt` and
+`frontend/package-lock.json` pin them). Rebuild with the epoch
+recorded in the release's manifest and compare:
+
+```sh
+SOURCE_DATE_EPOCH=1796322000 python scripts/make_release.py \
+  --epoch 1796322000 --out /tmp/rebuilt-0.1.0 --skip-frontend-build
+python scripts/verify_release.py /tmp/rebuilt-0.1.0
+```
+
+(The `--skip-frontend-build` form reuses the `frontend/dist/` already
+on disk; a full rebuild runs `npm run build` again. The frontend
+build itself is byte-deterministic — `tests/test_releases.py`
+builds it twice and requires identical output.)
+
+## Honest limits
+
+- A signature proves the manifest was signed by whoever holds the
+  release key. It does not prove the code is safe, reviewed, or
+  correct — only that it is the code the key holder released.
+- The release key is a single point of trust for the release
+  *channel*. It is not a point of trust for the network: nodes and
+  readers still verify every post by its author key, never by the
+  release key. If the release key is ever compromised, publish a
+  revocation notice through the same out-of-band channel the public
+  key came from, generate a new key, and re-sign.
+- Reproducibility holds for the same dependency versions. A
+  different Node or Python version may produce different bytes; the
+  manifest will say so instead of silently passing. That is the
+  point: a mismatch is a signal, not a failure to hide.
+- Until the maintainer runs `--init-key` and publishes
+  `RELEASE_KEY.pub`, no signed release exists — only the tooling to
+  make one. That one-minute ceremony is the remaining step before
+  the first signed release.

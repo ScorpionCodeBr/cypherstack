@@ -19,7 +19,13 @@ center, because anyone can run one and every node is equal:
 There is no account system, no admin panel, no delete button that works
 across the network. A node operator can delete a post from *their own*
 disk; the post survives on every other node that replicated it. That is
-the point: taking down one node takes down nothing.
+the point: taking down one node takes down nothing. Local deletion
+sticks: the store remembers deleted and pruned CIDs persistently
+(``denylist.json``, see ``store.py``), so gossip does not resurrect
+them on the next round. There is deliberately no HTTP delete endpoint
+— an unauthenticated one would let anyone delete from this node;
+deletion is an operator action on the machine (``delete_post``, or
+``scripts/run_node.py --delete-cid``).
 """
 
 from __future__ import annotations
@@ -36,11 +42,14 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 from .directory import PeerDirectory
+from .encrypted import EncryptedPost
 from .post import Post
 from .pruning import PrunePolicy
-from .publication import (is_author_hex, render_atom, render_post_page,
+from .publication import (is_author_hex, render_atom,
+                          render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
 from .store import ContentStore
+from .tips import TipProfile
 from .tls import is_loopback_host, load_client_context, load_server_context
 from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
 from .websocket import (WebSocketConnection, WebSocketError,
@@ -92,6 +101,21 @@ class VolunteerNode:
                 f"onion_address must be a .onion hostname: {onion_address!r}")
         self.onion_address = onion_address
         self.peers: list[str] = []          # peer base URLs, e.g. https://host:8777
+        # Tip profiles (v0.4, see docs/TIPS.md): one signed profile per
+        # author key, kept in memory and on disk under <data_dir>/tips/.
+        # A profile is stored only after verification, and a newer one
+        # replaces an older one for the same author — never the reverse.
+        self._tips: dict[str, TipProfile] = {}
+        self._tips_dir = Path(data_dir) / "tips"
+        self._load_tips()
+        # Encrypted posts (v0.4, see docs/ENCRYPTED_POSTS.md): signed
+        # envelopes whose bodies only key-holders can read, kept in
+        # memory and on disk under <data_dir>/encrypted/. A node
+        # stores an envelope only after verification, and never sees
+        # the plaintext or the key — the key is never in the envelope.
+        self._encrypted: dict[str, EncryptedPost] = {}
+        self._encrypted_dir = Path(data_dir) / "encrypted"
+        self._load_encrypted()
         # Live WebSocket subscribers: one queue per open /gossip session
         # that asked to be pushed new posts. publish() drops a post's
         # JSON into every queue; the session thread sends it on. A
@@ -192,6 +216,104 @@ class VolunteerNode:
     def post_count(self) -> int:
         return len(self.store)
 
+    # -- tip profiles (v0.4) -------------------------------------------------
+    def _load_tips(self) -> None:
+        """Load verified tip profiles from <data_dir>/tips/ at startup.
+
+        A damaged or unverified file is skipped, never trusted — the
+        same rule as the post store's loader.
+        """
+        if not self._tips_dir.is_dir():
+            return
+        for file in self._tips_dir.glob("*.json"):
+            try:
+                profile = TipProfile.from_json(
+                    file.read_text(encoding="utf-8"))
+                if profile.verify():
+                    self._tips[profile.author] = profile
+            except (ValueError, KeyError, json.JSONDecodeError):
+                continue
+
+    def publish_tips(self, profile: TipProfile) -> bool:
+        """Accept a tip profile into this node (verified at the door).
+
+        Returns False when the profile fails verification, or when it
+        is not newer than the profile already stored for this author:
+        an old profile replayed later must never overwrite a newer
+        one, and an equal timestamp never replaces the stored profile.
+        A stored profile is written to <data_dir>/tips/<author>.json.
+        """
+        if not profile.verify():
+            return False
+        existing = self._tips.get(profile.author)
+        if existing is not None and profile.updated_at <= existing.updated_at:
+            return False
+        self._tips[profile.author] = profile
+        self._tips_dir.mkdir(parents=True, exist_ok=True)
+        (self._tips_dir / f"{profile.author}.json").write_text(
+            profile.to_json(), encoding="utf-8")
+        return True
+
+    def get_tips(self, author_pubkey_hex: str) -> TipProfile | None:
+        return self._tips.get(author_pubkey_hex)
+
+    def tip_authors(self) -> list[str]:
+        """Author keys with a tip profile on this node, sorted."""
+        return sorted(self._tips)
+
+    # -- encrypted posts (v0.4) ----------------------------------------------
+    def _load_encrypted(self) -> None:
+        """Load verified encrypted envelopes from <data_dir>/encrypted/.
+
+        A damaged or unverified file is skipped, never trusted — the
+        same rule as the post store's loader.
+        """
+        if not self._encrypted_dir.is_dir():
+            return
+        for file in self._encrypted_dir.glob("*.json"):
+            try:
+                post = EncryptedPost.from_json(
+                    file.read_text(encoding="utf-8"))
+                if post.verify():
+                    self._encrypted[post.cid] = post
+            except (ValueError, KeyError, json.JSONDecodeError):
+                continue
+
+    def publish_encrypted(self, post: EncryptedPost) -> bool:
+        """Accept an encrypted envelope into this node (verified at the
+        door). Returns False when the envelope fails verification.
+
+        A stored envelope is written to <data_dir>/encrypted/<cid>.json.
+        The node never sees the plaintext or the decryption key: both
+        stay with the author and the readers who hold the key.
+        """
+        if not post.verify():
+            return False
+        if post.cid in self._encrypted:
+            return True  # already stored; content addressing makes this a no-op
+        self._encrypted[post.cid] = post
+        self._encrypted_dir.mkdir(parents=True, exist_ok=True)
+        (self._encrypted_dir / f"{post.cid}.json").write_text(
+            post.to_json(), encoding="utf-8")
+        return True
+
+    def get_encrypted(self, cid: str) -> EncryptedPost | None:
+        return self._encrypted.get(cid)
+
+    def encrypted_cids(self) -> list[str]:
+        """CIDs of the encrypted envelopes on this node, sorted."""
+        return sorted(self._encrypted)
+
+    def encrypted_count(self) -> int:
+        return len(self._encrypted)
+
+    def encrypted_by_author(self, author_pubkey_hex: str) -> list[EncryptedPost]:
+        """This author's encrypted envelopes, newest first."""
+        posts = [p for p in self._encrypted.values()
+                 if p.author == author_pubkey_hex]
+        return sorted(posts, key=lambda p: (p.created_at, p.cid),
+                      reverse=True)
+
     # -- storage pruning ------------------------------------------------------
     def prune(self, policy: PrunePolicy | None = None,
               now: int | None = None,
@@ -206,6 +328,25 @@ class VolunteerNode:
         if policy is None or policy.is_empty:
             return []
         return self.store.prune(policy, now=now, archive_path=archive_path)
+
+    # -- local deletion (operator action, never a network command) ----------
+    def delete_post(self, cid: str) -> bool:
+        """Delete a post from *this* node and refuse it from now on.
+
+        For any reason, including a legal order in the operator's
+        jurisdiction. The deletion is persistent: gossip, direct
+        publication, and restarts do not resurrect the post (see
+        ``ContentStore.deny``). Every other node keeps its copy —
+        there is no network-wide delete. Returns True if the CID was
+        newly denied. Raises ValueError for a malformed CID.
+        """
+        return self.store.deny(cid)
+
+    def undelete_post(self, cid: str) -> bool:
+        """Lift a local deletion. The post itself is not fetched here;
+        the next gossip round may store it again. Returns True if the
+        CID was deleted on this node."""
+        return self.store.undeny(cid)
 
     # -- peers & gossip ------------------------------------------------------
     def add_peer(self, base_url: str) -> None:
@@ -266,7 +407,10 @@ class VolunteerNode:
             return 0
         new = 0
         for cid in listing.get("cids", []):
-            if self.store.has(cid):
+            if self.store.has(cid) or self.store.refuses(cid):
+                # Deleted or pruned here: do not even download it.
+                # A node that deleted a post under a legal order must
+                # not fetch a fresh copy every gossip round.
                 continue
             try:
                 with self._open(f"{peer_url.rstrip('/')}/post/{cid}", timeout=10) as resp:
@@ -275,6 +419,53 @@ class VolunteerNode:
                 continue
             if self.store.put(post):
                 new += 1
+        # Tip profiles replicate the same way (v0.4, see docs/TIPS.md):
+        # list the authors with a profile, fetch each profile, keep it
+        # only if it verifies and is newer than ours. A failure here
+        # syncs no tips, and never affects the post count returned.
+        # (WebSocket sync does not carry tips yet — see docs/TIPS.md.)
+        try:
+            with self._open(f"{peer_url.rstrip('/')}/tips", timeout=10) as resp:
+                tip_listing = json.loads(resp.read().decode("utf-8"))
+            for author in tip_listing.get("authors", []):
+                if not is_author_hex(author):
+                    continue
+                try:
+                    with self._open(
+                            f"{peer_url.rstrip('/')}/author/{author}/tips",
+                            timeout=10) as resp:
+                        profile = TipProfile.from_json(
+                            resp.read().decode("utf-8"))
+                except (URLError, OSError, ValueError, json.JSONDecodeError):
+                    continue
+                self.publish_tips(profile)
+        except (URLError, OSError, ValueError, json.JSONDecodeError):
+            pass
+        # Encrypted envelopes replicate the same way (v0.4, see
+        # docs/ENCRYPTED_POSTS.md): list the CIDs, fetch each
+        # envelope, keep it only if it verifies. A failure here
+        # syncs no envelopes, and never affects the post count
+        # returned. (WebSocket sync does not carry encrypted posts
+        # yet — same limitation as tips.)
+        try:
+            with self._open(f"{peer_url.rstrip('/')}/encrypted", timeout=10) as resp:
+                enc_listing = json.loads(resp.read().decode("utf-8"))
+            for cid in enc_listing.get("cids", []):
+                if not isinstance(cid, str) or not cid.startswith("cs1-enc-"):
+                    continue
+                if cid in self._encrypted:
+                    continue
+                try:
+                    with self._open(
+                            f"{peer_url.rstrip('/')}/encrypted/{cid}",
+                            timeout=10) as resp:
+                        envelope = EncryptedPost.from_json(
+                            resp.read().decode("utf-8"))
+                except (URLError, OSError, ValueError, json.JSONDecodeError):
+                    continue
+                self.publish_encrypted(envelope)
+        except (URLError, OSError, ValueError, json.JSONDecodeError):
+            pass
         return new
 
     def sync_with_peer_ws(self, peer_url: str, timeout: int = 10) -> int:
@@ -555,19 +746,38 @@ class VolunteerNode:
             def _serve_publication_page(self, author: str) -> None:
                 """GET /author/<hex>: the author's stable HTML page.
 
-                A malformed key, or a key with no posts on this node,
-                is a 404 — there is no publication here to show.
+                A malformed key, or a key with no posts and no
+                encrypted envelopes on this node, is a 404 — there is
+                no publication here to show.
                 """
                 if not is_author_hex(author):
                     self._send_json({"error": "not found"}, status=404)
                     return
                 posts = node.store.by_author(author)
-                if not posts:
+                encrypted = node.encrypted_by_author(author)
+                if not posts and not encrypted:
                     self._send_json({"error": "not found"}, status=404)
                     return
                 self._send_text(
-                    render_publication_page(author, posts, node.base_url),
+                    render_publication_page(author, posts, node.base_url,
+                                            tips=node.get_tips(author),
+                                            encrypted=encrypted),
                     "text/html; charset=utf-8")
+
+            def _serve_tips(self, author: str) -> None:
+                """GET /author/<hex>/tips: the author's signed tip profile.
+
+                A malformed key, or a key with no profile on this node,
+                is a 404 — there are no tip addresses here to show.
+                """
+                if not is_author_hex(author):
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                profile = node.get_tips(author)
+                if profile is None:
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                self._send_json(profile.to_dict())
 
             def _serve_feed(self, author: str, kind: str) -> None:
                 """GET /author/<hex>/feed.xml (RSS) or /atom.xml (Atom).
@@ -580,13 +790,16 @@ class VolunteerNode:
                     self._send_json({"error": "not found"}, status=404)
                     return
                 posts = node.store.by_author(author)
+                encrypted = node.encrypted_by_author(author)
                 if kind == "rss":
                     self._send_text(
-                        render_rss(author, posts, node.base_url),
+                        render_rss(author, posts, node.base_url,
+                                   encrypted=encrypted),
                         "application/rss+xml; charset=utf-8")
                 else:
                     self._send_text(
-                        render_atom(author, posts, node.base_url),
+                        render_atom(author, posts, node.base_url,
+                                    encrypted=encrypted),
                         "application/atom+xml; charset=utf-8")
 
             def do_GET(self):  # noqa: N802 - http.server naming
@@ -605,6 +818,10 @@ class VolunteerNode:
                         author = rest[: -len("/atom.xml")]
                         self._serve_feed(author, "atom")
                         return
+                    if rest.endswith("/tips"):
+                        author = rest[: -len("/tips")]
+                        self._serve_tips(author)
+                        return
                     if "/" not in rest:
                         self._serve_publication_page(rest)
                         return
@@ -612,6 +829,20 @@ class VolunteerNode:
                     return
                 if path.startswith("/page/"):
                     cid = path[len("/page/"):]
+                    if cid.startswith("cs1-enc-"):
+                        # An encrypted post's page is a locked notice,
+                        # never the ciphertext (see
+                        # docs/ENCRYPTED_POSTS.md): the key unlocks it
+                        # in the reader, not on this page.
+                        envelope = node.get_encrypted(cid)
+                        if envelope is None:
+                            self._send_json({"error": "not found"}, status=404)
+                        else:
+                            self._send_text(
+                                render_encrypted_post_page(envelope,
+                                                           node.base_url),
+                                "text/html; charset=utf-8")
+                        return
                     post = node.store.get(cid)
                     if post is None:
                         self._send_json({"error": "not found"}, status=404)
@@ -622,6 +853,17 @@ class VolunteerNode:
                     return
                 if self.path == "/posts":
                     self._send_json({"cids": sorted(node.store.cids())})
+                elif self.path == "/encrypted":
+                    self._send_json({"cids": node.encrypted_cids()})
+                elif self.path.startswith("/encrypted/"):
+                    cid = self.path[len("/encrypted/"):]
+                    envelope = node.get_encrypted(cid)
+                    if envelope is None:
+                        self._send_json({"error": "not found"}, status=404)
+                    else:
+                        self._send_json(envelope.to_dict())
+                elif self.path == "/tips":
+                    self._send_json({"authors": node.tip_authors()})
                 elif self.path == "/gossip":
                     # WebSocket gossip: GET /gossip with an Upgrade
                     # header becomes a bidirectional gossip session.
@@ -661,6 +903,8 @@ class VolunteerNode:
                         "tor": node.tor_enabled,
                         "websocket": True,
                         "publications": True,
+                        "tips": True,
+                        "encrypted_posts": True,
                         "version": "cypherstack/0.1",
                     }
                     if node.onion_address is not None:
@@ -668,6 +912,12 @@ class VolunteerNode:
                         info["onion_url"] = node.onion_url
                     if node.prune_policy is not None:
                         info["prune_policy"] = node.prune_policy.to_dict()
+                    # Local-deletion honesty, counts only: readers can
+                    # tell this node deletes/prunes, but *which* CIDs
+                    # were deleted is the operator's business and is
+                    # never advertised.
+                    info["denied_posts"] = len(node.store.denied_cids())
+                    info["pruned_posts"] = len(node.store.pruned_cids())
                     self._send_json(info)
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
@@ -684,6 +934,34 @@ class VolunteerNode:
                         self._send_json({"stored": True, "cid": post.cid})
                     else:
                         self._send_json({"error": "verification failed"}, status=400)
+                elif self.path == "/tips":
+                    length = int(self.headers.get("Content-Length", 0))
+                    try:
+                        profile = TipProfile.from_json(
+                            self.rfile.read(length).decode("utf-8"))
+                    except (ValueError, KeyError, json.JSONDecodeError):
+                        self._send_json({"error": "invalid tip profile"},
+                                        status=400)
+                        return
+                    if node.publish_tips(profile):
+                        self._send_json({"stored": True, "tid": profile.tid})
+                    else:
+                        self._send_json({"error": "verification failed"},
+                                        status=400)
+                elif self.path == "/encrypted-post":
+                    length = int(self.headers.get("Content-Length", 0))
+                    try:
+                        envelope = EncryptedPost.from_json(
+                            self.rfile.read(length).decode("utf-8"))
+                    except (ValueError, KeyError, json.JSONDecodeError):
+                        self._send_json({"error": "invalid encrypted post"},
+                                        status=400)
+                        return
+                    if node.publish_encrypted(envelope):
+                        self._send_json({"stored": True, "cid": envelope.cid})
+                    else:
+                        self._send_json({"error": "verification failed"},
+                                        status=400)
                 elif self.path == "/sync":
                     results = node.gossip()
                     self._send_json({"synced": results})
@@ -706,10 +984,17 @@ class VolunteerNode:
 
     # -- local push (used by the demo and tests, no HTTP needed) -------------
     def push_to(self, other: "VolunteerNode") -> int:
-        """Copy every post we hold into another node object. Returns new."""
+        """Copy every post, tip profile, and encrypted envelope we hold
+        into another node object. Returns new items copied."""
         new = 0
         for post in self.store.all():
             if not other.store.has(post.cid) and other.publish(post):
+                new += 1
+        for profile in self._tips.values():
+            other.publish_tips(profile)
+        for post in self._encrypted.values():
+            if other.get_encrypted(post.cid) is None \
+                    and other.publish_encrypted(post):
                 new += 1
         return new
 
@@ -742,6 +1027,75 @@ def publish_post(node_url: str, post: Post, timeout: int = 10,
             kwargs["context"] = load_client_context(cafile)
         req = Request(f"{node_url.rstrip('/')}/post",
                       data=post.to_json().encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                      method="POST")
+        with urlopen(req, **kwargs) as resp:
+            return resp.status == 200
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def publish_encrypted_post(node_url: str, post: EncryptedPost,
+                           timeout: int = 10,
+                           cafile: str | Path | None = None,
+                           tor_proxy: str | None = None) -> bool:
+    """Publish an encrypted envelope to a remote node over HTTP(S).
+
+    Same transport rules as :func:`publish_post`: ``https://`` peers
+    are certificate-verified (system trust store, or ``cafile`` for a
+    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
+    the publish fails closed. The decryption key is never sent: only
+    the signed envelope travels — the author shares the key through
+    their own channel.
+    """
+    try:
+        if is_onion_url(node_url):
+            proxy = parse_proxy(tor_proxy) if tor_proxy else None
+            with open_onion_url(
+                    f"{node_url.rstrip('/')}/encrypted-post", proxy=proxy,
+                    cafile=cafile, timeout=timeout,
+                    data=post.to_json().encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST") as resp:
+                return resp.status == 200
+        kwargs: dict = {"timeout": timeout}
+        if node_url.startswith("https://"):
+            kwargs["context"] = load_client_context(cafile)
+        req = Request(f"{node_url.rstrip('/')}/encrypted-post",
+                      data=post.to_json().encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                      method="POST")
+        with urlopen(req, **kwargs) as resp:
+            return resp.status == 200
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
+                 cafile: str | Path | None = None,
+                 tor_proxy: str | None = None) -> bool:
+    """Publish a tip profile to a remote node over HTTP(S). Returns success.
+
+    Same transport rules as :func:`publish_post`: ``https://`` peers
+    are certificate-verified (system trust store, or ``cafile`` for a
+    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
+    the publish fails closed.
+    """
+    try:
+        if is_onion_url(node_url):
+            proxy = parse_proxy(tor_proxy) if tor_proxy else None
+            with open_onion_url(
+                    f"{node_url.rstrip('/')}/tips", proxy=proxy,
+                    cafile=cafile, timeout=timeout,
+                    data=profile.to_json().encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST") as resp:
+                return resp.status == 200
+        kwargs: dict = {"timeout": timeout}
+        if node_url.startswith("https://"):
+            kwargs["context"] = load_client_context(cafile)
+        req = Request(f"{node_url.rstrip('/')}/tips",
+                      data=profile.to_json().encode("utf-8"),
                       headers={"Content-Type": "application/json"},
                       method="POST")
         with urlopen(req, **kwargs) as resp:

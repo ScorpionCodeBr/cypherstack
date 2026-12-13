@@ -83,7 +83,12 @@ before deleting it.
 
 Pruning runs once at startup and after every gossip round, so a node
 that receives a flood of posts converges back under its budget within
-one round. Other flags: `--max-bytes-mb`, `--pin-cid` (repeatable),
+one round. Pruned CIDs are remembered persistently (the `pruned` set
+in `denylist.json`, see `docs/DELETION.md`), so the next gossip round
+does not simply download them again — without that memory, pruning on
+a connected node oscillated instead of bounding disk (adversarial
+review 2026-12-09, finding C2). Restoring a community archive, or
+`forget_pruned`, lifts the memory; gossip cannot. Other flags: `--max-bytes-mb`, `--pin-cid` (repeatable),
 `--pin-author` (repeatable).
 
 ## What pruning is not

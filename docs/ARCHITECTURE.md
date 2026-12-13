@@ -49,9 +49,23 @@ The reader/writer. Runs entirely in the browser:
 - **Feed & filters** (`src/App.tsx`): follows and blocks stored locally;
   client-side keyword/author filtering; verification badge per post
   (signature re-checked in the browser before display).
-- **Offline fallback**: if no node answers, the reader shows labelled
-  demo posts, generated at runtime with real signatures, so the UI
-  works standalone.
+- **Tips** (`src/lib/tips.ts`, `src/App.tsx`): an author's signed tip
+  profile is fetched from the node and verified in the browser before
+  any address is shown ("tip author" on every post); the writer
+  publishes their own addresses from the Write tab. See
+  `docs/TIPS.md`.
+- **Encrypted posts** (`src/lib/encrypted.ts`, `src/App.tsx`): a locked
+  post's body is encrypted in the browser with a fresh random key
+  before publishing (the key is shown once to the author, never sent
+  to the node); a reader who holds the key decrypts locally, in
+  memory — the key is never sent anywhere and the decrypted body is
+  never cached. See `docs/ENCRYPTED_POSTS.md`.
+- **Offline fallback**: if no node answers, the reader shows the
+  posts it already fetched, from a local cache labelled with its age
+  (`offline — showing N cached post(s) from <date>`); with no cache
+  either, it shows labelled demo posts, generated at runtime with
+  real signatures, so the UI works standalone. See
+  `docs/MOBILE_AND_OFFLINE.md`.
 
 ### 2.2 Core library — `cypherstack/` (Python reference implementation)
 
@@ -67,6 +81,8 @@ mirrors:
 | `websocket.py` | Stdlib-only RFC 6455 framing for WebSocket gossip (`GET /gossip`). |
 | `sync.py`     | Gossip replication: pair sync, network-wide sync.       |
 | `feed.py`     | Reader feed: follows, chronological order, local filters. |
+| `tips.py`     | Voluntary author tips: signed tip profiles, address validation. |
+| `encrypted.py` | Optional encrypted posts: signed XSalsa20-Poly1305 envelopes, key parsing. |
 
 ### 2.3 Volunteer node — `scripts/run_node.py`
 
@@ -138,7 +154,14 @@ Full threat model: `docs/ANONYMITY.md`.
 
 - No search index (readers browse followed authors and the local feed).
 - No comments, likes, or private messages.
-- No payments (see `docs/SPEC.md` §8).
+- No payments enforced by the protocol (see `docs/SPEC.md` §8).
+  Voluntary tips are implemented since v0.4: authors publish signed
+  payment addresses, readers tip them directly, no processor, no cut
+  (see `docs/TIPS.md`). Optional encrypted posts are implemented since
+  v0.4 too: an author locks a post's body behind a key they sell or
+  share through their own channel, while the title stays public (see
+  `docs/ENCRYPTED_POSTS.md`) — but the protocol never checks a
+  payment and never polices the key.
 - No Tor onion-service support yet (nodes are Tor-friendly by design:
   plain HTTP, no cookies, no fingerprinting headers — see Roadmap).
 - No automated node discovery (peers are configured manually; a

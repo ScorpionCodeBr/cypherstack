@@ -1,0 +1,190 @@
+# Voluntary tips for authors (v0.4)
+
+An author may publish a signed **tip profile**: a short list of their
+own payment addresses, so a reader who values their writing can tip
+them directly. There is no central payment processor, no platform,
+and no cut — the protocol never touches money, and nobody takes a
+percentage, because there is nobody to take it *for*. A post is always
+readable; tips are voluntary, and reading is never gated on paying.
+
+## The profile
+
+A tip profile is a separate signed document, not a post: the post
+format does not change, v1 posts verify exactly as before, and a
+reader who never looks at tips sees nothing different.
+
+```json
+{
+  "version": 1,
+  "author": "<author public key, hex>",
+  "addresses": [
+    {"network": "bitcoin", "address": "bc1q...", "label": "tips"},
+    {"network": "ethereum", "address": "0x..."}
+  ],
+  "updated_at": 1700000000,
+  "tid": "cs1-tip-<sha256 of the canonical profile>",
+  "signature": "<Ed25519 signature over the TID, hex>"
+}
+```
+
+It mirrors the post's trust model:
+
+- **Signed with the author's Ed25519 key** — the same key that signs
+  their posts. A reader checks that the addresses really came from
+  that author key.
+- **Content-addressed** — the TID is `cs1-tip-<SHA-256>` of the
+  canonical form (sorted keys, no whitespace, UTF-8, same rules as
+  `docs/SPEC.md` §2.1). Any alteration changes the address of the
+  document, and the signature is over the TID, exactly like a post's
+  signature is over its CID.
+- **Verified at the node's door** — a node stores a profile only
+  after full verification (addresses valid, hash matches the TID,
+  signature matches the author key), exactly like a post. A forged
+  profile is dropped, never stored, never served, never rendered.
+
+## Rules
+
+- **Networks** (allowlist, deliberately small): `bitcoin`,
+  `ethereum`, `litecoin`, `monero`. An unknown network is rejected
+  rather than accepted on faith. Adding a network means adding its
+  validator, its tests, and a line in this document.
+- **At most 8 addresses** per profile, **at most 2 per network**, no
+  duplicate address strings.
+- **Address checks are syntactic only** (right alphabet, length, and
+  prefix for the network — see below). They catch a typo that breaks
+  the format at publish time; they do not catch a typo that still
+  looks well-formed.
+- **Labels are plain text**: at most 64 characters, never a link
+  (no `://`, no `www.`). A label that smuggles a URL is a phishing
+  vector; an author who wants to point readers somewhere puts it in
+  a post.
+- **Newer wins**: a profile replaces the stored one for the same
+  author only when its `updated_at` is strictly greater. An old
+  profile replayed later never overwrites a newer one, and an equal
+  timestamp never replaces the stored profile.
+
+### Per-network checks
+
+| Network | Accepted |
+| ------- | -------- |
+| `bitcoin` | Bech32 `bc1...` (lowercase, 14–90 chars) or legacy `1...` / `3...` (26–35 chars, Base58) |
+| `ethereum` | `0x` + 40 hex characters (case ignored; EIP-55 checksums NOT enforced) |
+| `litecoin` | Bech32 `ltc1...` (lowercase, 15–90 chars) or `L...` / `M...` (26–35 chars, Base58) |
+| `monero` | `4...`, 95 chars (standard) or 106 chars (integrated), Base58 |
+
+Base58 excludes `0`, `O`, `I`, `l` — the characters that are easy to
+confuse by eye. No checksum is verified for any network: the node
+does not check that an address is spendable, only that it *could* be
+an address on that network.
+
+## Node endpoints
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| `POST` | `/tips` | Submit a signed tip profile. Stored only if it verifies and is newer than the stored one; otherwise 400. |
+| `GET` | `/author/<hex>/tips` | The author's signed tip profile as JSON, or 404. |
+| `GET` | `/tips` | `{"authors": [...]}` — author keys with a profile on this node. |
+
+Profiles are stored on disk under `<data_dir>/tips/<author>.json`
+and reloaded at startup (a damaged or unverified file is skipped,
+never trusted). `/info` reports `"tips": true`.
+
+The publication page (`GET /author/<hex>`) shows a "Support this
+author" section when the author has a verified profile: the payment
+addresses as plain escaped text — never links — with the warning to
+verify an address out-of-band before sending anything.
+
+## Replication
+
+Tip profiles replicate over **HTTP gossip** like posts: a sync round
+fetches the peer's `/tips` listing, then each profile, and keeps it
+only if it verifies and is newer than the local one. `push_to` (the
+in-process sync the demo uses) copies them the same way.
+
+**Known gap:** WebSocket gossip (`GET /gossip`, `ws://` / `wss://`
+peers) does not carry tips yet — a node that syncs with a peer only
+over WebSocket will not receive tip profiles in that round. HTTP
+sync covers it, and the gap is a follow-up, not a silent difference:
+this paragraph says so.
+
+## Reader and writer
+
+- **Reader** (`frontend/src/App.tsx`, `frontend/src/lib/tips.ts`):
+  every post carries a "tip author" button. It fetches the author's
+  profile from the node, verifies the signature *in the browser*
+  before showing anything, and lists the addresses with a copy
+  button. The panel warns, in plain words, to verify the full
+  address before sending: a payment sent to a wrong address cannot
+  be reversed.
+- **Writer** (the Write tab): an author adds up to 8 addresses
+  (network, address, optional label), each validated as typed, and
+  publishes the signed profile with one click. Publishing replaces
+  the previous profile.
+
+The TypeScript module mirrors `cypherstack/tips.py` exactly — same
+canonical form, same content IDs, same signatures, same validation.
+`scripts/tips_check.py` + `scripts/tips_harness.mjs` prove it: a
+fixed identity produces the same TID and signature in both
+implementations, tampered profiles fail on both sides, and the
+validation verdicts agree case by case (see `tests/test_tips.py`).
+
+## Honest limits
+
+- **The signature proves the author key published these addresses.
+  It does not prove the author controls the payment address.** An
+  author key is a pseudonym; a payment address bound to it is only
+  as trustworthy as that pseudonym. If you would not trust the key,
+  do not trust the address.
+- **Validation is syntactic, not economic.** The node does not check
+  checksums, does not look anything up on-chain, and cannot tell a
+  well-formed address that belongs to someone else from one that
+  belongs to the author. A mistyped address that still looks
+  well-formed is accepted. **Verify the full string out-of-band**
+  — compare it with an address the author published somewhere you
+  already trust — before sending anything. Funds sent to a wrong
+  address are unrecoverable; nothing in this protocol can reverse a
+  payment.
+- **No revocation beyond a newer profile.** An author rotates
+  addresses by publishing a newer profile. A node that never syncs
+  keeps serving the profile it already has, and there is no way to
+  make every node forget an old profile — the same durability that
+  protects posts applies to tip profiles.
+- **No empty profile.** A profile must carry at least one address,
+  so an author who wants no tips at all cannot retract the last
+  address through the protocol — they can only replace it. An
+  explicit empty/revocation profile is a follow-up.
+- **Tips are not private.** A tip profile is public by design: the
+  addresses, the author key, and the update time are visible to any
+  node and any reader. A payment made to an address is a transaction
+  on that payment network, with whatever privacy that network does
+  or does not provide — the protocol adds none.
+- **No dispute resolution.** There is no escrow, no refund, no
+  support desk, and no one to appeal to. A tip is a gift, sent at
+  the reader's own risk.
+
+## Files
+
+- `cypherstack/tips.py` — `TipProfile` / `TipAddress`, validators,
+  content ID, signing, verification.
+- `cypherstack/node.py` — storage (`publish_tips`, `get_tips`,
+  `tip_authors`), HTTP routes, HTTP gossip replication, `/info`.
+- `cypherstack/publication.py` — the "Support this author" section
+  of the publication page.
+- `frontend/src/lib/tips.ts` — the browser mirror (canonical form,
+  content ID, signing, verification, validation).
+- `frontend/src/lib/api.ts` — `fetchTips` / `publishTips`.
+- `frontend/src/App.tsx` — the "tip author" panel and the writer's
+  tip-address form.
+- `scripts/tips_check.py` + `scripts/tips_harness.mjs` — the
+  Python↔TypeScript agreement check.
+- `tests/test_tips.py` — 24 tests (validation, signing, tampering,
+  node storage and HTTP, gossip, publication page, TS check).
+
+## What is still missing
+
+- Tip profiles over WebSocket gossip (see "Replication" above).
+- An explicit empty/revocation profile, so an author can retract
+  all tip addresses.
+- Encrypted posts with a sold decryption key — the second v0.4
+  item, still design-only (see `docs/SPEC.md` §8). The commons
+  stays free to read; the protocol never enforces a paywall.

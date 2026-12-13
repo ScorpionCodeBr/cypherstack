@@ -1,3 +1,6 @@
+# Release artifacts (assembled locally, never committed)
+release/
+
 # Python
 __pycache__/
 *.py[cod]

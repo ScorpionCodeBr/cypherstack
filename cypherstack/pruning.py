@@ -206,9 +206,19 @@ def restore_archive(store: "ContentStore", path: str | Path) -> int:
 
     Returns the number of posts newly stored. Posts already held are
     a no-op (content addressing); unverified lines never enter.
+
+    Restoring is an explicit operator action, so it lifts the pruned
+    memory for the posts it brings back — that is how an archive
+    volunteer un-prunes. It never lifts an operator deletion: a
+    denied CID in the archive stays refused, because a deletion the
+    operator made on purpose (possibly under a legal order) must not
+    be undone by re-importing a file.
     """
     new = 0
     for post in read_archive(path):
-        if not store.has(post.cid) and store.put(post):
+        if store.has(post.cid) or store.is_denied(post.cid):
+            continue
+        store.forget_pruned(post.cid)
+        if store.put(post):
             new += 1
     return new

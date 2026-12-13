@@ -99,16 +99,73 @@
   node routes `GET /author/<hex>/feed.xml` and `/atom.xml`, valid
   empty feeds for keys with no posts yet, 22 tests, see
   `docs/PUBLICATIONS.md`.
-- [ ] Mobile-friendly reader; offline reading of already-fetched posts.
+- [x] Mobile-friendly reader; offline reading of already-fetched posts.
+  Implemented 2026-12-09: `frontend/src/lib/offline.ts` (localStorage
+  cache of fetched posts: 200 posts / ~1 MiB, newest first, versioned,
+  corrupt entries deleted, failing storage never breaks the reader;
+  cached posts are still signature-verified, status line shows the
+  cache age when offline; your own posts join the cache on publish),
+  feed starts from the cache on load, mobile media query at 640px in
+  `frontend/src/index.css` (44px touch targets, full-width publish
+  button, 16px inputs so iOS Safari does not auto-zoom, toolbar
+  stacks), 1 test in `tests/test_offline.py` driving
+  `scripts/offline_check.py` + `scripts/offline_harness.mjs` (27
+  assertions), see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
+  The reviewer package is ready: `docs/EXTERNAL_REVIEW.md` (scope,
+  reading list, code map, run commands, prior self-review findings
+  C1–C4/M1–M8 to verify, and the open questions blocking v1.0). What
+  remains is engaging a reviewer — the review must be independent,
+  so it cannot be done by the builder.
 
-## v0.4 — Voluntary support for authors (design only today)
+## v0.4 — Voluntary support for authors
 
-- [ ] Author-published payment addresses (e.g. cryptocurrency) for
+- [x] Author-published payment addresses (e.g. cryptocurrency) for
   voluntary tips — no central payment processor, no platform cut.
-- [ ] Optional encrypted posts: author sells the decryption key through
+  Implemented 2026-12-09: `cypherstack/tips.py` (signed tip profile:
+  `cs1-tip-<sha256>` content ID, Ed25519 signature over the TID, same
+  trust model as posts; networks bitcoin/ethereum/litecoin/monero,
+  syntactic checks only, at most 8 addresses, at most 2 per network,
+  labels are plain text and never links; newer profile wins, equal or
+  older never replaces), node storage under `<data_dir>/tips/` with
+  reload at startup, HTTP routes `POST /tips`,
+  `GET /author/<hex>/tips`, `GET /tips`, HTTP gossip replication
+  (WebSocket gossip does not carry tips yet), "Support this author"
+  section on the publication page (addresses as plain escaped text,
+  never links), matching TypeScript mirror
+  (`frontend/src/lib/tips.ts`, `scripts/tips_check.py` +
+  `scripts/tips_harness.mjs` proving byte-identical content IDs and
+  signatures with Python), "tip author" panel and writer's
+  tip-address form in `frontend/src/App.tsx`, demo step 8, 24 tests,
+  see `docs/TIPS.md`. Honest limits stated in the doc: the signature
+  proves the author key published the addresses, not that the author
+  controls them; a mistyped but well-formed address is accepted, so
+  readers must verify out-of-band before sending anything.
+- [x] Optional encrypted posts: author sells the decryption key through
   their own channel. The commons stays free to read; the protocol
   never enforces a paywall.
+  Implemented 2026-12-09: `cypherstack/encrypted.py` (signed envelope
+  `cs1-enc-<sha256>`, Ed25519 signature over the CID, same trust model
+  as posts; XSalsa20-Poly1305 via PyNaCl SecretBox, fresh random
+  32-byte key per post, base64 nonce-prefixed ciphertext, 1 MiB cap;
+  title and tags stay plaintext as a teaser, key never in the
+  envelope and never sent to a node), node storage under
+  `<data_dir>/encrypted/` with reload at startup, HTTP routes
+  `POST /encrypted-post`, `GET /encrypted`, `GET /encrypted/<cid>`,
+  HTTP gossip replication (WebSocket gossip does not carry encrypted
+  posts yet), locked entries on publication pages, locked post pages,
+  and locked items in RSS/Atom (never the ciphertext), matching
+  TypeScript mirror (`frontend/src/lib/encrypted.ts`, tweetnacl
+  secretbox, byte-identical envelopes proved by
+  `scripts/encrypted_check.py` + `scripts/encrypted_harness.mjs`),
+  writer encrypt toggle with a one-time key box in
+  `frontend/src/App.tsx`, reader locked cards with local unlock
+  (decrypted body lives only in memory, never cached), demo step 9,
+  30 tests, see `docs/ENCRYPTED_POSTS.md`. Honest limits stated in
+  the doc: the signature proves the author key published the
+  ciphertext, not that the body is worth paying for; title and tags
+  are public; a lost key means an unreadable body forever; a wrong
+  key or a flipped bit fails decryption outright.
 
 ## v1.0 — The commons, stable
 
@@ -116,10 +173,37 @@
   posts.
 - [ ] 100+ volunteer nodes across 20+ countries (measured by the
   signed peer directory, not by any central count).
-- [ ] Reproducible builds and signed releases for the node and frontend.
+- [x] Reproducible builds and signed releases for the node and frontend.
+  Implemented 2026-12-09: `cypherstack/release.py` (SHA-256 manifest
+  over the node, built frontend, docs and tests; Ed25519 signature
+  over the canonical manifest bytes), `scripts/make_release.py`
+  (builds the frontend, assembles `release/<version>/`, signs with
+  the maintainer's key; `--init-key` creates the keypair) and
+  `scripts/verify_release.py` (hash, missing/extra-file and signature
+  checks; fails on a signature from any other key), 17 tests in
+  `tests/test_releases.py` (incl. a double frontend build proving
+  byte-identical output), see `docs/RELEASES.md`. Remaining step
+  before the first signed release: the maintainer runs `--init-key`
+  once and publishes `RELEASE_KEY.pub` — the tooling is ready, no
+  key exists yet. Step-by-step guide, including backup, verification,
+  and lost/compromised-key procedures: `docs/INIT_KEY_CEREMONY.md`.
 - [ ] A public, volunteer-run status page showing network health
   (copies per post, node count) — computed from public gossip, never
   from tracking readers.
+- [x] Deletion that sticks, local half (adversarial review
+  2026-12-09, finding C2 — one of the four blockers before v1.0 is
+  credible). Implemented 2026-12-12, local only: persistent
+  `denylist.json` in the data directory (operator-deleted CIDs +
+  pruned CIDs), refused at the store door, not re-fetched by HTTP
+  gossip, refused on WebSocket gossip and direct publication,
+  surviving restarts, fail-closed on a corrupt record, counts-only
+  in `/info`, operator CLI `--delete-cid`/`--undelete-cid` (no HTTP
+  delete endpoint, by design), 13 tests in `tests/test_deletion.py`
+  (245 total), see `docs/DELETION.md`. Still open from C2: the
+  author-signed retract message (protocol change, undecided) and
+  local deletion for encrypted envelopes/tip profiles. The other
+  three blockers — anti-spam, key revocation/rotation, trustworthy
+  time — remain open.
 
 ## Principles that do not change
 

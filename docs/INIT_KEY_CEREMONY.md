@@ -1,0 +1,225 @@
+# First Signed Release — the `--init-key` Ceremony
+
+This guide walks the maintainer through the one-time ceremony that
+creates the CypherStack release key and publishes the first signed
+release. It takes about ten minutes. Read it once end to end before
+starting, then follow the steps in order.
+
+Background: see `docs/RELEASES.md`. A release is a directory of files
+plus a signed manifest (`manifest.json`) listing the SHA-256 and byte
+size of every file. The manifest is signed with the maintainer's
+Ed25519 release key. A signature proves the manifest was signed by
+whoever holds the release key — it does not prove the code is safe,
+reviewed, or correct. Until this ceremony is done, no signed release
+exists: only the tooling to make one.
+
+## Before you start
+
+You need:
+
+- The CypherStack repo checked out, on the commit you want to release.
+- Python 3.10 or newer (developed on 3.12), with the project
+  dependencies installed: `pip install -r requirements.txt`. Without
+  PyNaCl the release scripts fail at import, before doing anything.
+- Node.js 20 or newer, with the frontend dependencies installed:
+  `cd frontend && npm ci && cd ..`. Step 4 builds the frontend with
+  `npm run build`; on a clean checkout without `npm ci` that build
+  fails and no release is cut. (Steps 1–3 do not need Node.js, so an
+  air-gapped key machine does not need it either.)
+- A machine you control. The private key never leaves this machine
+  except into a backup you make yourself. If you have an offline or
+  air-gapped machine, use it for steps 1–3 and copy only the public
+  key out. If you do not, a machine you trust is acceptable — say so
+  honestly in the release notes rather than claiming an air gap you
+  did not have.
+- Decide in advance where the private key will live, for example
+  `~/.cypherstack-release.key`, and where its backup will live (see
+  step 3). The key file must never enter the repo, an email, a chat
+  message, a screenshot, or a cloud-synced folder.
+
+Do not reuse an author identity key as the release key. The release
+key has a different job: it vouches for release bytes, not for posts.
+A release key and an author key must never be the same key.
+
+## Step 1 — Create the key
+
+From the repo root:
+
+```sh
+python scripts/make_release.py --init-key ~/.cypherstack-release.key
+```
+
+What happens:
+
+- A fresh Ed25519 keypair is generated.
+- The private half is written to `~/.cypherstack-release.key` with
+  mode `0600` (readable only by you) from the first byte. The script
+  creates the file exclusively and refuses to overwrite an existing
+  file or follow a symlink at that path — if it says "refusing to
+  overwrite", something already exists at that path; stop and check
+  what it is before doing anything else.
+- The public half is printed to stdout as the last line, a
+  64-character hex string (the lines above it say where the private
+  key was written).
+
+Copy the public key exactly as printed. Do not retype it from memory.
+
+Check the file yourself before going on:
+
+```sh
+ls -l ~/.cypherstack-release.key
+```
+
+It must show `-rw-------` (mode 600) and belong to you. If it shows
+any group or world permission, fix it with
+`chmod 600 ~/.cypherstack-release.key` and find out why it was created
+differently.
+
+## Step 2 — Publish the public key
+
+Create `RELEASE_KEY.pub` at the repo root with the public key on one
+line:
+
+```sh
+cat > RELEASE_KEY.pub <<'EOF'
+<paste the 64-character hex public key here>
+EOF
+```
+
+A comment line starting with `#` is allowed above it, but the key
+itself must be the first non-comment line. Verify the file:
+
+```sh
+cat RELEASE_KEY.pub
+```
+
+Commit `RELEASE_KEY.pub` to the repo and push it. This is the public
+half — publishing it is the point. Nothing secret is in this file.
+
+From this moment on, anyone can check that a release was signed by
+this key. The public key is the anchor for every release that follows,
+so the channel you publish it through matters: the repo itself is the
+channel, and the key's first appearance should be in a commit you
+control, not pasted into a chat or a third-party site.
+
+## Step 3 — Back up the private key
+
+Do this before cutting any release. If the private key is lost, no
+old release can be re-signed and no new release can be signed with
+the same key — the key is unrecoverable by design.
+
+- Make an encrypted copy (for example, an encrypted USB drive or an
+  age/GPG-encrypted file) and store it in a second physical location
+  from the machine that holds the original.
+- Do not store the only backup in the same place as the original.
+- Do not store the private key in the repo, in a password manager
+  note that syncs to a cloud you do not control, or in any file that
+  another tool uploads automatically.
+- Test the backup once: decrypt the copy on a different machine (or
+  after moving the original aside temporarily) and confirm the hex in
+  it matches the original. A backup you have never restored is a
+  hope, not a backup.
+
+## Step 4 — Cut the first signed release
+
+From the repo root:
+
+```sh
+python scripts/make_release.py --key-file ~/.cypherstack-release.key
+```
+
+What happens:
+
+- The frontend is built (`npm run build`), deterministically.
+- `release/<version>/` is assembled from the repo (Python node,
+  scripts, built frontend, docs, tests, top-level files — including
+  the `RELEASE_KEY.pub` you just committed).
+- The manifest is signed with the release key. If you forget
+  `--key-file`, the manifest is written unsigned and the script warns
+  you — an unsigned release is a draft, not a release. Do not publish
+  it as a release.
+
+The script prints the release directory and the manifest path. Note
+the version and the epoch it reports; both are recorded in the
+manifest.
+
+## Step 5 — Verify the release before publishing it
+
+Verify from a clean checkout if you can, or at least from the same
+machine with the published public key file:
+
+```sh
+python scripts/verify_release.py release/0.1.0 --pubkey-file RELEASE_KEY.pub
+```
+
+(Replace `0.1.0` with the version the script printed in step 4.)
+
+The script checks three things and fails loudly on any of them:
+
+1. Every listed file exists with the recorded size and SHA-256.
+2. No file is missing and no extra file is present.
+3. The manifest signature is valid **and** was made by the public key
+   you expected. A signature from any other key fails.
+
+Exit code 0 means the directory is exactly what the key holder
+signed. Verify the pristine directory, before running anything from
+it — caches created by running the code count as extra files and
+fail the check. Do not publish the release until this passes.
+
+As a second check, reproduce the build from the same source tree and
+epoch and compare — see `docs/RELEASES.md` ("Reproducing a build").
+A mismatch is a signal, not a failure to hide.
+
+## Step 6 — Publish the release
+
+Publish the `release/<version>/` directory through the channel you
+announced (for example, a GitHub release with the directory attached,
+or the repo's release branch). Announce the version, the epoch, and
+the public key fingerprint alongside it so verifiers know what to
+expect before they download anything.
+
+## If the key is lost
+
+There is no recovery. Generate a new key with step 1 (at a new path,
+so the old file is never overwritten), publish the new
+`RELEASE_KEY.pub`, and re-sign the release with the new key. Old
+releases stay verifiable only under the old public key — keep the old
+`RELEASE_KEY.pub` content recorded (for example, in the release notes
+of the releases it signed) so verifiers can still check them.
+
+## If the key is compromised
+
+1. Publish a revocation notice through the same out-of-band channel
+   the public key came from (the repo, in a commit you control).
+   State plainly: which key, when you believe it was compromised, and
+   that releases signed after that date must not be trusted.
+2. Generate a new key (step 1), publish the new `RELEASE_KEY.pub`
+   (step 2), and re-sign the current release with the new key
+   (step 4).
+3. Never sign anything else with the compromised key, including the
+   revocation notice itself — sign the notice with the new key, or
+   publish it unsigned through a channel you control and say so.
+
+## What not to do
+
+- Never commit the private key, paste it into a chat, email it, or
+  store it in a cloud-synced folder.
+- Never sign a release you have not verified with step 5.
+- Never reuse an author identity key as the release key.
+- Never claim a signature proves the code is safe. It proves only
+  that the key holder released exactly those bytes.
+- Never skip step 3. A release key with no tested backup is a
+  single incident away from the project being unable to ship a
+  signed release ever again.
+
+## Checklist
+
+- [ ] Key created with `--init-key`; file is mode 600, owned by you.
+- [ ] Public key published as `RELEASE_KEY.pub` at the repo root and
+      committed.
+- [ ] Private key backed up encrypted in a second location; the
+      backup was restored and checked once.
+- [ ] First release cut with `--key-file`; manifest is signed.
+- [ ] `verify_release.py` passes with `--pubkey-file RELEASE_KEY.pub`.
+- [ ] Release published with version, epoch, and key fingerprint
+      announced.

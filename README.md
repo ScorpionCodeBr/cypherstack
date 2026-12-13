@@ -25,6 +25,15 @@ switch. Just keys, hashes, and volunteers.
 - 🗺️ **[Roadmap](ROADMAP.md)** — what v0.2, v0.3, and v1.0 add.
 - 📰 **[Publication pages & RSS/Atom](docs/PUBLICATIONS.md)** — a stable
   page and a standard feed per author key, for any feed reader.
+- 📱 **[Mobile reader & offline reading](docs/MOBILE_AND_OFFLINE.md)** —
+  responsive layout with thumb-sized targets, and already-fetched
+  posts cached locally so the reader works with no connection.
+- 💸 **[Voluntary tips for authors](docs/TIPS.md)** — authors publish
+  signed payment addresses and readers tip them directly, no
+  processor, no cut.
+- 🔐 **[Optional encrypted posts](docs/ENCRYPTED_POSTS.md)** — an author
+  locks a post's body behind a key they sell or share through their own
+  channel; the title stays public, the node never sees the key.
 
 ## How it works — in 3 steps
 
@@ -105,14 +114,27 @@ ones.
 | Reader feed with follow / block, client-side filters | Tor onion-service support (done in v0.2 — see [`docs/TOR.md`](docs/TOR.md)) |
 | React frontend + Python reference library, both tested | Any central server, account, or log |
 
-**Status:** v0.2 done, and v0.3 is underway: full-text search over
+**Status:** v0.2 done, and v0.3 is nearly done: full-text search over
 the local store is done (client-side index, no central search server
 — see [`docs/SEARCH.md`](docs/SEARCH.md)); publication pages and the
 RSS/Atom bridge per author are done too (stable page per author key,
 `GET /author/<hex>/feed.xml` and `/atom.xml` — see
 [`docs/PUBLICATIONS.md`](docs/PUBLICATIONS.md)); the mobile reader
-is next.
-160 Python tests passing; the frontend production build passes. The
+and offline reading are done too (responsive layout with 44px touch
+targets, and already-fetched posts cached locally so the reader keeps
+working with no connection — see
+[`docs/MOBILE_AND_OFFLINE.md`](docs/MOBILE_AND_OFFLINE.md)). Only the
+independent security review is left in v0.3. The first v0.4 item is
+done as well: voluntary tips for authors (signed payment addresses,
+no processor, no cut — see [`docs/TIPS.md`](docs/TIPS.md)); the second
+is done too: optional encrypted posts (signed envelope, body locked
+behind a key the author sells or shares through their own channel,
+title public, node never sees the key — see
+[`docs/ENCRYPTED_POSTS.md`](docs/ENCRYPTED_POSTS.md)).
+Local deletion that sticks is implemented too: an operator-deleted or
+pruned post is remembered persistently and gossip cannot resurrect it
+(see [`docs/DELETION.md`](docs/DELETION.md)).
+247 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript, but it has not
 had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
 
@@ -141,6 +163,25 @@ protocol, break it and tell us how. See
 
 Found a flaw? See [`SECURITY.md`](SECURITY.md) for how to report it
 responsibly. Do not open a public issue for a vulnerability.
+
+Independent reviewers: [`docs/EXTERNAL_REVIEW.md`](docs/EXTERNAL_REVIEW.md)
+is the review package — scope, reading list, code map, exact commands
+to run everything, the prior self-review's findings to verify, and the
+open questions (anti-spam, deletion that sticks, key revocation,
+reliable time) that block v1.0. No independent review has been done
+yet.
+
+## Releases
+
+The release tooling is reproducible and signing-ready: every release
+directory ships a `manifest.json` with the SHA-256 of every file,
+signed with the maintainer's Ed25519 release key. No signed release
+exists yet — the maintainer still has to run the one-time
+[`--init-key` ceremony](docs/INIT_KEY_CEREMONY.md) and publish
+`RELEASE_KEY.pub`. Once a signed release exists, verify it with
+`python scripts/verify_release.py release/0.1.0 --pubkey-file RELEASE_KEY.pub`
+— it fails on any changed, missing, or extra file, and on a signature
+from any other key. Full details: [`docs/RELEASES.md`](docs/RELEASES.md).
 
 ## License
 

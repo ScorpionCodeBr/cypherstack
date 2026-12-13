@@ -190,4 +190,94 @@ label input, label textarea { margin-top: 6px; font-weight: 400; }
 }
 .id-card code { font-size: 12px; }
 
+/* --- Voluntary tips (ROADMAP.md v0.4) --------------------------------- */
+/* The tip panel on a post shows the author's verified payment
+ * addresses as plain text with a copy button — never as links. The
+ * writer's tip form is a row of inputs that wrap on narrow screens. */
+.tips-panel {
+  flex: 1 1 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.tips-panel p { margin: 4px 0; }
+.tips-panel ul { margin: 6px 0; padding-left: 18px; }
+.tips-panel li { margin: 6px 0; }
+.tips-panel code { word-break: break-all; font-size: 12px; }
+.tips-panel .btn.tiny { margin-left: 8px; }
+.tips-panel .warn { color: var(--red); }
+.tips-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.tips-form select {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 9px 10px;
+  font-size: 14px;
+}
+
+/* --- Optional encrypted posts (ROADMAP.md v0.4) ----------------------- */
+/* A locked card shows the plaintext title and a key form; the
+ * decrypted body is rendered only in memory, never stored. The
+ * unlock form is a wrapping row so it fits the 640px mobile layout. */
+.locked-section { margin-top: 28px; }
+.locked-section h2 { color: var(--neon); font-family: var(--mono); font-size: 16px; }
+.card.locked { border-style: dashed; }
+.unlock-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.unlock-form input {
+  flex: 1 1 260px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 9px 10px;
+  font-size: 14px;
+  font-family: var(--mono);
+}
+.unlock-form .warn { color: var(--red); font-size: 13px; }
+.tips-form input { flex: 1 1 220px; width: auto; }
+.tips-list { margin: 8px 0; }
+.tips-list code { word-break: break-all; font-size: 12px; }
+
 footer { margin-top: 40px; border-top: 1px solid var(--border); padding-top: 16px; color: var(--muted); font-size: 13px; }
+
+/* --- Mobile reader (ROADMAP.md v0.3) ---------------------------------- */
+/* Phones are the reader's first screen in much of the world, and the
+ * reader must work there: thumb-sized targets, no horizontal scroll,
+ * no iOS auto-zoom on focus, full-width composer. Nothing here changes
+ * the desktop layout. */
+@media (max-width: 640px) {
+  .app { padding: 0 12px 40px; }
+
+  .header { padding: 20px 0 6px; }
+  .logo { font-size: 22px; letter-spacing: 1px; }
+  .manifesto-line { font-size: 13px; }
+
+  /* Tabs fill the row; 44px is the minimum comfortable thumb target. */
+  .tabs { gap: 6px; }
+  .tabs button { flex: 1 1 auto; min-height: 44px; padding: 10px 6px; font-size: 13px; }
+
+  /* Toolbar stacks: the node URL and search take the full width. */
+  .toolbar { gap: 8px; }
+  .node-url { flex: 1 1 100%; }
+  .node-url input { width: 100%; flex: 1; min-width: 0; }
+  .count { margin-left: 0; }
+  .btn.small { min-height: 44px; }
+
+  /* 16px inputs stop iOS Safari zooming the page on focus. */
+  input, textarea { font-size: 16px; }
+
+  .card { padding: 14px; }
+  .card h2 { font-size: 18px; }
+  .post-full { padding: 14px; }
+  .post-full h1 { font-size: 22px; }
+  .meta { gap: 8px; }
+  .btn.tiny { min-height: 32px; padding: 6px 10px; }
+
+  /* The publish button is the one action that matters: full width. */
+  .writer-actions .btn.primary { flex: 1 1 100%; min-height: 48px; }
+
+  footer { font-size: 12px; }
+}

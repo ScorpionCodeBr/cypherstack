@@ -10,6 +10,11 @@ CypherStack v0.1 is an early protocol implementation. Treat it as
 research-grade: useful, tested, but not yet audited. Do not rely on it
 alone for life-or-death anonymity — read `docs/ANONYMITY.md` first.
 
+Independent reviewers: start with `docs/EXTERNAL_REVIEW.md`, the
+review package (scope, reading list, code map, run commands, prior
+self-review findings to verify, and the open questions blocking
+v1.0). No independent security review has been done yet.
+
 ## Reporting a vulnerability
 
 **Do not open a public issue for a vulnerability.**

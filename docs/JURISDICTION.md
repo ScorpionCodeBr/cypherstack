@@ -53,7 +53,10 @@ What *does* exist:
 
 - **Local deletion.** A node operator can delete a post from their
   own disk at any time, for any reason, including a court order in
-  their jurisdiction. The post survives on every other node.
+  their jurisdiction — and the deletion sticks: the node remembers
+  the CID persistently (`--delete-cid`, see `docs/DELETION.md`), so
+  gossip does not resurrect it on the next round. The post survives
+  on every other node.
 - **Client-side moderation.** Each reader chooses their own filters:
   block an author, hide keywords, follow only trusted publications.
   A reader's choice affects only their own feed — never anyone

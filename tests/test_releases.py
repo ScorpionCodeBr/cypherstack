@@ -1,0 +1,353 @@
+"""Tests for reproducible builds and signed releases (docs/RELEASES.md).
+
+Covers the manifest (deterministic, hash-accurate), the Ed25519
+signature round-trip, tamper/missing/extra-file detection, the
+release-key ceremony, the make/verify CLI scripts, and the claim
+that the frontend build is byte-reproducible.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from cypherstack.identity import Identity  # noqa: E402
+from cypherstack.release import (  # noqa: E402
+    MANIFEST_FILENAME,
+    assemble_release_tree,
+    build_manifest,
+    canonical_manifest_bytes,
+    collect_release_files,
+    load_manifest,
+    read_public_key_file,
+    read_version,
+    sign_manifest,
+    verify_manifest_signature,
+    verify_release_tree,
+)
+
+
+def _fake_tree(root: Path) -> None:
+    """A minimal repo-shaped tree to build manifests from."""
+    (root / "cypherstack").mkdir()
+    (root / "cypherstack" / "__init__.py").write_text("# package\n")
+    (root / "cypherstack" / "release.py").write_text("# release\n")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run_node.py").write_text("# node\n")
+    (root / "docs").mkdir()
+    (root / "docs" / "SPEC.md").write_text("# spec\n")
+    (root / "frontend" / "dist" / "assets").mkdir(parents=True)
+    (root / "frontend" / "dist" / "index.html").write_text("<html/>\n")
+    (root / "frontend" / "dist" / "assets" / "app.js").write_text("console.log(1);\n")
+    (root / "frontend" / "src").mkdir(parents=True)
+    (root / "frontend" / "src" / "App.tsx").write_text("export {};\n")
+    (root / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
+    (root / "README.md").write_text("# fake\n")
+
+
+def _run_cli(script: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / script), *args],
+        cwd=cwd or REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+# -- manifest ----------------------------------------------------------------
+
+
+def test_manifest_is_deterministic(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    first = build_manifest(tmp_path, "9.9.9", 1_700_000_000)
+    second = build_manifest(tmp_path, "9.9.9", 1_700_000_000)
+    assert canonical_manifest_bytes(first) == canonical_manifest_bytes(second)
+    assert first["version"] == "9.9.9"
+    assert first["source_date_epoch"] == 1_700_000_000
+    assert [e["path"] for e in first["files"]] == sorted(
+        e["path"] for e in first["files"]
+    )
+
+
+def test_manifest_hashes_match_files(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    by_path = {e["path"]: e for e in manifest["files"]}
+    assert by_path["cypherstack/release.py"]["sha256"] == hashlib.sha256(
+        b"# release\n"
+    ).hexdigest()
+    assert by_path["cypherstack/release.py"]["bytes"] == len(b"# release\n")
+    assert "signature" not in manifest
+    assert verify_release_tree(tmp_path, manifest) == []
+
+
+def test_manifest_excludes_caches_and_build_info(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    (tmp_path / "cypherstack" / "__pycache__").mkdir()
+    (tmp_path / "cypherstack" / "__pycache__" / "x.pyc").write_bytes(b"\x00")
+    (tmp_path / "frontend" / "tsconfig.tsbuildinfo").write_text("{}")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    assert not any("pycache" in p or p.endswith(".pyc") for p in paths)
+    assert "frontend/tsconfig.tsbuildinfo" not in paths
+
+
+def test_verify_detects_tampered_file(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    (tmp_path / "docs" / "SPEC.md").write_text("# spec, altered\n")
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("hash mismatch: docs/SPEC.md" in e for e in errors)
+
+
+def test_verify_detects_missing_and_extra_files(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    (tmp_path / "scripts" / "run_node.py").unlink()
+    (tmp_path / "docs" / "SURPRISE.md").write_text("# not in manifest\n")
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("missing file: scripts/run_node.py" in e for e in errors)
+    assert any("unexpected file not in manifest: docs/SURPRISE.md" in e for e in errors)
+
+
+def test_verify_detects_extra_files_outside_include_patterns(
+    tmp_path: Path,
+) -> None:
+    """Extra files the include patterns never collect still fail.
+
+    Regression: verification used to look for unexpected files only
+    among collectable paths, so a stray file at the release root (or
+    a cached .pyc) passed a signed-manifest check silently.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    (tmp_path / "evil.txt").write_text("not in manifest\n")
+    cache = tmp_path / "cypherstack" / "__pycache__"
+    cache.mkdir()
+    (cache / "release.cpython-312.pyc").write_bytes(b"\x00")
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("unexpected file not in manifest: evil.txt" in e for e in errors)
+    assert any("__pycache__" in e for e in errors)
+
+
+def test_verify_rejects_wrong_format(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    manifest["format"] = 99
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("unsupported manifest format" in e for e in errors)
+
+
+def test_read_version_from_real_pyproject() -> None:
+    assert read_version(REPO_ROOT) == "0.1.0"
+
+
+# -- signatures --------------------------------------------------------------
+
+
+def test_sign_and_verify_round_trip(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    identity = Identity.generate()
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), identity)
+    assert verify_manifest_signature(manifest) is True
+    assert manifest["signature"]["public_key"] == identity.public_key_hex
+    assert verify_release_tree(tmp_path, manifest) == []
+
+
+def test_tampered_manifest_fails_signature(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    identity = Identity.generate()
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), identity)
+    manifest["files"][0]["sha256"] = "0" * 64
+    assert verify_manifest_signature(manifest) is False
+    assert any(
+        "signature is invalid" in e for e in verify_release_tree(tmp_path, manifest)
+    )
+
+
+def test_signature_from_another_key_fails(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = sign_manifest(
+        build_manifest(tmp_path, "9.9.9", 0), Identity.generate()
+    )
+    manifest["signature"]["public_key"] = Identity.generate().public_key_hex
+    assert verify_manifest_signature(manifest) is False
+
+
+def test_unsigned_manifest_has_no_valid_signature(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    assert verify_manifest_signature(build_manifest(tmp_path, "9.9.9", 0)) is False
+
+
+def test_read_public_key_file(tmp_path: Path) -> None:
+    identity = Identity.generate()
+    key_file = tmp_path / "RELEASE_KEY.pub"
+    key_file.write_text(
+        "# CypherStack release key\n\n" + identity.public_key_hex + "\n"
+    )
+    assert read_public_key_file(key_file) == identity.public_key_hex
+    key_file.write_text("not hex\n")
+    with pytest.raises(ValueError):
+        read_public_key_file(key_file)
+
+
+# -- assembly + CLI ----------------------------------------------------------
+
+
+def test_assemble_wipes_stale_files(tmp_path: Path) -> None:
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "stale.txt").write_text("old release\n")
+    assemble_release_tree(tmp_path, dest, manifest)
+    assert not (dest / "stale.txt").exists()
+    assert json.loads((dest / MANIFEST_FILENAME).read_text())["version"] == "9.9.9"
+    assert verify_release_tree(dest, load_manifest(dest / MANIFEST_FILENAME)) == []
+
+
+def test_make_and_verify_cli_unsigned(tmp_path: Path) -> None:
+    out_dir = tmp_path / "release" / "0.1.0"
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(out_dir),
+        "--skip-frontend-build",
+        "--epoch",
+        "1796322000",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "UNSIGNED" in result.stderr
+    manifest = load_manifest(out_dir / MANIFEST_FILENAME)
+    assert manifest["version"] == "0.1.0"
+    assert manifest["source_date_epoch"] == 1796322000
+    assert manifest["files"], "release must contain files"
+    assert verify_release_tree(out_dir, manifest) == []
+    verify = _run_cli("verify_release.py", str(out_dir))
+    assert verify.returncode == 0, verify.stderr
+    assert "verified" in verify.stdout
+
+
+def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
+    identity = Identity.generate()
+    key_file = tmp_path / "release.key"
+    key_file.write_text(identity.private_key_hex + "\n")
+    pub_file = tmp_path / "RELEASE_KEY.pub"
+    pub_file.write_text(identity.public_key_hex + "\n")
+
+    out_dir = tmp_path / "release" / "0.1.0"
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(out_dir),
+        "--key-file",
+        str(key_file),
+        "--skip-frontend-build",
+        "--epoch",
+        "1796322000",
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = load_manifest(out_dir / MANIFEST_FILENAME)
+    assert manifest["signature"]["public_key"] == identity.public_key_hex
+
+    verify = _run_cli(
+        "verify_release.py", str(out_dir), "--pubkey-file", str(pub_file)
+    )
+    assert verify.returncode == 0, verify.stderr
+    assert "signature is valid" in verify.stdout
+
+    # The same release fails against a different public key.
+    wrong_pub = tmp_path / "WRONG.pub"
+    wrong_pub.write_text(Identity.generate().public_key_hex + "\n")
+    verify_wrong = _run_cli(
+        "verify_release.py", str(out_dir), "--pubkey-file", str(wrong_pub)
+    )
+    assert verify_wrong.returncode == 1
+    assert "different key" in verify_wrong.stderr
+
+    # And fails when a released file is altered afterwards.
+    (out_dir / "README.md").write_text("# tampered\n")
+    verify_tampered = _run_cli(
+        "verify_release.py", str(out_dir), "--pubkey-file", str(pub_file)
+    )
+    assert verify_tampered.returncode == 1
+    assert "hash mismatch" in verify_tampered.stderr
+
+
+def test_init_key_cli(tmp_path: Path) -> None:
+    key_file = tmp_path / "my-release.key"
+    result = _run_cli("make_release.py", "--init-key", str(key_file))
+    assert result.returncode == 0, result.stderr
+    assert key_file.exists()
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    identity = Identity.from_private_hex(key_file.read_text().strip())
+    assert identity.public_key_hex in result.stdout
+    again = _run_cli("make_release.py", "--init-key", str(key_file))
+    assert again.returncode == 1
+    assert "refusing to overwrite" in again.stderr
+
+
+def test_init_key_refuses_dangling_symlink(tmp_path: Path) -> None:
+    """--init-key must not follow a symlink to an unnamed target.
+
+    A dangling symlink passes an exists() check, so a write-then-chmod
+    implementation would create the link's target and put the private
+    key there. Exclusive creation refuses instead, and the target is
+    never created.
+    """
+    target = tmp_path / "elsewhere.key"
+    link = tmp_path / "my-release.key"
+    link.symlink_to(target)
+    result = _run_cli("make_release.py", "--init-key", str(link))
+    assert result.returncode == 1
+    assert "refusing to overwrite" in result.stderr
+    assert not target.exists()
+
+
+def test_frontend_build_is_reproducible() -> None:
+    """Build the frontend twice; the output must be byte-identical."""
+    frontend = REPO_ROOT / "frontend"
+    dist = frontend / "dist"
+    env = dict(os.environ, SOURCE_DATE_EPOCH="1796322000")
+
+    def dist_hashes() -> dict[str, str]:
+        return {
+            p.relative_to(dist).as_posix(): hashlib.sha256(
+                p.read_bytes()
+            ).hexdigest()
+            for p in sorted(dist.rglob("*"))
+            if p.is_file()
+        }
+
+    first = subprocess.run(
+        ["npm", "run", "build"],
+        cwd=frontend,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert first.returncode == 0, first.stderr
+    hashes_a = dist_hashes()
+    assert hashes_a, "frontend build produced no files"
+
+    second = subprocess.run(
+        ["npm", "run", "build"],
+        cwd=frontend,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert second.returncode == 0, second.stderr
+    assert dist_hashes() == hashes_a

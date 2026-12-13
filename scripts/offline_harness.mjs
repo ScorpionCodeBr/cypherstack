@@ -1,0 +1,180 @@
+/**
+ * Node side of the offline-cache check.
+ *
+ * Run by scripts/offline_check.py (do not run by hand unless you have
+ * already compiled frontend/src/lib/offline.ts next to this file):
+ *
+ *   node offline_harness.mjs <compiled-offline.js>
+ *
+ * It exercises the real TypeScript cache module against a fake
+ * in-memory storage: save/load round-trip, corrupt and stale entries,
+ * merge rules, the count and byte caps, and a storage that throws.
+ * Prints one JSON summary line to stdout and exits non-zero on any
+ * failure.
+ */
+
+import { pathToFileURL } from 'node:url'
+
+const [offlinePath] = process.argv.slice(2)
+if (!offlinePath) {
+  console.error('usage: node offline_harness.mjs <offline.js>')
+  process.exit(2)
+}
+
+const offline = await import(pathToFileURL(offlinePath).href)
+const {
+  OFFLINE_CACHE_KEY,
+  CACHE_VERSION,
+  MAX_CACHED_POSTS,
+  MAX_CACHE_BYTES,
+  clearCachedPosts,
+  isValidPost,
+  loadCachedPosts,
+  mergePosts,
+  saveCachedPosts,
+  trimForCache,
+} = offline
+
+function fail(message, extra = {}) {
+  console.log(JSON.stringify({ ok: false, error: message, ...extra }))
+  process.exit(1)
+}
+
+function check(condition, label) {
+  if (!condition) fail(label)
+  console.log(`  [ok] ${label}`)
+}
+
+/** In-memory stand-in for localStorage. */
+function makeStorage() {
+  const map = new Map()
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, value),
+    removeItem: (key) => map.delete(key),
+    _raw: (key) => map.get(key) ?? null,
+    _setRaw: (key, value) => map.set(key, value),
+  }
+}
+
+/** A storage whose writes always fail (quota exceeded, private mode). */
+function makeFailingStorage() {
+  return {
+    getItem: () => null,
+    setItem: () => {
+      throw new Error('QuotaExceededError')
+    },
+    removeItem: () => {},
+  }
+}
+
+function makePost(cid, createdAt, body = 'body') {
+  return {
+    version: 1,
+    author: 'a'.repeat(64),
+    title: `Post ${cid}`,
+    body,
+    tags: ['test'],
+    created_at: createdAt,
+    cid,
+    signature: 'b'.repeat(128),
+  }
+}
+
+const storage = makeStorage()
+const before = Date.now()
+const posts = [makePost('cs1-aaa', 1000), makePost('cs1-bbb', 2000), makePost('cs1-ccc', 3000)]
+
+// 1. Empty storage has no cache.
+check(loadCachedPosts(storage) === null, 'empty storage loads null')
+
+// 2. Save/load round-trip, newest first, savedAt recorded.
+check(saveCachedPosts(storage, posts) === true, 'save returns true')
+const loaded = loadCachedPosts(storage)
+check(loaded !== null, 'saved cache loads back')
+check(loaded.posts.length === 3, 'round-trip keeps all 3 posts')
+check(loaded.posts[0].cid === 'cs1-ccc', 'round-trip sorts newest first')
+check(loaded.savedAt >= before && loaded.savedAt <= Date.now(), 'savedAt is now')
+const stored = JSON.parse(storage._raw(OFFLINE_CACHE_KEY))
+check(stored.version === CACHE_VERSION, 'stored payload carries the cache version')
+
+// 3. Corrupt JSON loads null and is deleted.
+storage._setRaw(OFFLINE_CACHE_KEY, '{not json')
+check(loadCachedPosts(storage) === null, 'corrupt cache loads null')
+check(storage._raw(OFFLINE_CACHE_KEY) === null, 'corrupt cache entry is deleted')
+
+// 4. Wrong version and bad shapes load null.
+storage._setRaw(
+  OFFLINE_CACHE_KEY,
+  JSON.stringify({ version: 99, savedAt: Date.now(), posts }),
+)
+check(loadCachedPosts(storage) === null, 'future version loads null')
+storage._setRaw(
+  OFFLINE_CACHE_KEY,
+  JSON.stringify({ version: CACHE_VERSION, savedAt: 'yesterday', posts }),
+)
+check(loadCachedPosts(storage) === null, 'non-numeric savedAt loads null')
+
+// 5. Invalid entries are filtered, valid ones survive.
+const mixed = [
+  makePost('cs1-good', 4000),
+  { ...makePost('cs1-bad', 5000), signature: 'too-short' },
+  { cid: 'cs1-broken' },
+]
+storage._setRaw(
+  OFFLINE_CACHE_KEY,
+  JSON.stringify({ version: CACHE_VERSION, savedAt: Date.now(), posts: mixed }),
+)
+const filtered = loadCachedPosts(storage)
+check(
+  filtered !== null && filtered.posts.length === 1 && filtered.posts[0].cid === 'cs1-good',
+  'invalid entries are filtered, valid ones kept',
+)
+check(isValidPost(makePost('cs1-x', 1)) === true, 'valid post passes validation')
+check(isValidPost({ cid: 'cs1-x' }) === false, 'bare cid fails validation')
+
+// 6. Merge: fresh wins on the same CID, cache-only posts survive.
+const merged = mergePosts(
+  [makePost('cs1-aaa', 1000, 'old body'), makePost('cs1-old', 500)],
+  [makePost('cs1-aaa', 1000, 'fresh body'), makePost('cs1-new', 4000)],
+)
+check(merged.length === 3, 'merge keeps the union of both sides')
+check(merged[0].cid === 'cs1-new', 'merge sorts newest first')
+check(
+  merged.find((p) => p.cid === 'cs1-aaa').body === 'fresh body',
+  'merge lets the fresh copy win on the same CID',
+)
+
+// 7. Count cap: newest 200 of 250 survive.
+const many = Array.from({ length: 250 }, (_, i) => makePost(`cs1-n${i}`, i))
+const trimmed = trimForCache(many)
+check(trimmed.length === MAX_CACHED_POSTS, 'count cap keeps 200 posts')
+check(trimmed[0].created_at === 249, 'count cap keeps the newest posts')
+check(trimmed[trimmed.length - 1].created_at === 50, 'count cap drops the oldest posts')
+
+// 8. Byte cap: oversized bodies are dropped oldest-first.
+const big = Array.from({ length: 40 }, (_, i) =>
+  makePost(`cs1-big${i}`, i, 'x'.repeat(40_000)),
+)
+const byteTrimmed = trimForCache(big)
+check(byteTrimmed.length > 0, 'byte cap keeps some posts')
+check(
+  JSON.stringify(byteTrimmed).length <= MAX_CACHE_BYTES,
+  'byte cap keeps the payload within budget',
+)
+check(byteTrimmed[0].created_at === 39, 'byte cap keeps the newest posts')
+
+// 9. A single post larger than the whole budget is dropped, not kept.
+const giant = [makePost('cs1-giant', 1, 'x'.repeat(MAX_CACHE_BYTES + 1000))]
+check(trimForCache(giant).length === 0, 'oversized single post is dropped')
+
+// 10. A failing storage never throws: save returns false, load null.
+check(saveCachedPosts(makeFailingStorage(), posts) === false, 'failing storage: save returns false')
+check(loadCachedPosts(makeFailingStorage()) === null, 'failing storage: load returns null')
+
+// 11. Clearing removes the cache.
+saveCachedPosts(storage, posts)
+clearCachedPosts(storage)
+check(loadCachedPosts(storage) === null, 'clear removes the cache')
+
+console.log(JSON.stringify({ ok: true, checks: 11 }))

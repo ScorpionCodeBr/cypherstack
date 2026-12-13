@@ -16,7 +16,10 @@ spec disagree, the spec wins and the code is a bug.
 
 **Non-goals (v0.1)**
 
-- Paid subscriptions or payments of any kind (design only — see §8).
+- Paid subscriptions or paywalls of any kind. Voluntary tips are
+  implemented since v0.4 (see §8) — a signed list of the author's own
+  payment addresses, no processor, no cut — but the protocol never
+  touches money and never enforces payment.
 - Private/direct messaging, comments, or likes.
 - Hiding a post's *existence* from a node that stores it (see
   `docs/ANONYMITY.md` for the honest limits).
@@ -134,6 +137,12 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | GET    | `/post/<cid>` | The signed post, or 404.                     |
 | GET    | `/gossip`     | WebSocket gossip session (101 Switching Protocols); plain GET gets 426. See `docs/WEBSOCKET_GOSSIP.md`. |
 | POST   | `/post`       | Submit a signed post. Stored only if it verifies; otherwise 400. |
+| POST   | `/tips`       | Submit a signed tip profile (v0.4). Stored only if it verifies and is newer than the stored one; otherwise 400. See `docs/TIPS.md`. |
+| GET    | `/author/<hex>/tips` | The author's signed tip profile, or 404. See `docs/TIPS.md`. |
+| GET    | `/tips`       | `{"authors": [...]}` — author keys with a tip profile on this node. |
+| POST   | `/encrypted-post` | Submit a signed encrypted envelope (v0.4). Stored only if it verifies; otherwise 400. See `docs/ENCRYPTED_POSTS.md`. |
+| GET    | `/encrypted/<cid>` | The signed envelope, or 404. |
+| GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |
 | POST   | `/sync`       | Trigger a gossip round with known peers.     |
 
 A node may run as a Tor onion service and gossip with `.onion` peers
@@ -182,22 +191,49 @@ in memory from the local store (terms, quoted phrases, prefix terms;
 tag hits outrank title hits, title hits outrank body hits). See
 `docs/SEARCH.md`.
 
-## 8. Paid subscriptions (design only — NOT in v0.1)
+Tip profiles replicate over HTTP gossip the same way posts do (list
+`/tips`, fetch each profile, keep it only if it verifies and is
+newer); WebSocket gossip does not carry tips yet. See `docs/TIPS.md`.
 
-Paid subscriptions are deliberately out of scope for v0.1. The design
-direction, for a future version, is:
+Encrypted envelopes replicate over HTTP gossip the same way (list
+`/encrypted`, fetch each envelope, keep it only if it verifies);
+WebSocket gossip does not carry them yet. The decryption key is never
+replicated — it is never on a node. See `docs/ENCRYPTED_POSTS.md`.
 
-- **Voluntary tips, not paywalls.** A post is always readable; readers
-  may tip an author they value.
-- **No central payment processor.** Tips use the author's own public
-  payment address (e.g. a cryptocurrency address published alongside
-  the author's public key, or a link the author chooses). The protocol
-  never touches money and never takes a cut — there is no one to take
-  a cut *for*.
-- **No paywall enforcement in the protocol.** A future author MAY
-  publish an encrypted post and sell the decryption key through their
-  own channel, but the protocol will not build or bless a walled
-  garden: the commons stays free to read.
+## 8. Paid subscriptions (tips and encrypted posts implemented in v0.4; no paywall enforcement)
+
+**Voluntary tips are implemented (v0.4).** A post is always
+readable; readers may tip an author they value. The author publishes
+a signed tip profile — a short list of their own payment addresses
+(`bitcoin`, `ethereum`, `litecoin`, `monero`) — and the node serves
+it at `GET /author/<hex>/tips` after verifying the signature. There
+is no central payment processor, no platform, and no cut: the
+protocol never touches money. See `docs/TIPS.md` for the format, the
+rules (at most 8 addresses, at most 2 per network, syntactic checks
+only), and the honest limits — above all, that the signature proves
+the *author key* published the addresses, not that the author
+controls the payment address, and that a mistyped but well-formed
+address is accepted, so readers must verify an address out-of-band
+before sending anything.
+
+**No paywall enforcement in the protocol.** A future author MAY
+publish an encrypted post and sell the decryption key through their
+own channel — implemented in v0.4 (see below) — but the protocol
+does not build or bless a walled garden: the commons stays free to
+read, and no payment is ever checked by a node.
+
+**Optional encrypted posts are implemented (v0.4).** An author may
+publish a signed envelope (`cs1-enc-<sha256>`) whose body is
+encrypted with a fresh random 32-byte key (XSalsa20-Poly1305); the
+title and tags stay plaintext, as a teaser. The author sells or
+shares the key through their own channel — the protocol never sees
+it, and a node never holds it. A reader with the key decrypts
+locally, in the reader. See `docs/ENCRYPTED_POSTS.md` for the format,
+the rules (1 MiB ciphertext cap, key shared as 64 hex chars or
+base64), and the honest limits — above all, that the signature proves
+the *author key* published the ciphertext, not that the body is worth
+paying for; that the title and tags are public; and that a lost key
+means an unreadable body forever.
 
 ## 9. Versioning
 

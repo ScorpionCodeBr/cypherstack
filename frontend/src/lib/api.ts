@@ -4,13 +4,20 @@
  * A node exposes:  GET  /posts          -> { cids: [...] }
  *                   GET  /post/<cid>    -> a signed post
  *                   POST /post          -> publish a signed post
+ *                   GET  /encrypted     -> { cids: [...] }
+ *                   GET  /encrypted/<cid> -> a signed encrypted envelope
+ *                   POST /encrypted-post -> publish a signed envelope
  *                   GET  /info          -> node metadata
  *
  * The frontend never sends an identity, a private key, or any
- * tracking data — only signed posts and CID lookups.
+ * tracking data — only signed posts and CID lookups. A decryption
+ * key is never sent to a node: it is shown once to the author and
+ * typed in by readers who hold it, locally.
  */
 
 import type { Post } from './crypto'
+import type { EncryptedPost } from './encrypted'
+import type { TipProfile } from './tips'
 
 export interface NodeInfo {
   node: string
@@ -59,6 +66,61 @@ export class NodeClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(post),
+    })
+    return res.ok
+  }
+
+  /** List the encrypted envelopes held by the node. */
+  async listEncryptedCids(): Promise<string[]> {
+    const res = await fetch(`${this.baseUrl}/encrypted`)
+    if (!res.ok) throw new Error(`list encrypted posts failed: ${res.status}`)
+    const data = (await res.json()) as { cids: string[] }
+    return data.cids
+  }
+
+  /** Fetch one signed encrypted envelope (ciphertext only — the node
+   *  never sees the plaintext or the key). */
+  async fetchEncrypted(cid: string): Promise<EncryptedPost> {
+    const res = await fetch(`${this.baseUrl}/encrypted/${cid}`)
+    if (!res.ok) throw new Error(`encrypted post ${cid} not found (${res.status})`)
+    return (await res.json()) as EncryptedPost
+  }
+
+  async fetchAllEncrypted(): Promise<EncryptedPost[]> {
+    const cids = await this.listEncryptedCids()
+    const posts: EncryptedPost[] = []
+    for (const cid of cids) {
+      try {
+        posts.push(await this.fetchEncrypted(cid))
+      } catch {
+        // A node may list a CID it can no longer serve; skip it.
+      }
+    }
+    return posts.sort((a, b) => b.created_at - a.created_at)
+  }
+
+  async publishEncrypted(post: EncryptedPost): Promise<boolean> {
+    const res = await fetch(`${this.baseUrl}/encrypted-post`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(post),
+    })
+    return res.ok
+  }
+
+  /** Fetch an author's signed tip profile, or null when they have none. */
+  async fetchTips(author: string): Promise<TipProfile | null> {
+    const res = await fetch(`${this.baseUrl}/author/${author}/tips`)
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`tips for ${author} failed: ${res.status}`)
+    return (await res.json()) as TipProfile
+  }
+
+  async publishTips(profile: TipProfile): Promise<boolean> {
+    const res = await fetch(`${this.baseUrl}/tips`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile),
     })
     return res.ok
   }

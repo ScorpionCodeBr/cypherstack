@@ -307,9 +307,13 @@ def test_gossip_with_onion_peer_via_tor(proxy, tmp_path, author):
         b.add_peer(onion_url)
         assert b.sync_with_peer(onion_url) == 1
         assert b.get_post(post.cid).body == "No exit node, no real IP anywhere."
-        # Two requests through the proxy: the /posts listing, then the
-        # /post/<cid> fetch — both addressed to the .onion name.
-        assert proxy.requests == [(ONION_HOST, a.port)] * 2
+        # Four requests through the proxy: the /posts listing, then
+        # the /post/<cid> fetch, then the /tips listing (v0.4: tip
+        # profiles replicate over HTTP gossip like posts), then the
+        # /encrypted listing (v0.4: encrypted envelopes replicate the
+        # same way) — all four addressed to the .onion name, never to
+        # clearnet DNS.
+        assert proxy.requests == [(ONION_HOST, a.port)] * 4
     finally:
         a.stop()
         b.stop()

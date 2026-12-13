@@ -13,7 +13,24 @@ import {
 import { defaultNodeUrl, NodeClient } from './lib/api'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
+import { loadCachedPosts, saveCachedPosts } from './lib/offline'
 import { searchPosts } from './lib/search'
+import {
+  createEncryptedPost,
+  decryptBody,
+  keyToHex,
+  parseKey,
+  verifyEncryptedPost,
+  type EncryptedPost,
+} from './lib/encrypted'
+import {
+  SUPPORTED_NETWORKS,
+  createTipProfile,
+  validateTipAddresses,
+  verifyTipProfile,
+  type TipAddress,
+  type TipProfile,
+} from './lib/tips'
 
 type Tab = 'read' | 'write' | 'identity'
 
@@ -49,8 +66,17 @@ function shortKey(hex: string): string {
 export default function App() {
   const [tab, setTab] = useState<Tab>('read')
   const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity())
-  const [posts, setPosts] = useState<Post[]>([])
+  // Start from the offline cache, so already-fetched posts are readable
+  // immediately — even before the node answers, and even with no
+  // connection at all. The node refresh replaces them when it can.
+  const [posts, setPosts] = useState<Post[]>(() => loadCachedPosts(localStorage)?.posts ?? [])
   const [verified, setVerified] = useState<Map<string, boolean>>(new Map())
+  // Encrypted envelopes (v0.4): signed, content-addressed, bodies
+  // readable only by key-holders. They are fetched from the node like
+  // posts, but never enter the offline cache and never carry a
+  // decrypted body — decryption happens in memory, per card.
+  const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>([])
+  const [encryptedVerified, setEncryptedVerified] = useState<Map<string, boolean>>(new Map())
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
   const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
   const [selected, setSelected] = useState<Post | null>(null)
@@ -65,6 +91,21 @@ export default function App() {
   const [body, setBody] = useState('')
   const [tags, setTags] = useState('')
   const [publishing, setPublishing] = useState(false)
+  // Encrypted-post state (v0.4): when on, the body is encrypted with
+  // a fresh random key before publishing. The key is shown once, to
+  // the author, and never sent to the node — the author sells or
+  // shares it through their own channel.
+  const [encryptPost, setEncryptPost] = useState(false)
+  const [publishedKey, setPublishedKey] = useState<string | null>(null)
+  const [keyCopied, setKeyCopied] = useState(false)
+
+  // Tip-address state (v0.4): the author's own payment addresses,
+  // published as one signed profile — at most 8, at most 2 per network.
+  const [tipNetwork, setTipNetwork] = useState<string>('bitcoin')
+  const [tipAddress, setTipAddress] = useState('')
+  const [tipLabel, setTipLabel] = useState('')
+  const [tipList, setTipList] = useState<TipAddress[]>([])
+  const [publishingTips, setPublishingTips] = useState(false)
 
   // Identity import state
   const [importKey, setImportKey] = useState('')
@@ -74,11 +115,28 @@ export default function App() {
     try {
       const fetched = await client.fetchAllPosts()
       setPosts(fetched)
-      setNodeStatus(`connected to node — ${fetched.length} post(s)`)
+      saveCachedPosts(localStorage, fetched)
+      // Encrypted envelopes ride along, verified like posts. They are
+      // not cached offline: a locked post needs the node, and a
+      // decrypted body must never be written to disk by the reader.
+      const locked = await client.fetchAllEncrypted().catch(() => [])
+      setEncryptedPosts(locked)
+      setNodeStatus(`connected to node — ${fetched.length} post(s), ${locked.length} locked`)
     } catch {
-      const demo = await buildDemoPosts()
-      setPosts(demo)
-      setNodeStatus('no node reachable — showing demo posts (run a volunteer node to go live)')
+      // No node reachable: fall back to posts this browser already
+      // fetched, clearly labelled with their age. Cached posts are
+      // still signature-verified before display, like fresh ones.
+      const cached = loadCachedPosts(localStorage)
+      if (cached) {
+        setPosts(cached.posts)
+        setNodeStatus(
+          `offline — showing ${cached.posts.length} cached post(s) from ${formatDate(cached.savedAt / 1000)}`,
+        )
+      } else {
+        const demo = await buildDemoPosts()
+        setPosts(demo)
+        setNodeStatus('no node reachable — showing demo posts (run a volunteer node to go live)')
+      }
     }
   }, [nodeUrl])
 
@@ -100,6 +158,20 @@ export default function App() {
     }
   }, [posts])
 
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const map = new Map<string, boolean>()
+      for (const post of encryptedPosts) {
+        map.set(post.cid, await verifyEncryptedPost(post))
+      }
+      if (!cancelled) setEncryptedVerified(map)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [encryptedPosts])
+
   const visiblePosts = useMemo(() => {
     return posts.filter((p) => {
       if (blocked.has(p.author)) return false
@@ -114,6 +186,20 @@ export default function App() {
     if (!query.trim()) return visiblePosts
     return searchPosts(visiblePosts, query).map((r) => r.post)
   }, [visiblePosts, query])
+
+  // Locked posts are listed separately, below the feed. Search never
+  // touches a ciphertext: it matches the plaintext title and tags
+  // only, in this browser.
+  const visibleLocked = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return encryptedPosts.filter((p) => {
+      if (blocked.has(p.author)) return false
+      if (showFollowedOnly && !follows.has(p.author)) return false
+      if (!q) return true
+      const haystack = `${p.title} ${p.tags.join(' ')}`.toLowerCase()
+      return q.split(/\s+/).every((word) => haystack.includes(word))
+    })
+  }, [encryptedPosts, blocked, follows, showFollowedOnly, query])
 
   const toggleFollow = (author: string) => {
     setFollows((prev) => {
@@ -165,15 +251,42 @@ export default function App() {
     }
     setPublishing(true)
     try {
+      const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+      if (encryptPost) {
+        // The body is encrypted locally with a fresh random key; only
+        // the signed envelope travels to the node. The key is shown
+        // once below — save it now, it is never stored or sent.
+        const { post, key } = await createEncryptedPost(identity, title, body, tagList)
+        const client = new NodeClient(nodeUrl)
+        const ok = await client.publishEncrypted(post).catch(() => false)
+        setEncryptedPosts((prev) => [post, ...prev])
+        setEncryptedVerified((prev) => new Map(prev).set(post.cid, true))
+        setPublishedKey(keyToHex(key))
+        setKeyCopied(false)
+        setTitle('')
+        setBody('')
+        setTags('')
+        setNotice(
+          ok
+            ? `Encrypted post published. CID: ${post.cid.slice(0, 24)}… — save the key below now: it is shown once and never sent to the node.`
+            : `Encrypted locally (CID ${post.cid.slice(0, 24)}…), but no node was reachable — save the key below now, then publish again when a node answers.`,
+        )
+        // Stay on the Write tab: the key box below is the only copy.
+        return
+      }
       const post = await createPost(
         identity,
         title,
         body,
-        tags.split(',').map((t) => t.trim()).filter(Boolean),
+        tagList,
       )
       const client = new NodeClient(nodeUrl)
       const ok = await client.publish(post).catch(() => false)
-      setPosts((prev) => [post, ...prev])
+      const next = [post, ...posts]
+      setPosts(next)
+      // Your own post joins the offline cache too, so it stays readable
+      // here even if the node never answers.
+      saveCachedPosts(localStorage, next)
       setVerified((prev) => new Map(prev).set(post.cid, true))
       setTitle('')
       setBody('')
@@ -186,6 +299,50 @@ export default function App() {
       setTab('read')
     } finally {
       setPublishing(false)
+    }
+  }
+
+  const handleAddTipAddress = () => {
+    const candidate: TipAddress[] = [
+      ...tipList,
+      {
+        network: tipNetwork,
+        address: tipAddress,
+        ...(tipLabel.trim() ? { label: tipLabel.trim() } : {}),
+      },
+    ]
+    const error = validateTipAddresses(candidate)
+    if (error) {
+      setNotice(`Tip address rejected: ${error}`)
+      return
+    }
+    setTipList(candidate)
+    setTipAddress('')
+    setTipLabel('')
+  }
+
+  const handleRemoveTipAddress = (index: number) => {
+    setTipList((prev) => prev.filter((_, i) => i !== index))
+  }
+
+  const handlePublishTips = async () => {
+    if (!identity) {
+      setNotice('Create an identity first (Identity tab).')
+      return
+    }
+    if (tipList.length === 0) return
+    setPublishingTips(true)
+    try {
+      const profile = await createTipProfile(identity, tipList)
+      const client = new NodeClient(nodeUrl)
+      const ok = await client.publishTips(profile).catch(() => false)
+      setNotice(
+        ok
+          ? `Tip addresses published — readers can now tip ${identity.pseudonym} directly, with no platform and no cut.`
+          : 'Signed locally, but no node was reachable — the profile is not published yet. Try again when a node answers.',
+      )
+    } finally {
+      setPublishingTips(false)
     }
   }
 
@@ -258,7 +415,7 @@ export default function App() {
               {query.trim()
                 ? `${searchedPosts.length} match(es) for “${query.trim()}” · `
                 : ''}
-              {visiblePosts.length} post(s) · {follows.size} followed · {blocked.size} blocked
+              {visiblePosts.length} post(s) · {visibleLocked.length} locked · {follows.size} followed · {blocked.size} blocked
             </span>
           </div>
 
@@ -274,6 +431,7 @@ export default function App() {
                 follows={follows}
                 onFollow={toggleFollow}
                 onBlock={toggleBlock}
+                nodeUrl={nodeUrl}
               />
               <div
                 className="post-body"
@@ -299,6 +457,7 @@ export default function App() {
                     follows={follows}
                     onFollow={toggleFollow}
                     onBlock={toggleBlock}
+                    nodeUrl={nodeUrl}
                   />
                   <p className="excerpt">{post.body.slice(0, 200)}{post.body.length > 200 ? '…' : ''}</p>
                   <div className="tags">
@@ -309,6 +468,28 @@ export default function App() {
                 </li>
               ))}
             </ul>
+          )}
+          {!selected && visibleLocked.length > 0 && (
+            <section className="locked-section">
+              <h2>🔒 Locked posts — encrypted, key required</h2>
+              <p className="hint">
+                These bodies are encrypted: the node hosts only the envelope, and the author sells
+                or shares the key through their own channel. Unlocking happens here, in this
+                browser — the key is never sent anywhere.
+              </p>
+              <ul className="feed">
+                {visibleLocked.map((post) => (
+                  <LockedPostCard
+                    key={post.cid}
+                    post={post}
+                    verified={encryptedVerified.get(post.cid)}
+                    follows={follows}
+                    onFollow={toggleFollow}
+                    onBlock={toggleBlock}
+                  />
+                ))}
+              </ul>
+            </section>
           )}
         </main>
       )}
@@ -345,11 +526,103 @@ export default function App() {
             Tags (comma-separated)
             <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="freedom, essay" />
           </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={encryptPost}
+              onChange={(e) => setEncryptPost(e.target.checked)}
+            />
+            Encrypt this post — only readers with the key can read it
+          </label>
+          {encryptPost && (
+            <p className="hint">
+              The body is encrypted in this browser with a fresh random key before anything is
+              sent. The title and tags stay public, as a teaser. The key is shown once after
+              publishing — save it, then sell or share it through your own channel. The protocol
+              never enforces a paywall and never sees the key; lose the key and the body is
+              unreadable forever.
+            </p>
+          )}
           <div className="writer-actions">
             <button className="btn primary" onClick={() => void handlePublish()} disabled={publishing || !identity}>
               {publishing ? 'Signing & publishing…' : 'Sign locally & publish'}
             </button>
             {identity && <span className="as">as {identity.pseudonym}</span>}
+          </div>
+          {publishedKey && (
+            <div className="warn-box">
+              <p><strong>Save this decryption key now — it is shown once.</strong></p>
+              <p>
+                This is the only copy. It was never sent to the node and is not stored anywhere.
+                Share or sell it through your own channel; anyone with it can read the post, and
+                anyone without it cannot — not even the node that hosts it.
+              </p>
+              <textarea readOnly rows={2} value={publishedKey} onFocus={(e) => e.target.select()} />
+              <div className="writer-actions">
+                <button
+                  className="btn"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(publishedKey).then(() => setKeyCopied(true)).catch(() => setNotice('Copy failed — select the key manually.'))
+                  }}
+                >
+                  {keyCopied ? 'Key copied' : 'Copy key'}
+                </button>
+                <button className="btn" onClick={() => setPublishedKey(null)}>
+                  I saved it — hide the key
+                </button>
+              </div>
+            </div>
+          )}
+
+          <h2>Your tip addresses</h2>
+          <p className="hint">
+            Optional. Publish the payment addresses readers can tip you at — signed with your key,
+            served by the node, no processor and no cut. The signature proves these addresses came
+            from your key; it does not prove you control the payment address, and readers are warned
+            to verify the full address before sending anything. Publishing replaces your previous
+            profile. Note: a profile always carries at least one address — there is no way to
+            publish an empty one yet, so the last address can only be replaced, not removed.
+          </p>
+          {tipList.length > 0 && (
+            <div className="tips-list">
+              {tipList.map((a, i) => (
+                <p key={a.address}>
+                  <strong>{a.network}:</strong> <code>{a.address}</code>
+                  {a.label ? ` (${a.label})` : ''}{' '}
+                  <button className="btn tiny" onClick={() => handleRemoveTipAddress(i)}>
+                    remove
+                  </button>
+                </p>
+              ))}
+            </div>
+          )}
+          <div className="tips-form">
+            <select value={tipNetwork} onChange={(e) => setTipNetwork(e.target.value)}>
+              {SUPPORTED_NETWORKS.map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+            <input
+              value={tipAddress}
+              onChange={(e) => setTipAddress(e.target.value)}
+              placeholder="payment address"
+              spellCheck={false}
+            />
+            <input
+              value={tipLabel}
+              onChange={(e) => setTipLabel(e.target.value)}
+              placeholder="label (optional)"
+              spellCheck={false}
+            />
+            <button className="btn small" onClick={handleAddTipAddress} disabled={tipList.length >= 8 || !tipAddress.trim()}>
+              Add address
+            </button>
+          </div>
+          <div className="writer-actions">
+            <button className="btn" onClick={() => void handlePublishTips()} disabled={publishingTips || !identity || tipList.length === 0}>
+              {publishingTips ? 'Signing & publishing…' : 'Sign & publish tip addresses'}
+            </button>
+            {tipList.length > 0 && <span className="as">{tipList.length} address(es)</span>}
           </div>
           {body && (
             <div className="preview">
@@ -415,11 +688,105 @@ export default function App() {
         <p>
           CypherStack v0.1 — an open protocol, not a company. No central server, no accounts,
           no logs, no global takedown. Moderation is yours: follow and block locally.
-          Paid subscriptions are out of scope for v0.1; voluntary tips may come later, without a
-          central payment processor. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
+          Voluntary tips are live: authors publish signed payment addresses and readers tip them
+          directly — no processor, no cut. Encrypted posts are live too: an author can lock a
+          post's body behind a key they sell or share through their own channel, while the title
+          stays public. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
         </p>
       </footer>
     </div>
+  )
+}
+
+function LockedPostCard({
+  post,
+  verified,
+  follows,
+  onFollow,
+  onBlock,
+}: {
+  post: EncryptedPost
+  verified: boolean | undefined
+  follows: Set<string>
+  onFollow: (author: string) => void
+  onBlock: (author: string) => void
+}) {
+  // Unlock state lives only in this component's memory: the decrypted
+  // body is never written to localStorage, never cached, never sent
+  // anywhere. Locking again drops it.
+  const [keyInput, setKeyInput] = useState('')
+  const [unlocked, setUnlocked] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleUnlock = () => {
+    try {
+      const key = parseKey(keyInput)
+      setUnlocked(decryptBody(post.ciphertext, key))
+      setError(null)
+    } catch {
+      setUnlocked(null)
+      setError('Decryption failed — wrong key, or the envelope was tampered with.')
+    }
+  }
+
+  return (
+    <li className="card locked">
+      <h2>{post.title}</h2>
+      <div className="meta">
+        <span className="author">anon-{post.author.slice(0, 12)}</span>
+        <span className="date">{formatDate(post.created_at)}</span>
+        <span className={`badge ${verified === true ? 'ok' : verified === false ? 'bad' : ''}`}>
+          {verified === true ? '✓ signature valid' : verified === false ? '✗ signature INVALID' : '… verifying'}
+        </span>
+        <span className="badge">🔒 encrypted</span>
+        <button className="btn tiny" onClick={() => onFollow(post.author)}>
+          {follows.has(post.author) ? '✓ following' : '+ follow'}
+        </button>
+        <button className="btn tiny" onClick={() => onBlock(post.author)}>
+          block author
+        </button>
+      </div>
+      <p className="excerpt">
+        This post is encrypted — only readers with the decryption key can read it. The author
+        sells or shares the key through their own channel; the node hosts only the envelope.
+      </p>
+      <div className="tags">
+        {post.tags.map((t) => (
+          <span key={t} className="tag">#{t}</span>
+        ))}
+      </div>
+      {unlocked === null ? (
+        <div className="unlock-form">
+          <input
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value)}
+            placeholder="paste the 64-hex-character key…"
+            spellCheck={false}
+          />
+          <button className="btn small" onClick={handleUnlock} disabled={!keyInput.trim()}>
+            Unlock locally
+          </button>
+          {error && <span className="warn">{error}</span>}
+        </div>
+      ) : (
+        <>
+          <div
+            className="post-body"
+            dangerouslySetInnerHTML={{ __html: renderMarkdown(unlocked) }}
+          />
+          <button
+            className="btn small"
+            onClick={() => {
+              setUnlocked(null)
+              setKeyInput('')
+            }}
+          >
+            Lock again
+          </button>
+        </>
+      )}
+      <p className="cid">CID: <code>{post.cid}</code></p>
+    </li>
   )
 }
 
@@ -429,13 +796,53 @@ function PostMeta({
   follows,
   onFollow,
   onBlock,
+  nodeUrl,
 }: {
   post: Post
   verified: boolean | undefined
   follows: Set<string>
   onFollow: (author: string) => void
   onBlock: (author: string) => void
+  nodeUrl: string
 }) {
+  // Tip panel (v0.4): fetches the author's signed tip profile from the
+  // node on demand, verifies the signature in this browser, and shows
+  // the addresses as plain text with a copy button — never as links.
+  // `tips === undefined` means not loaded yet; `null` means the author
+  // has no profile on this node.
+  const [tipsOpen, setTipsOpen] = useState(false)
+  const [tips, setTips] = useState<TipProfile | null | undefined>(undefined)
+  const [tipsError, setTipsError] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  const loadTips = async () => {
+    if (tips !== undefined || tipsError) {
+      setTipsOpen((open) => !open)
+      return
+    }
+    setTipsOpen(true)
+    try {
+      const client = new NodeClient(nodeUrl)
+      const profile = await client.fetchTips(post.author)
+      if (profile && (await verifyTipProfile(profile))) {
+        setTips(profile)
+      } else {
+        setTips(null)
+      }
+    } catch {
+      setTipsError('Could not load tip addresses from this node.')
+    }
+  }
+
+  const copyAddress = async (address: string) => {
+    try {
+      await navigator.clipboard.writeText(address)
+      setCopied(address)
+    } catch {
+      setTipsError('Copy failed — select the address manually.')
+    }
+  }
+
   return (
     <div className="meta" onClick={(e) => e.stopPropagation()}>
       <span className="author">anon-{post.author.slice(0, 12)}</span>
@@ -449,6 +856,35 @@ function PostMeta({
       <button className="btn tiny" onClick={() => onBlock(post.author)}>
         block author
       </button>
+      <button className="btn tiny" onClick={() => void loadTips()}>
+        {tipsOpen ? 'hide tips' : 'tip author'}
+      </button>
+      {tipsOpen && (
+        <div className="tips-panel">
+          {tips === undefined && !tipsError && <span>loading…</span>}
+          {tipsError && <span className="warn">{tipsError}</span>}
+          {tips === null && <span>This author has not published tip addresses.</span>}
+          {tips && (
+            <>
+              <p>
+                Voluntary tips — no platform, no cut. Verify the full address before sending
+                anything: a payment sent to a wrong address cannot be reversed.
+              </p>
+              <ul>
+                {tips.addresses.map((a) => (
+                  <li key={a.address}>
+                    <strong>{a.network}:</strong> <code>{a.address}</code>
+                    {a.label ? ` (${a.label})` : ''}
+                    <button className="btn tiny" onClick={() => void copyAddress(a.address)}>
+                      {copied === a.address ? 'copied' : 'copy'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

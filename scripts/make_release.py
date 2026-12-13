@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Cut a signed, reproducible CypherStack release.
+
+Usage:
+
+    # First time only: create the maintainer's release key.
+    # The private key is written to the given file (0600) and NEVER
+    # enters the repo; the public key is printed for RELEASE_KEY.pub.
+    python scripts/make_release.py --init-key ~/.cypherstack-release.key
+
+    # Cut a release (builds the frontend, assembles release/<version>/,
+    # signs the manifest when --key-file is given):
+    python scripts/make_release.py --key-file ~/.cypherstack-release.key
+
+    # Reproduce an existing release byte-for-byte: same source tree,
+    # same --epoch as recorded in its manifest.
+    SOURCE_DATE_EPOCH=1796322000 python scripts/make_release.py --epoch 1796322000
+
+Options:
+    --out DIR          release directory (default: release/<version>)
+    --key-file PATH    private release key (64 hex chars, one line)
+    --init-key PATH    generate a keypair, save the private half to PATH
+    --epoch N          SOURCE_DATE_EPOCH for the build (default: now)
+    --skip-frontend-build
+                       do not run `npm run build` (dist/ must exist)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cypherstack.identity import Identity  # noqa: E402
+from cypherstack.release import (  # noqa: E402
+    MANIFEST_FILENAME,
+    assemble_release_tree,
+    build_manifest,
+    environment_epoch,
+    read_version,
+    sign_manifest,
+)
+
+
+def init_key(path: Path) -> int:
+    """Generate a release keypair; private half to ``path``, public to stdout."""
+    identity = Identity.generate()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Create the file exclusively with mode 0600 from the first byte:
+    # never follow a symlink to a target the maintainer did not name,
+    # never overwrite a file that appeared after an existence check,
+    # and never leave the private key briefly world-readable between
+    # writing it and chmod-ing it.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        print(f"refusing to overwrite existing key file: {path}", file=sys.stderr)
+        return 1
+    # A restrictive umask may have made the mode stricter than 0600;
+    # pin it exactly before any key bytes are written.
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as key_file:
+        key_file.write(identity.private_key_hex + "\n")
+    print(f"private key written to {path} (mode 0600) — keep it offline, never commit it.")
+    print("public key — publish this as RELEASE_KEY.pub at the repo root:")
+    print(identity.public_key_hex)
+    return 0
+
+
+def load_key(path: Path) -> Identity:
+    text = path.read_text(encoding="utf-8").strip()
+    try:
+        return Identity.from_private_hex(text)
+    except ValueError as exc:
+        raise SystemExit(f"cannot load release key from {path}: {exc}") from exc
+
+
+def build_frontend(repo_root: Path, epoch: int) -> None:
+    env = dict(os.environ)
+    env["SOURCE_DATE_EPOCH"] = str(epoch)
+    print("building frontend (npm run build) ...")
+    result = subprocess.run(
+        ["npm", "run", "build"],
+        cwd=repo_root / "frontend",
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        raise SystemExit("frontend build failed; no release was cut")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--key-file", type=Path, default=None)
+    parser.add_argument("--init-key", type=Path, default=None)
+    parser.add_argument("--epoch", type=int, default=None)
+    parser.add_argument("--skip-frontend-build", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.init_key is not None:
+        return init_key(args.init_key)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    epoch = args.epoch if args.epoch is not None else environment_epoch(int(time.time()))
+    version = read_version(repo_root)
+    out_dir = args.out or (repo_root / "release" / version)
+
+    if not args.skip_frontend_build:
+        build_frontend(repo_root, epoch)
+
+    manifest = build_manifest(repo_root, version, epoch)
+    if args.key_file is not None:
+        manifest = sign_manifest(manifest, load_key(args.key_file))
+        print(f"signed manifest with key {args.key_file}")
+    else:
+        print("WARNING: no --key-file given; manifest is UNSIGNED.", file=sys.stderr)
+
+    assemble_release_tree(repo_root, out_dir, manifest)
+    manifest_path = out_dir / MANIFEST_FILENAME
+    print(
+        f"release {version} assembled in {out_dir} "
+        f"({len(manifest['files'])} files, epoch {epoch})"
+    )
+    print(f"manifest: {manifest_path}")
+    print(
+        "Verify it with: "
+        f"python scripts/verify_release.py {out_dir} --pubkey-file RELEASE_KEY.pub"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

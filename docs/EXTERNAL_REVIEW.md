@@ -1,0 +1,293 @@
+# External Review Package — CypherStack
+
+This document is the package for an independent security reviewer. It
+says what CypherStack claims, what to review, how to run everything,
+and which open questions the maintainer most wants answered. It is
+written for a reviewer who has never seen the project before.
+
+## What CypherStack is
+
+CypherStack is an uncensorable publishing protocol: authors sign posts
+with Ed25519 keys, posts are content-addressed by SHA-256, and
+volunteer nodes replicate them over HTTP(S) and WebSocket gossip. There
+is no central server, no account system, no log, and no global
+takedown. Readers moderate their own feeds client-side. The Python
+package in `cypherstack/` is the reference implementation; `frontend/`
+is a React + TypeScript reader and writer that mirrors the same
+cryptography.
+
+Current state: v0.1 through v0.4 are implemented and the v1.0 release
+tooling (reproducible builds, signed releases) is done. The test suite
+has 247 tests, all passing. **No independent security review has been
+done.** A self-review exists (see "Prior self-review" below) — it is
+background reading, not a substitute for this review. The network has
+no real users, nodes, or adoption yet; review the code and the design,
+not any adoption claim. Nothing in this package invents users, nodes,
+or deployment numbers.
+
+## What the project claims — and what it does not
+
+The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
+`docs/SPEC.md` (protocol). In short:
+
+- A post is authentic if and only if its Ed25519 signature verifies
+  against its author key and its SHA-256 content ID matches its bytes.
+- A node never needs to trust another node: every post is verified at
+  the door, before storage.
+- Authors are pseudonymous by default: the protocol carries no name,
+  email, or IP address.
+- Readers are not tracked: no accounts, no logs, no analytics.
+- A verified release directory contains exactly the files in its
+  signed manifest — any unlisted file, anywhere in the tree, fails
+  verification (`docs/RELEASES.md`).
+- `--init-key` creates the private release key exclusively at mode
+  `0600`: it refuses an existing file and a dangling symlink alike,
+  and the key is never briefly world-readable
+  (`docs/INIT_KEY_CEREMONY.md`).
+
+The project does **not** claim:
+
+- That publishing is safe from spam or flooding (it currently is not —
+  see open question 1).
+- That a post can be deleted network-wide (it cannot — there is no
+  global takedown, by design). Local deletion that sticks is
+  implemented: an operator-deleted or pruned post is remembered in a
+  persistent denylist and gossip cannot resurrect it on that node
+  (`docs/DELETION.md`). What is still missing is an author-signed
+  retract message and local deletion for encrypted envelopes and tip
+  profiles — see open question 2.
+- That a stolen author key can be revoked (it currently cannot — see
+  open question 3).
+- That post timestamps are trustworthy (they are author-asserted — see
+  open question 4).
+- That a signed release proves the code is safe (a signature proves
+  only that the key holder released exactly those bytes — see
+  `docs/RELEASES.md`).
+
+If any claim in `docs/ANONYMITY.md` or the README turns out to be
+wrong, that is a finding, not a footnote: a false promise is a
+vulnerability too (see `SECURITY.md`).
+
+## Scope
+
+**In scope:** the Python reference library (`cypherstack/`), the React
+frontend (`frontend/src/`), the volunteer node and its HTTP API
+(`scripts/run_node.py`, `cypherstack/node.py`), the protocol spec
+(`docs/SPEC.md`), and the threat model (`docs/ANONYMITY.md`).
+
+**Out of scope:** vulnerabilities in third-party dependencies (report
+those upstream, but tell the maintainer so the project can upgrade),
+and social-engineering or physical attacks on individual operators.
+
+**Ground rules:** test only against nodes you operate and identities
+you generate. Do not attack volunteer nodes you do not run, do not
+publish or distribute other people's private keys, and do not attempt
+to de-anonymize real authors. A forged post against your own test key
+is a proof of concept, not an attack — that is exactly the research
+this project wants.
+
+## Reading list
+
+Read in this order; the first two are the contract, the rest are the
+evidence for it.
+
+| Document | What it is |
+| --- | --- |
+| `docs/SPEC.md` | Protocol specification (identities, posts, content addressing, signatures, node protocol, gossip, versioning, security considerations) |
+| `docs/ANONYMITY.md` | Threat model: what anonymity means here, what the system does and does not protect against, adversaries considered |
+| `docs/ARCHITECTURE.md` | Components and data flow (publishing, reading, trust model, failure modes) |
+| `docs/DECENTRALIZED_DB.md` | Storage model: how nodes store, replicate, and prune posts |
+| `docs/RELEASES.md` | Reproducible builds and signed releases; what a signature does and does not prove |
+| `docs/TOR.md`, `docs/TLS.md` | Tor onion-service support; node HTTP API over TLS |
+| `docs/WEBSOCKET_GOSSIP.md` | Gossip over WebSocket, live push, `wss://` |
+| `docs/PEER_DIRECTORY.md` | Signed, volunteer-maintained peer directory |
+| `docs/STORAGE_PRUNING.md` | Pruning policy, archives, pins |
+| `docs/DELETION.md` | Local deletion that sticks: persistent denylist, fail-closed record, honest limits |
+| `docs/JURISDICTION.md` | What an operator can and cannot do under a legal order in their jurisdiction |
+| `docs/SEARCH.md`, `docs/PUBLICATIONS.md` | Full-text search; publication pages, RSS/Atom |
+| `docs/TIPS.md`, `docs/ENCRYPTED_POSTS.md` | Author tips; optional encrypted posts |
+| `docs/INTEROP.md` | Cross-implementation checks (Python ↔ TypeScript) |
+| `docs/MOBILE_AND_OFFLINE.md` | Mobile reader, offline cache |
+| `SECURITY.md` | Disclosure policy and supported versions |
+
+## Code map
+
+| Area | Files |
+| --- | --- |
+| Identities, posts, signatures | `cypherstack/identity.py`, `cypherstack/post.py` |
+| Local store, search, pruning, deletion denylist | `cypherstack/store.py`, `cypherstack/search.py`, `cypherstack/pruning.py` (operator CLI: `scripts/run_node.py --delete-cid`/`--undelete-cid`) |
+| Node HTTP API, gossip | `cypherstack/node.py`, `cypherstack/sync.py`, `cypherstack/websocket.py` |
+| Tor, TLS | `cypherstack/tor.py`, `cypherstack/tls.py` |
+| Peer directory | `cypherstack/directory.py` |
+| Publications, RSS/Atom | `cypherstack/publication.py` |
+| Tips, encrypted posts | `cypherstack/tips.py`, `cypherstack/encrypted.py` |
+| Releases | `cypherstack/release.py`, `scripts/make_release.py`, `scripts/verify_release.py` |
+| Frontend crypto mirror | `frontend/src/lib/crypto.ts`, `search.ts`, `tips.ts`, `encrypted.ts`, `offline.ts` |
+| Demos and checks | `scripts/demo.py`, `scripts/interop_check.py`, `scripts/*_check.py` |
+
+## How to run everything
+
+Prerequisites: Python 3.10 or newer (the suite is developed on 3.12),
+Node.js 20 or newer, and `openssl` on PATH (the TLS/WebSocket tests
+use it). Install both dependency sets first — PyNaCl is required even
+to import the Python package, and the cross-implementation tests, the
+interop check, and the frontend build all need the frontend
+dependencies (`tsc`, `tweetnacl`) in `frontend/node_modules/`:
+
+```sh
+pip install -r requirements.txt   # pynacl, pytest
+cd frontend && npm ci && cd ..
+```
+
+No login or account is needed; after those installs, no network
+access is needed for the test suite. Without Node.js, the frontend
+dependencies, or `openssl`, the affected tests skip instead of
+failing, so the count below is lower — a skip is not a pass, and the
+247 figure assumes all three are present.
+
+```sh
+# Full test suite (247 tests; takes about a minute)
+python -m pytest tests/ -q
+
+# End-to-end demo: node, publish, gossip, offline-origin survival
+python scripts/demo.py
+
+# Cross-implementation check: Python-created post verifies in
+# TypeScript and vice versa
+python scripts/interop_check.py
+
+# Frontend production build
+cd frontend && npm run build
+```
+
+A single test file can be run on its own, for example
+`python -m pytest tests/test_websocket.py -q`. The tests use only the
+standard library plus `pytest` (and PyNaCl for encrypted posts); the
+Tor tests run against a fake in-process SOCKS5 proxy, so no Tor
+daemon is needed.
+
+## Prior self-review
+
+`ADVERSARIAL_REVIEW_2026-12-09.md` is a self-review by the builder:
+full codebase read, test suite run (161 tests at the time), and
+targeted attack probes against live code. Its verdict is that the
+cryptography is fine and the system around it is not. Treat it as a
+list of claims to verify independently, not as findings you can trust:
+
+- **C1 (confirmed).** Publishing is free, unlimited, and
+  gossip-amplified: no rate limit, no post-size limit, no per-author
+  quota, no cost. 200 posts stored in 0.1 s; a 5 MB post stored
+  without complaint; `POST /post` reads `Content-Length` bytes with no
+  cap.
+- **C2 (confirmed at review time; local half fixed 2026-12-12).**
+  Deletion and pruning were undone by gossip: the next sync round
+  re-downloaded whatever was deleted. A persistent per-node denylist
+  now refuses operator-deleted and pruned CIDs at the store door,
+  over HTTP and WebSocket gossip and direct publication, surviving
+  restarts and failing closed on a corrupt record (`docs/DELETION.md`,
+  `tests/test_deletion.py`, 13 tests). Verify that fix independently —
+  in particular that the denylist never leaks which CIDs were deleted
+  (`/info` reports counts only) and that no path (archive restore,
+  search index, offline cache) resurrects a denied post. Still open
+  from C2: the author-signed retract message and local deletion for
+  encrypted envelopes and tip profiles.
+- **C3 (design).** No key revocation, rotation, or recovery: a stolen
+  key means permanent impersonation.
+- **C4 (code/design).** Anonymity by default is thin: the first node
+  learns (IP, key, time), and readers' read patterns are exposed.
+- **M1 (confirmed).** Author-asserted `created_at` controls feed
+  order, search ranking, publication pages, and pruning eligibility.
+- **M2 (code).** The frontend displays posts before verifying them.
+- **M3 (confirmed/code).** Passphrase-derived keys use raw SHA-256 —
+  no KDF, no salt, no minimum length.
+- **M4 (confirmed).** The `version` field is ignored by verification,
+  in both implementations.
+- **M5 (confirmed).** Peer-directory expiry is the only revocation,
+  and validity is unbounded.
+- **M6 (code).** No pagination anywhere — unbounded responses and
+  one HTTP request per post on reader page load.
+- **M7 (design).** Illegal/harmful content: undetectable, not
+  deletable network-wide (local deletion now sticks — see C2), and
+  force-downloaded to readers.
+- **M8 (design).** Censorship by omission is undetectable; discovery
+  is centralized in practice.
+
+Confirm, refute, or supersede each one with your own reproduction.
+Findings the self-review missed are worth more than findings it
+already lists.
+
+## Open questions the maintainer wants answered
+
+These are the questions blocking v1.0. Answer each one with a
+judgment, not just a description: is the current design acceptable,
+does it need a fix before v1.0, and if so, what is the smallest fix
+that preserves the project's principles (no central server, no
+accounts, no logs, no global takedown, moderation stays client-side)?
+
+1. **Anti-spam.** Publishing is free and identities are free, so one
+   attacker can flood every volunteer node and gossip amplifies the
+   flood to the whole network. What is the cheapest honest mechanism
+   that stops this without a central authority — proof-of-work per
+   post, per-author quotas, per-node ingress limits, a web of trust,
+   something else — and what does each option cost legitimate authors
+   and small nodes?
+2. **Deletion that sticks — and what remains.** The local half is
+   implemented (persistent denylist, `docs/DELETION.md`): an operator
+   under a court order can now delete a post from their own node and
+   gossip will not bring it back, and pruning bounds disk while
+   connected. Judge that mechanism (does it leak, can it be bypassed,
+   is fail-closed on a corrupt record the right call?), and answer
+   what is still undecided: should there be an author-signed retract
+   message that nodes honour — and if so, what stops a stolen key
+   from retracting everything the author ever wrote — without
+   creating a global takedown mechanism? Encrypted envelopes and tip
+   profiles still have no local-deletion path; is extending the
+   denylist to them sufficient, or does something about their shape
+   need a different design?
+3. **Key revocation.** There is no revocation or rotation for author
+   identities. A stolen key means permanent impersonation, served
+   forever by design. What revocation design fits a system with no
+   central registry — and what are its failure modes (can an attacker
+   revoke someone else's key)?
+4. **Reliable time.** `created_at` is author-asserted (the author's
+   clock, default `time.time()`), and the spec itself calls it
+   untrusted — yet it controls feed order, search ranking,
+   publication pages, and pruning eligibility, so a future-dated post
+   sits at the top of every feed forever and can never be pruned.
+   What is the smallest trustworthy ordering or expiry mechanism that
+   does not need a central clock?
+5. **Frontend trust.** The frontend currently displays posts before
+   verifying them (M2) and fetches every post with one HTTP request
+   each (M6). How bad is this in practice, and what is the minimal
+   fix?
+6. **Passphrase keys.** Passphrase-derived author keys use raw
+   SHA-256 with no salt and no key-derivation function (M3). What
+   should replace it, and how should existing keys migrate?
+7. **Release-key trust.** The first signed release depends on a
+   single Ed25519 release key held by the maintainer (see
+   `docs/INIT_KEY_CEREMONY.md`). Is that acceptable for this
+   project, and what key-compromise procedure would you require
+   before calling the release channel trustworthy?
+
+## What to deliver
+
+- Findings ordered by severity, each with: what you did step by
+  step to reproduce it, what you expected vs. what happened, which
+  component is affected, and whether it lets someone forge a post,
+  impersonate an author, censor a reader, de-anonymize an author, or
+  take down the network.
+- A suggested fix (or an explicit statement that no fix exists
+  without changing the project's principles).
+- An answer to each open question above.
+- Anything in the docs that is false, misleading, or out of date.
+
+## Disclosure
+
+Do not open a public issue for a vulnerability. Report privately via
+a private security advisory on the GitHub repository (Security →
+Report a vulnerability), or open an issue titled "SECURITY: contact
+requested" with no details and a maintainer will reach out for a
+private channel. The maintainer acknowledges reports within 7 days
+and credits the reporter in the release notes if they want to be
+credited (or keeps them anonymous). See `SECURITY.md` for the full
+policy.
