@@ -112,13 +112,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   cleared and refuses the cut by name, as do an unreadable
   collected file and an unreadable directory in a walked tree —
   collection never silently omits what it could not read. Any
-  other armored private-key block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA,
-  PGP, PuTTY) pasted into a shipped file also refuses the cut,
-  signed or not, and fails verification: the scan above knows
-  only the release key, so another key would otherwise ship
-  inside the signed release. Public-key and certificate blocks
-  still ship; a bare base64/DER key with no armor header is not
-  caught.
+  other recognizable private-key material (armored PEM/PKCS#8,
+  OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
+  key; a BIP32 extended private key; a Nostr `nsec`) pasted into a
+  shipped file also refuses the cut, signed or not, and fails
+  verification: the scan above knows only the release key, so
+  another key would otherwise ship inside the signed release.
+  Public counterparts still ship; a bare base64/DER/hex key with
+  no header or distinctive prefix is not caught.
 - Release verification refuses symlinks, hard links,
   non-regular files, unsafe permission bits, foreign ownership,
   and directories the

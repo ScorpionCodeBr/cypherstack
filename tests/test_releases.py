@@ -2315,10 +2315,10 @@ def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
         "PGP PRIVATE KEY BLOCK",
     ):
         notes.write_text(f"# backup\n{begin}{header}-----\nZmFrZQ==\n")
-        with pytest.raises(ValueError, match="private-key block"):
+        with pytest.raises(ValueError, match="private-key material"):
             build_manifest(tmp_path, "9.9.9", 0)
     notes.write_text("PuTTY-User-Key" + "-File-2: ssh-ed25519\n")
-    with pytest.raises(ValueError, match="private-key block"):
+    with pytest.raises(ValueError, match="private-key material"):
         build_manifest(tmp_path, "9.9.9", 0)
 
     # Verify side: a hand-built manifest whose hash matches the
@@ -2340,8 +2340,44 @@ def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
         "version": "9.9.9",
     }
     errors = verify_release_tree(tmp_path, manifest)
-    assert any("private-key block" in error for error in errors)
+    assert any("private-key material" in error for error in errors)
     dest = tmp_path / "out"
-    with pytest.raises(ValueError, match="private-key block"):
+    with pytest.raises(ValueError, match="private-key material"):
         assemble_release_tree(tmp_path, dest, manifest)
     assert not dest.exists()
+
+
+def test_headerless_private_keys_refuse_by_content(tmp_path: Path) -> None:
+    """Recognizable headerless private keys refuse wherever pasted.
+
+    Regression: the content scan knew only armored block headers, so
+    an age secret key, a BIP32 extended private key, a Nostr nsec,
+    or an SSH2/Tectia key pasted into ``docs/notes.md`` collected,
+    hashed, and would have shipped inside the signed release. Their
+    public counterparts (age recipient, xpub, npub, SSH2 public key)
+    still ship. Tokens are built by concatenation so this shipped
+    test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "age1" + "q" * 58,
+        "xpub" + "9" * 107,
+        "npub1" + "q" * 58,
+        "---- BEGIN SSH2 PUBLIC KEY ----",
+    ):
+        notes.write_text(f"# backup\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "AGE-SECRET" + "-KEY-1" + "Q" * 58,
+        "xprv" + "9" * 107,
+        "zprv" + "9" * 107,
+        "tprv" + "9" * 107,
+        "nsec1" + "q" * 58,
+        "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----",
+        "---- BEGIN SSH2 " + "PRIVATE KEY ----",
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(ValueError, match="private-key material"):
+            build_manifest(tmp_path, "9.9.9", 0)

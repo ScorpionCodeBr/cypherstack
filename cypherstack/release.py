@@ -545,28 +545,42 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-# Armored private-key block headers: PEM/PKCS#8, OpenSSH, EC/RSA/DSA,
-# PGP (``... PRIVATE KEY BLOCK``), and the PuTTY key-file header.
-# Name checks cannot see these: a key pasted into ``docs/notes.md``
-# as a backup note has an innocent name, and the signing-side scan
-# (``private_key_leak_paths``) looks only for the release key itself,
-# so any *other* private key — a node identity, an SSH key, a TLS
-# key — hashed, signed, assembled, and verified clean inside the
-# release. The armor header is unambiguous (public-key and
-# certificate blocks do not match), so its presence in a shipped
-# file refuses the cut and fails verification, paths only reported.
-# Honest limit: armor headers only — a bare base64/DER key with no
-# header is not caught here, and this is not a general secret
-# scanner. The pattern is spelled so this file does not match
-# itself, and shipped docs/tests must not quote a full header.
+# Recognizable private-key material: armored block headers
+# (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP ``... PRIVATE KEY BLOCK``,
+# the PuTTY key-file header, and the SSH2/Tectia four-dash header),
+# plus the headerless formats whose prefix and length are
+# unambiguous on their own — an age secret key, a BIP32/SLIP-0132
+# extended private key (``xprv`` and kin, 111 base58 chars), and a
+# Nostr ``nsec``. Name checks cannot see these: a key pasted into
+# ``docs/notes.md`` as a backup note has an innocent name, and the
+# signing-side scan (``private_key_leak_paths``) looks only for the
+# release key itself, so any *other* private key — a node identity,
+# an SSH key, a TLS key, a wallet seed key — hashed, signed,
+# assembled, and verified clean inside the release. Each pattern is
+# unambiguous (public-key and certificate blocks, ``xpub``, an age
+# recipient, and ``npub`` do not match), so its presence in a
+# shipped file refuses the cut and fails verification, paths only
+# reported. Honest limit: recognizable formats only — a bare
+# base64/DER/hex key with no header or distinctive prefix is not
+# caught here, and this is not a general secret scanner. The
+# patterns are spelled so this file does not match itself, and
+# shipped docs/tests must not quote a full header or token.
+_BECH32 = rb"[qpzry9x8gf2tvdw0s3jn54khce6mua7l]"
 _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    rb"|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----"
     rb"|PuTTY-User-Key-File-[0-9]+:"
+    rb"|(?<![A-Z0-9-])AGE-SECRET-KEY-1"
+    rb"[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![A-Z0-9])"
+    rb"|(?<![1-9A-HJ-NP-Za-km-z])"
+    rb"(?:xprv|yprv|zprv|Yprv|Zprv|tprv|uprv|vprv|Uprv|Vprv)"
+    rb"[1-9A-HJ-NP-Za-km-z]{107}(?![1-9A-HJ-NP-Za-km-z])"
+    rb"|(?<![a-z0-9])nsec1" + _BECH32 + rb"{58}(?![a-z0-9])"
 )
 
 
 def _carries_private_key_block(path: Path) -> bool:
-    """True if ``path`` contains an armored private-key block header.
+    """True if ``path`` contains recognizable private-key material.
 
     Streamed with an overlap tail, so a header straddling a chunk
     boundary is still found and a large file is never loaded whole.
@@ -795,8 +809,8 @@ def build_manifest(
         try:
             size = full.stat().st_size
             digest = sha256_file(full)
-            # Contents, not just names: an armored private-key
-            # block pasted into an innocent file must refuse the
+            # Contents, not just names: recognizable
+            # private-key material pasted into an innocent file must refuse the
             # cut here, signed or not — the signing-side scan
             # knows only the release key, so another key would
             # otherwise ship inside the signed release.
@@ -822,8 +836,8 @@ def build_manifest(
         )
     if key_blocks:
         raise ValueError(
-            "refusing to assemble a release containing an armored "
-            "private-key block in: "
+            "refusing to assemble a release containing "
+            "recognizable private-key material in: "
             + ", ".join(sorted(key_blocks))
             + ". A private key pasted into a shipped file is "
             "published by the release; remove it, treat that key "
@@ -1359,15 +1373,15 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             errors.append(f"hash mismatch: {_display_path(path)}")
         elif key_block:
             # A tree cut any other way must not verify clean while
-            # carrying an armored private-key block: whoever cut
+            # carrying recognizable private-key material: whoever cut
             # it has published that key, and blessing the tree
             # would hide exactly that. Scanned only at the
             # manifest's size, like hashing, so a planted huge
             # file is not read for a tree already rejected.
             errors.append(
-                "private-key block in release tree: "
-                f"{_display_path(path)} carries an armored "
-                "private key; treat that key as exposed and "
+                "private-key material in release tree: "
+                f"{_display_path(path)} carries recognizable "
+                "private-key material; treat that key as exposed and "
                 "rotate it"
             )
     # Every file in the tree must be listed, not just files matching
@@ -1782,11 +1796,11 @@ def assemble_release_tree(
             problems.append(f"hash mismatch: {_display_path(path)}")
         elif key_block:
             # Preflight, like the rest: a hand-built manifest over
-            # a tree carrying an armored private-key block refuses
+            # a tree carrying recognizable private-key material refuses
             # here, with the previous release untouched, instead
             # of after the wipe.
             problems.append(
-                "private-key block in source file: "
+                "private-key material in source file: "
                 f"{_display_path(path)}"
             )
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):

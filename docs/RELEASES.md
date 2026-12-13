@@ -85,14 +85,16 @@ arrive as signed either — all refuse by name, so the name a
 reader sees is the name that was signed. The refusal is loud,
 never a silent skip — move the file outside the repository, or
 replace the link with a regular copy, and cut the release again.
-Contents count too, not just names: an armored private-key block
-(PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP, or a PuTTY key file) pasted
-into an innocent file such as `docs/notes.md` refuses the cut,
-signed or not, and a tree carrying one fails verification — the
-signing-side scan knows only the release key itself, so any other
-key would otherwise ship inside the signed release. Public-key and
-certificate blocks still ship; a bare base64/DER key with no armor
-header is not caught, and this is not a general secret scanner.
+Contents count too, not just names: recognizable private-key
+material — an armored block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP,
+PuTTY, or SSH2), an age secret key, a BIP32 extended private key
+(`xprv` and kin), or a Nostr `nsec` — pasted into an innocent file
+such as `docs/notes.md` refuses the cut, signed or not, and a tree
+carrying one fails verification — the signing-side scan knows only
+the release key itself, so any other key would otherwise ship
+inside the signed release. Public counterparts still ship; a bare
+base64/DER/hex key with no header or distinctive prefix is not
+caught, and this is not a general secret scanner.
 Treat a key found this way as exposed and rotate it.
 
 It writes `manifest.json` into the release directory: the version,
