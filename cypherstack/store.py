@@ -84,13 +84,28 @@ class ContentStore:
 
     def _load_all(self) -> None:
         for file in self.path.glob("cs1-*.json"):
+            # A refused post's file still on disk (crash between
+            # recording the deletion and unlinking, a restored
+            # backup, a hand copy-back) is unlinked, not merely
+            # skipped: skipping would leave the deleted body readable
+            # on disk forever, counted by disk_usage_bytes() and
+            # unreachable by pruning. The filename alone decides when
+            # it names a refused CID, even if the contents no longer
+            # parse; restoring such a post requires undeny() first,
+            # then gossip or republication.
+            if self.refuses(file.name.removesuffix(".json")):
+                file.unlink(missing_ok=True)
+                continue
             try:
                 post = Post.from_json(file.read_text(encoding="utf-8"))
-                if post.verify() and not self.refuses(post.cid):
-                    self._posts[post.cid] = post
-                    self._index.add(post)
             except (ValueError, KeyError, json.JSONDecodeError):
                 continue  # a damaged file is skipped, never trusted
+            if self.refuses(post.cid):
+                # Refused content under an innocent filename.
+                file.unlink(missing_ok=True)
+            elif post.verify():
+                self._posts[post.cid] = post
+                self._index.add(post)
 
     # -- local deletion record (denylist + pruned memory) -------------------
     def _load_denylist(self) -> None:

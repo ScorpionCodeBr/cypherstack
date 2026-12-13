@@ -31,8 +31,11 @@ of post CIDs:
 The record is written atomically (temporary file + rename) and
 *before* the post file is unlinked, so a crash in between cannot
 resurrect anything: at startup the record loads first, and a
-denied/pruned post file still on disk (crash, restored backup) is
-skipped, never served or re-gossiped.
+denied/pruned post file still on disk (crash, restored backup,
+hand copy-back) is unlinked, not merely skipped — skipping would
+leave the deleted body readable on disk forever. Restoring such a
+post requires lifting the denial first (`--undelete-cid`), then
+gossip or republication brings it back.
 
 A `denylist.json` that exists but cannot be parsed **fails closed**:
 the node refuses to start rather than silently forget deletions.

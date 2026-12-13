@@ -139,6 +139,37 @@ def test_denied_file_copied_back_by_hand_is_not_loaded(author):
         assert reloaded.search("Delete") == []
 
 
+def test_refused_file_on_disk_is_unlinked_at_load(author):
+    """Skipping a refused file would leave the deleted body readable
+    on disk forever (and counted by disk_usage_bytes, unreachable by
+    pruning). Load completes the deletion: denied and pruned files
+    alike are unlinked, by filename even when unparseable, and by
+    content CID under an innocent filename."""
+    denied, pruned, kept = (_post(author, f"Post {n}") for n in range(3))
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(tmp)
+        for post in (denied, pruned, kept):
+            store.put(post)
+        store.deny(denied.cid)
+        store.prune(PrunePolicy(
+            max_posts=1, pinned_cids=frozenset({kept.cid})))
+        assert store.pruned_cids() == [pruned.cid]
+        # Crash-window / backup-restore leftovers, in three shapes.
+        (Path(tmp) / f"{denied.cid}.json").write_text(
+            denied.to_json(), encoding="utf-8")
+        (Path(tmp) / f"{pruned.cid}.json").write_text(
+            "{corrupt", encoding="utf-8")
+        innocent = Path(tmp) / f"cs1-{'0' * 64}.json"
+        innocent.write_text(denied.to_json(), encoding="utf-8")
+        reloaded = ContentStore(tmp)
+        assert reloaded.has(kept.cid) and len(reloaded) == 1
+        assert not (Path(tmp) / f"{denied.cid}.json").exists()
+        assert not (Path(tmp) / f"{pruned.cid}.json").exists()
+        assert not innocent.exists()
+        assert reloaded.disk_usage_bytes() == (
+            Path(tmp) / f"{kept.cid}.json").stat().st_size
+
+
 def test_corrupt_denylist_fails_closed(author):
     """Silently forgetting a deletion is the C2 failure; a corrupt
     record must stop startup, not be ignored."""
