@@ -127,7 +127,11 @@ malformed manifest entry, a duplicate, or a path escaping the
 tree (`../`, absolute) fails verification rather than crashing it.
 So do duplicate JSON keys in the manifest (plain parsing would
 silently keep the last value, so the bytes could mean two things),
-an empty file list, and a wrong name, version, or epoch.
+an empty file list, and a wrong name, version, or epoch. The
+schema is exact: unknown top-level, entry, or signature fields
+fail even when signed — a field this verifier ignores could mean
+something to another tool — and `format` must be the integer 1,
+not `true` or `1.0` (both equal 1 in Python).
 `--pubkey` and `--pubkey-file` are mutually exclusive, and both
 key formats are exactly 64 hex chars — a spaced or otherwise
 malformed key is refused by name, not misreported as a different
@@ -143,14 +147,19 @@ directory: an anchor inside the tree being verified attests only
 itself, so verify against the `RELEASE_KEY.pub` from a clean
 checkout or the announced fingerprint (`--pubkey`).
 
-Assembly checks itself the same way: the manifest is hashed and
-signed before copying, so after copying, the assembled tree is
-verified against the manifest as written to disk. A source file
-that changed during assembly (or a copy that went wrong) fails
-the cut and removes the assembled tree, instead of reporting a
-signed release whose manifest does not describe its bytes. This
-does not replace verifying before publishing — it means the tool
-never claims success on a tree it has not checked.
+Assembly checks itself the same way, in both directions. Before
+wiping the destination it preflights the whole manifest (header,
+entries, signature) and every source file against it, so a doomed
+cut — a bad format or signature, a source changed or deleted
+since signing — refuses with the previous release untouched
+instead of wiping it first and failing after. After copying, the
+assembled tree is verified against the manifest as written to
+disk: a source file that changed during assembly (or a copy that
+went wrong) fails the cut and removes the assembled tree, instead
+of reporting a signed release whose manifest does not describe
+its bytes. This does not replace verifying before publishing —
+it means the tool never claims success on a tree it has not
+checked.
 
 Without `--pubkey-file`, a signed manifest still verifies its
 hashes, but the script says plainly that the signer was not

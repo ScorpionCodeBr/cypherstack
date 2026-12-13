@@ -687,6 +687,97 @@ def test_assemble_refuses_source_changed_after_signing(tmp_path: Path) -> None:
     assert not (tmp_path / "outside.txt").exists()
 
 
+def test_assemble_refuses_before_wiping_previous_release(
+    tmp_path: Path,
+) -> None:
+    """A doomed assembly must not destroy the previous release.
+
+    Regression: only entry paths were validated before the wipe,
+    so a wrong format, a bad signature, an unknown field, or a
+    source file changed/deleted since signing was discovered by
+    the post-copy verification — after the previous release had
+    been wiped and the assembled tree removed, leaving nothing
+    (a deleted source file tracebacked mid-copy). The manifest
+    header and the source tree are now preflighted before wiping.
+    """
+    _fake_tree(tmp_path)
+    manifest = sign_manifest(
+        build_manifest(tmp_path, "9.9.9", 0), Identity.generate()
+    )
+    dest = tmp_path / "out"
+    assemble_release_tree(tmp_path, dest, manifest)
+    previous_manifest = (dest / MANIFEST_FILENAME).read_bytes()
+
+    def assert_previous_intact() -> None:
+        assert (dest / MANIFEST_FILENAME).read_bytes() == previous_manifest
+        assert (dest / "docs" / "SPEC.md").read_text() == "# spec\n"
+
+    for mutate in (
+        lambda m: m.update(format=2),
+        lambda m: m.update(unknown_field="x"),
+        lambda m: m["signature"].update(value="00" * 64),
+        lambda m: m["signature"].update(note="unsigned decoration"),
+    ):
+        bad = json.loads(json.dumps(manifest))
+        mutate(bad)
+        with pytest.raises(ValueError, match="malformed manifest"):
+            assemble_release_tree(tmp_path, dest, bad)
+        assert_previous_intact()
+
+    (tmp_path / "docs" / "SPEC.md").write_text("# changed after signing\n")
+    with pytest.raises(ValueError, match="source does not match"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert_previous_intact()
+    (tmp_path / "docs" / "SPEC.md").write_text("# spec\n")
+
+    (tmp_path / "docs" / "SPEC.md").rename(tmp_path / "SPEC.md.bak")
+    with pytest.raises(ValueError, match="missing source file"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert_previous_intact()
+
+
+def test_verify_rejects_unknown_manifest_fields(tmp_path: Path) -> None:
+    """The manifest schema is exact, even when signed.
+
+    Regression: a manifest signed with an unknown top-level
+    field, an extra entry field, or ``format: true`` (which
+    equals 1 in Python) verified clean, and an extra field
+    inside ``signature`` — outside the signed bytes entirely —
+    was silently ignored. Fields this verifier ignores could
+    mean something to another tool reading the same bytes.
+    """
+    _fake_tree(tmp_path)
+    identity = Identity.generate()
+    base = build_manifest(tmp_path, "9.9.9", 0)
+
+    unknown = sign_manifest({**base, "unknown_field": "x"}, identity)
+    assert any(
+        "unknown field" in e for e in verify_release_tree(tmp_path, unknown)
+    )
+
+    entry_extra = json.loads(json.dumps(base))
+    entry_extra["files"][0]["executable"] = True
+    entry_extra = sign_manifest(entry_extra, identity)
+    assert any(
+        "exactly path, bytes and sha256" in e
+        for e in verify_release_tree(tmp_path, entry_extra)
+    )
+
+    for bad_format in (True, 1.0):
+        wrong_type = sign_manifest({**base, "format": bad_format}, identity)
+        assert any(
+            "unsupported manifest format" in e
+            for e in verify_release_tree(tmp_path, wrong_type)
+        )
+
+    signature_extra = sign_manifest(base, identity)
+    signature_extra["signature"]["note"] = "unsigned decoration"
+    assert any(
+        "exactly public_key and value" in e
+        for e in verify_release_tree(tmp_path, signature_extra)
+    )
+
+
 def test_load_manifest_rejects_duplicate_keys(tmp_path: Path) -> None:
     """Duplicate JSON keys must not silently keep the last value.
 

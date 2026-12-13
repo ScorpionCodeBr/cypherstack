@@ -333,6 +333,68 @@ def verify_manifest_signature(manifest: dict) -> bool:
     )
 
 
+_MANIFEST_KEYS = {
+    "files",
+    "format",
+    "name",
+    "source_date_epoch",
+    "version",
+    "signature",
+}
+
+
+def _manifest_header_errors(manifest: dict) -> list[str]:
+    """Validate everything in the manifest except the file list.
+
+    The schema is exact: unknown top-level keys, unknown keys
+    inside ``signature``, and wrong-typed values (``format: true``
+    or ``1.0`` — both equal 1 in Python, neither is the integer 1)
+    are errors, not decoration. A signed manifest carrying fields
+    this verifier ignores could mean something else to another
+    tool reading the same bytes; a release manifest must mean one
+    thing. A bad signature is an error here too, so assembly can
+    refuse it before wiping anything.
+    """
+    if not isinstance(manifest, dict):
+        return ["manifest is not an object"]
+    errors: list[str] = []
+    unknown = sorted(set(manifest) - _MANIFEST_KEYS)
+    if unknown:
+        errors.append(
+            "manifest has unknown field(s): " + ", ".join(unknown)
+        )
+    fmt = manifest.get("format")
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt != RELEASE_FORMAT:
+        errors.append(
+            f"unsupported manifest format: {fmt!r} "
+            f"(expected {RELEASE_FORMAT})"
+        )
+    if manifest.get("name") != RELEASE_NAME:
+        errors.append(
+            f"manifest name is {manifest.get('name')!r} "
+            f"(expected {RELEASE_NAME!r})"
+        )
+    version = manifest.get("version")
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        errors.append(f"manifest version is invalid: {version!r}")
+    epoch = manifest.get("source_date_epoch")
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+        errors.append(f"manifest source_date_epoch is invalid: {epoch!r}")
+    if "signature" in manifest:
+        signature = manifest["signature"]
+        if not isinstance(signature, dict) or set(signature) != {
+            "public_key",
+            "value",
+        }:
+            errors.append(
+                "manifest signature must be an object with exactly "
+                "public_key and value"
+            )
+        elif not verify_manifest_signature(manifest):
+            errors.append("manifest signature is invalid")
+    return errors
+
+
 def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
     """Validate the manifest's file list; returns (entries, errors).
 
@@ -342,6 +404,8 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
     must never point outside the release tree (``../``, absolute)
     or at the manifest itself.
     """
+    if not isinstance(manifest, dict):
+        return [], ["manifest is not an object"]
     files = manifest.get("files")
     if not isinstance(files, list):
         return [], ["manifest 'files' is not a list"]
@@ -357,6 +421,16 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             errors.append(f"manifest entry is not an object: {entry!r}")
             continue
         path = entry.get("path")
+        if set(entry) != {"path", "bytes", "sha256"}:
+            # Exact schema, same reason as the header: a field
+            # this verifier ignores (an "executable" flag, say)
+            # could mean something to another tool. The entry is
+            # still validated below so one schema error does not
+            # cascade into missing/unexpected-file noise.
+            errors.append(
+                "manifest entry must have exactly path, bytes and "
+                f"sha256: {path!r}"
+            )
         size = entry.get("bytes")
         digest = entry.get("sha256")
         if (
@@ -399,26 +473,12 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     is.
     """
     root = Path(root)
-    errors: list[str] = []
-    if manifest.get("format") != RELEASE_FORMAT:
-        errors.append(
-            f"unsupported manifest format: {manifest.get('format')!r} "
-            f"(expected {RELEASE_FORMAT})"
-        )
+    errors = _manifest_header_errors(manifest)
+    fmt = manifest.get("format") if isinstance(manifest, dict) else None
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt != RELEASE_FORMAT:
+        # A format this verifier does not speak: report the header
+        # problems and stop, rather than guessing at the rest.
         return errors
-    if manifest.get("name") != RELEASE_NAME:
-        errors.append(
-            f"manifest name is {manifest.get('name')!r} "
-            f"(expected {RELEASE_NAME!r})"
-        )
-    version = manifest.get("version")
-    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
-        errors.append(f"manifest version is invalid: {version!r}")
-    epoch = manifest.get("source_date_epoch")
-    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
-        errors.append(f"manifest source_date_epoch is invalid: {epoch!r}")
-    if "signature" in manifest and not verify_manifest_signature(manifest):
-        errors.append("manifest signature is invalid")
     # A release ships its own RELEASE_KEY.pub, and that embedded
     # anchor must name the signer: a tree whose embedded anchor
     # names a different key than its manifest would tell the next
@@ -674,12 +734,71 @@ def assemble_release_tree(
     check_release_dest(source_root, dest_root)
     # Validate the manifest before wiping anything: an entry path
     # like "../outside" must never be copied to, and a malformed
-    # manifest must not destroy a previous release directory.
-    _entries, entry_errors = _manifest_entry_errors(manifest)
-    if entry_errors:
+    # manifest must not destroy a previous release directory. The
+    # whole header is checked, not just the entries — a wrong
+    # format/name/version/epoch, an unknown field, or a bad
+    # signature used to be discovered only by the post-copy
+    # verification, after the previous release had been wiped and
+    # the assembled tree removed, leaving nothing.
+    entries, entry_errors = _manifest_entry_errors(manifest)
+    manifest_errors = _manifest_header_errors(manifest) + entry_errors
+    if manifest_errors:
         raise ValueError(
             "refusing to assemble from a malformed manifest: "
-            + "; ".join(entry_errors)
+            + "; ".join(manifest_errors)
+        )
+    # Preflight the source against the manifest, still before
+    # wiping: a source file changed or deleted since the manifest
+    # was hashed and signed must refuse with the previous release
+    # untouched, not wipe it and then fail (or traceback) mid-copy.
+    # The post-copy verification below stays as the guard against
+    # a source that changes *during* assembly.
+    problems: list[str] = []
+    for entry in entries:
+        path = entry["path"]
+        full = source_root / path
+        if full.is_symlink() or not full.is_file():
+            problems.append(f"missing source file: {path}")
+            continue
+        if _link_count(full) > 1:
+            problems.append(
+                f"source file is a hard link: {path} "
+                f"({_link_count(full)} links)"
+            )
+            continue
+        if full.stat().st_size != entry["bytes"]:
+            problems.append(
+                f"size mismatch: {path} "
+                f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
+            )
+        if sha256_file(full) != entry["sha256"].lower():
+            problems.append(f"hash mismatch: {path}")
+    if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):
+        embedded = source_root / "RELEASE_KEY.pub"
+        if embedded.is_file() and not embedded.is_symlink() \
+                and _link_count(embedded) == 1:
+            try:
+                embedded_key = read_public_key_file(embedded)
+            except (ValueError, OSError) as exc:
+                problems.append(
+                    f"embedded RELEASE_KEY.pub is malformed: {exc}"
+                )
+            else:
+                signature = manifest.get("signature")
+                signer = (
+                    signature.get("public_key")
+                    if isinstance(signature, dict)
+                    else None
+                )
+                if isinstance(signer, str) and embedded_key != signer.lower():
+                    problems.append(
+                        "embedded RELEASE_KEY.pub names a different "
+                        "key than the manifest signer"
+                    )
+    if problems:
+        raise ValueError(
+            "refusing to assemble: source does not match its "
+            "manifest (" + "; ".join(problems) + "); nothing was wiped"
         )
     check_release_dest_wipe_safe(dest_root)
     if dest_root.exists():

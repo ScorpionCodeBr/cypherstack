@@ -176,7 +176,10 @@ What happens:
   to disk before the script reports success, and removed on
   mismatch: a source file that changed while the release was
   being assembled must not yield a signed manifest that does not
-  describe the assembled bytes. Step 5 is still required — it is
+  describe the assembled bytes. Before anything is wiped, the
+  manifest and every source file are preflighted against each
+  other, so a cut that cannot succeed refuses with the previous
+  release directory untouched. Step 5 is still required — it is
   the independent check, ideally from a clean checkout.
 
 The script prints the release directory and the manifest path. Note
