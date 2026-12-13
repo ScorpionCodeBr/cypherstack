@@ -141,10 +141,18 @@ What happens:
   `--key-file`, the manifest is written unsigned and the script warns
   you — an unsigned release is a draft, not a release. Do not publish
   it as a release. Signing also refuses a key file inside the
-  repository under any name, and a group/world-readable key file:
-  if it refuses, move the key out / `chmod 600` it, and treat a key
-  that sat in the working tree as exposed (see "If the key is
-  compromised" if it was ever committed or shipped).
+  repository under any name, a group/world-readable key file, and
+  a key file that is not exactly 64 hex chars on one line (the
+  `--init-key` format): if it refuses, move the key out /
+  `chmod 600` it, and treat a key that sat in the working tree as
+  exposed (see "If the key is compromised" if it was ever
+  committed or shipped).
+- The assembled tree is verified against the manifest as written
+  to disk before the script reports success, and removed on
+  mismatch: a source file that changed while the release was
+  being assembled must not yield a signed manifest that does not
+  describe the assembled bytes. Step 5 is still required — it is
+  the independent check, ideally from a clean checkout.
 
 The script prints the release directory and the manifest path. Note
 the version and the epoch it reports; both are recorded in the

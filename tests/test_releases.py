@@ -501,6 +501,151 @@ def test_init_key_refuses_path_inside_repo(tmp_path: Path) -> None:
     assert not inside.exists()
 
 
+def test_assemble_refuses_source_changed_after_signing(tmp_path: Path) -> None:
+    """Assembly must not report success on a mismatched signed tree.
+
+    Regression: the manifest was hashed and signed before copying,
+    and assembly never checked the result, so a source file changed
+    between hashing and copying produced a "signed" release whose
+    manifest did not describe its bytes. Assembly now verifies the
+    assembled tree and removes it on mismatch. A malformed manifest
+    (path escaping the tree) is refused before anything is wiped.
+    """
+    _fake_tree(tmp_path)
+    manifest = sign_manifest(
+        build_manifest(tmp_path, "9.9.9", 0), Identity.generate()
+    )
+    (tmp_path / "docs" / "SPEC.md").write_text("# spec, changed after signing\n")
+    dest = tmp_path / "out"
+    with pytest.raises(ValueError, match="does not match its manifest"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert not dest.exists()
+
+    dest.mkdir()
+    (dest / "sentinel.txt").write_text("previous release\n")
+    hostile = dict(manifest)
+    hostile["files"] = [
+        {"path": "../outside.txt", "bytes": 1, "sha256": "0" * 64}
+    ]
+    with pytest.raises(ValueError, match="malformed manifest"):
+        assemble_release_tree(tmp_path, dest, hostile)
+    assert (dest / "sentinel.txt").exists()
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_load_manifest_rejects_duplicate_keys(tmp_path: Path) -> None:
+    """Duplicate JSON keys must not silently keep the last value.
+
+    A manifest with two ``files`` keys would verify against one
+    list while a human reading the same bytes might see the other.
+    """
+    manifest_path = tmp_path / MANIFEST_FILENAME
+    manifest_path.write_text(
+        '{"format": 1, "files": [], "files": '
+        '[{"path": "x", "bytes": 1, "sha256": "' + "0" * 64 + '"}]}'
+    )
+    with pytest.raises(ValueError, match="duplicate key"):
+        load_manifest(manifest_path)
+    manifest_path.write_text(
+        '{"format": 1, "files": [], "signature": '
+        '{"public_key": "aa", "public_key": "bb", "value": "cc"}}'
+    )
+    with pytest.raises(ValueError, match="duplicate key"):
+        load_manifest(manifest_path)
+
+
+def test_verify_rejects_empty_and_mislabelled_manifest(tmp_path: Path) -> None:
+    """An empty or mislabelled manifest must not verify clean.
+
+    Regression: ``{"format": 1, "files": []}`` verified a tree
+    containing only the manifest itself, and name/version/epoch
+    were never checked.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    empty = dict(manifest, files=[])
+    assert any(
+        "lists no files" in e for e in verify_release_tree(tmp_path, empty)
+    )
+    for field, bad in (
+        ("name", "something-else"),
+        ("version", ""),
+        ("version", 9),
+        ("source_date_epoch", -1),
+        ("source_date_epoch", "yesterday"),
+    ):
+        broken = dict(manifest, **{field: bad})
+        assert verify_release_tree(tmp_path, broken), (field, bad)
+
+
+def test_read_public_key_file_normalizes_and_rejects_spaced(
+    tmp_path: Path,
+) -> None:
+    """RELEASE_KEY.pub is exactly 64 hex chars, returned lowercase.
+
+    Regression: embedded spaces were accepted (bytes.fromhex skips
+    them) and the spaced string then failed signer comparison with
+    a misleading "different key"; uppercase was returned as-is.
+    """
+    identity = Identity.generate()
+    key_file = tmp_path / "RELEASE_KEY.pub"
+    key_file.write_text(identity.public_key_hex.upper() + "\n")
+    assert read_public_key_file(key_file) == identity.public_key_hex
+    spaced = " ".join(
+        identity.public_key_hex[i : i + 2] for i in range(0, 64, 2)
+    )
+    key_file.write_text(spaced + "\n")
+    with pytest.raises(ValueError, match="64 hex"):
+        read_public_key_file(key_file)
+
+
+def test_verify_cli_rejects_both_pubkey_options_and_malformed(
+    tmp_path: Path,
+) -> None:
+    """--pubkey and --pubkey-file together must not silently pick one."""
+    release_dir = tmp_path / "release"
+    release_dir.mkdir()
+    (release_dir / MANIFEST_FILENAME).write_text('{"format": 1, "files": []}')
+    pub_file = tmp_path / "RELEASE_KEY.pub"
+    pub_file.write_text(Identity.generate().public_key_hex + "\n")
+    both = _run_cli(
+        "verify_release.py",
+        str(release_dir),
+        "--pubkey",
+        Identity.generate().public_key_hex,
+        "--pubkey-file",
+        str(pub_file),
+    )
+    assert both.returncode == 2
+    malformed = _run_cli(
+        "verify_release.py", str(release_dir), "--pubkey", "not hex"
+    )
+    assert malformed.returncode == 1
+    assert "64 hex" in malformed.stderr
+
+
+def test_signing_refuses_spaced_key_file(tmp_path: Path) -> None:
+    """The release key file is exactly 64 hex chars on one line."""
+    identity = Identity.generate()
+    key_file = tmp_path / "release.key"
+    spaced = " ".join(
+        identity.private_key_hex[i : i + 2] for i in range(0, 64, 2)
+    )
+    key_file.write_text(spaced + "\n")
+    key_file.chmod(0o600)
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(tmp_path / "out"),
+        "--key-file",
+        str(key_file),
+        "--skip-frontend-build",
+    )
+    assert result.returncode != 0
+    assert "64 hex" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
 def test_frontend_build_is_reproducible() -> None:
     """Build the frontend twice; the output must be byte-identical."""
     frontend = REPO_ROOT / "frontend"

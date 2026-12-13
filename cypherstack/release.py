@@ -257,6 +257,10 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
     files = manifest.get("files")
     if not isinstance(files, list):
         return [], ["manifest 'files' is not a list"]
+    if not files:
+        # A signed manifest listing nothing would "verify" a tree
+        # containing only itself — a blessing with no contents.
+        return [], ["manifest lists no files"]
     entries: list[dict] = []
     errors: list[str] = []
     seen: set[str] = set()
@@ -314,6 +318,17 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             f"(expected {RELEASE_FORMAT})"
         )
         return errors
+    if manifest.get("name") != RELEASE_NAME:
+        errors.append(
+            f"manifest name is {manifest.get('name')!r} "
+            f"(expected {RELEASE_NAME!r})"
+        )
+    version = manifest.get("version")
+    if not isinstance(version, str) or not version:
+        errors.append(f"manifest version is invalid: {version!r}")
+    epoch = manifest.get("source_date_epoch")
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+        errors.append(f"manifest source_date_epoch is invalid: {epoch!r}")
     if "signature" in manifest and not verify_manifest_signature(manifest):
         errors.append("manifest signature is invalid")
     entries, entry_errors = _manifest_entry_errors(manifest)
@@ -370,10 +385,16 @@ def read_public_key_file(path: Path) -> str:
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith("#"):
-            raw = bytes.fromhex(stripped)  # raises ValueError if malformed
-            if len(raw) != 32:
-                raise ValueError("public key must be 32 bytes (64 hex chars)")
-            return stripped
+            # Exactly 64 hex chars, nothing else: bytes.fromhex would
+            # silently accept embedded spaces, and the spaced string
+            # would then never match a manifest signer, failing with
+            # a misleading "different key". Normalize case so the
+            # return value always compares equal to a signer hex.
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", stripped):
+                raise ValueError(
+                    "public key must be exactly 64 hex chars (32 bytes)"
+                )
+            return stripped.lower()
     raise ValueError(f"no public key found in {path}")
 
 
@@ -427,6 +448,15 @@ def assemble_release_tree(
             f"refusing to assemble a release into a symlinked "
             f"destination: {dest_root}"
         )
+    # Validate the manifest before wiping anything: an entry path
+    # like "../outside" must never be copied to, and a malformed
+    # manifest must not destroy a previous release directory.
+    _entries, entry_errors = _manifest_entry_errors(manifest)
+    if entry_errors:
+        raise ValueError(
+            "refusing to assemble from a malformed manifest: "
+            + "; ".join(entry_errors)
+        )
     if dest_root.exists():
         shutil.rmtree(dest_root)
     for entry in manifest["files"]:
@@ -438,11 +468,50 @@ def assemble_release_tree(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    # The manifest was hashed (and possibly signed) before copying,
+    # so a source file that changed in between — or a copy that went
+    # wrong — would leave a signed manifest that does not describe
+    # the assembled bytes, while the tool reported success. Verify
+    # the assembled tree against the manifest as written to disk,
+    # and remove the tree rather than leave a bad release behind
+    # for someone to publish by mistake.
+    errors = verify_release_tree(
+        dest_root, load_manifest(dest_root / MANIFEST_FILENAME)
+    )
+    if errors:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise ValueError(
+            "assembled release does not match its manifest "
+            "(source changed during assembly?): " + "; ".join(errors)
+        )
+
+
+def _no_duplicate_keys(pairs: list) -> dict:
+    """``object_pairs_hook`` rejecting duplicate JSON object keys.
+
+    Plain ``json.loads`` silently keeps the last value, so a
+    manifest carrying two ``files`` (or two ``signature``) keys
+    would verify against one of them while a human or another tool
+    reading the same bytes might see the other. A release manifest
+    must mean one thing.
+    """
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key in manifest JSON: {key!r}")
+        obj[key] = value
+    return obj
 
 
 def load_manifest(path: Path) -> dict:
     """Load and minimally validate a ``manifest.json`` file."""
-    manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(
+            Path(path).read_text(encoding="utf-8"),
+            object_pairs_hook=_no_duplicate_keys,
+        )
+    except RecursionError as exc:
+        raise ValueError(f"manifest JSON nested too deeply: {path}") from exc
     if not isinstance(manifest, dict) or "files" not in manifest:
         raise ValueError(f"not a release manifest: {path}")
     return manifest

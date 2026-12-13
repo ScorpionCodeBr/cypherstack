@@ -84,6 +84,22 @@ target's bytes today and runs whatever the target holds tomorrow,
 and a symlinked directory hides extra files from the walk. A
 malformed manifest entry, a duplicate, or a path escaping the
 tree (`../`, absolute) fails verification rather than crashing it.
+So do duplicate JSON keys in the manifest (plain parsing would
+silently keep the last value, so the bytes could mean two things),
+an empty file list, and a wrong name, version, or epoch.
+`--pubkey` and `--pubkey-file` are mutually exclusive, and both
+key formats are exactly 64 hex chars — a spaced or otherwise
+malformed key is refused by name, not misreported as a different
+signer.
+
+Assembly checks itself the same way: the manifest is hashed and
+signed before copying, so after copying, the assembled tree is
+verified against the manifest as written to disk. A source file
+that changed during assembly (or a copy that went wrong) fails
+the cut and removes the assembled tree, instead of reporting a
+signed release whose manifest does not describe its bytes. This
+does not replace verifying before publishing — it means the tool
+never claims success on a tree it has not checked.
 
 Exit code 0 means the directory is exactly what the key holder
 signed. Verify a pristine copy, before running anything from it:

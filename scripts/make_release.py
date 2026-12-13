@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -88,6 +89,11 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as key_file:
         key_file.write(identity.private_key_hex + "\n")
+        key_file.flush()
+        # Durable before the public half is printed and published:
+        # a crash must not leave RELEASE_KEY.pub pointing at a
+        # private key that never reached disk.
+        os.fsync(key_file.fileno())
     print(f"private key written to {path} (mode 0600) — keep it offline, never commit it.")
     print("public key — publish this as RELEASE_KEY.pub at the repo root:")
     print(identity.public_key_hex)
@@ -129,6 +135,11 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
                 f"Run: chmod 600 {resolved}"
             )
     text = resolved.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", text):
+        raise SystemExit(
+            f"cannot load release key from {path}: expected exactly "
+            f"64 hex chars on one line (the --init-key format)"
+        )
     try:
         return Identity.from_private_hex(text)
     except ValueError as exc:

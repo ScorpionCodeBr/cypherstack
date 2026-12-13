@@ -16,6 +16,7 @@ exactly what the key holder signed; anything else lists the problems.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -33,8 +34,11 @@ from cypherstack.release import (  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release_dir", type=Path)
-    parser.add_argument("--pubkey-file", type=Path, default=None)
-    parser.add_argument("--pubkey", default=None)
+    # Mutually exclusive: silently letting one win over the other
+    # would verify against a different key than the user named.
+    key_group = parser.add_mutually_exclusive_group()
+    key_group.add_argument("--pubkey-file", type=Path, default=None)
+    key_group.add_argument("--pubkey", default=None)
     args = parser.parse_args(argv)
 
     release_dir = args.release_dir
@@ -49,6 +53,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     expected_pubkey = args.pubkey
+    if expected_pubkey is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_pubkey):
+            print(
+                "--pubkey must be exactly 64 hex chars (32 bytes)",
+                file=sys.stderr,
+            )
+            return 1
+        expected_pubkey = expected_pubkey.lower()
     if args.pubkey_file is not None:
         try:
             expected_pubkey = read_public_key_file(args.pubkey_file)
@@ -61,11 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     if expected_pubkey is not None:
         if not isinstance(signature, dict):
             errors.append("manifest is unsigned, but a public key was given")
-        elif signature.get("public_key") != expected_pubkey.lower():
+        elif (
+            not isinstance(signature.get("public_key"), str)
+            or signature["public_key"].lower() != expected_pubkey
+        ):
             errors.append(
                 "manifest was signed by a different key than the expected one "
                 f"(signed by {signature.get('public_key')}, "
-                f"expected {expected_pubkey.lower()})"
+                f"expected {expected_pubkey})"
             )
         elif not verify_manifest_signature(manifest):
             errors.append("manifest signature is invalid")
