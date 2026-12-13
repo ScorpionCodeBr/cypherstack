@@ -29,12 +29,14 @@ and a version containing a path separator are refused by name too,
 never silently substituted.
 
 Assembly refuses to run while a secret-looking file (`*.key`,
-`*.pem`, `.env*`, `id_rsa` and friends) or any symlink sits in one
-of the walked directories: copying follows symlinks, so a link
-pointing at the private release key would otherwise ship the key's
-bytes under an innocent name. The refusal is loud, never a silent
-skip — move the file outside the repository and cut the release
-again.
+`*.pem`, `.env*`, `id_rsa` and friends), any symlink, or any hard
+link sits in one of the walked directories (or among the top-level
+files): copying follows symlinks, so a link pointing at the private
+release key would otherwise ship the key's bytes under an innocent
+name — and a hard link does the same with no visible link at all,
+because the innocent name *is* the key file. The refusal is loud,
+never a silent skip — move the file outside the repository, or
+replace the link with a regular copy, and cut the release again.
 
 It writes `manifest.json` into the release directory: the version,
 the `SOURCE_DATE_EPOCH` used, and the SHA-256 and byte size of every
@@ -76,8 +78,10 @@ different signer than its manifest; a malformed or symlinked
 published warns that the signer was not checked. Signing also
 refuses a key file inside the repository under any name (an
 innocent name in a walked directory would otherwise ship inside the
-signed release) and a group/world-readable key file (`chmod 600`
-it). Assembly wipes its destination first, so `--out` pointing at
+signed release), a group/world-readable key file (`chmod 600`
+it), and a hard-linked key file (another path names the same key
+and could sit inside the repository where the path check cannot
+see it). Assembly wipes its destination first, so `--out` pointing at
 the repository, a collected directory (`docs/`, `frontend/`, ...),
 or inside one is refused before anything is built or deleted. An
 existing destination is wiped only when it is empty or recognizably
@@ -99,10 +103,12 @@ This checks three things and fails loudly on any of them:
 3. the manifest signature is valid **and** was made by the public key
    you expected (a signature from any other key fails).
 
-Symlinks and non-regular files anywhere in the tree fail the
-check, listed or not: a listed symlink verifies against its
-target's bytes today and runs whatever the target holds tomorrow,
-and a symlinked directory hides extra files from the walk. A
+Symlinks, hard links, and non-regular files anywhere in the tree
+fail the check, listed or not: a listed symlink verifies against
+its target's bytes today and runs whatever the target holds
+tomorrow, a hard link lets a write through its other name change
+the verified file after verification, and a symlinked directory
+hides extra files from the walk. A
 malformed manifest entry, a duplicate, or a path escaping the
 tree (`../`, absolute) fails verification rather than crashing it.
 So do duplicate JSON keys in the manifest (plain parsing would
@@ -114,7 +120,7 @@ malformed key is refused by name, not misreported as a different
 signer. `RELEASE_KEY.pub` must hold exactly one key line (comments
 and blank lines allowed): a second non-comment line is refused,
 so the trust anchor can never name two keys at once, and reading
-it refuses a symlink or any non-regular file. The anchor embedded
+it refuses a symlink, a hard link, or any non-regular file. The anchor embedded
 in the release tree must also name the manifest signer — a tree
 whose embedded `RELEASE_KEY.pub` is malformed or names a different
 key fails — and `--pubkey-file` must point outside the release

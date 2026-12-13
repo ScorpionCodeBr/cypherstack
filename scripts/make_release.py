@@ -113,7 +113,12 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
     first also catches a symlink outside the repo pointing in.
     A group- or world-readable key file is refused for the same
     reason the ceremony pins mode 0600: whoever can read it can
-    sign releases as the maintainer.
+    sign releases as the maintainer. A hard-linked key file is
+    refused too: another path names the same file, that path could
+    sit inside the repository under an innocent name (collection
+    refuses hard links in walked directories, but a name at the
+    repo root is one ``git add .`` from being committed), and the
+    resolved-path check above cannot see it.
     """
     if repo_root is None:
         repo_root = Path(__file__).resolve().parent.parent
@@ -135,6 +140,16 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
                 f"refusing to sign with a group/world-readable "
                 f"release key: {resolved} is mode {mode:03o}. "
                 f"Run: chmod 600 {resolved}"
+            )
+        links = resolved.stat().st_nlink
+        if links > 1:
+            raise SystemExit(
+                f"refusing to sign with a hard-linked release key: "
+                f"{resolved} has {links} links, so another path "
+                f"names the same key file and could sit inside the "
+                f"repository. Remove the other link(s); if one was "
+                f"ever committed or shipped, treat the key as "
+                f"exposed and generate a new one with --init-key."
             )
     text = resolved.read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}", text):

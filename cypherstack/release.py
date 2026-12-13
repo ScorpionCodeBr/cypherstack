@@ -118,6 +118,24 @@ def _is_included(path: Path) -> bool:
     return True
 
 
+def _link_count(path: Path) -> int:
+    """Number of hard links naming ``path`` (1 for an ordinary file).
+
+    A hard link is a second name for the same file, so it defeats
+    every path-based check the way a symlink does, without looking
+    like one: ``docs/notes.md`` hard-linked to the private release
+    key outside the repo is not secret-looking, is not a symlink,
+    and copying it ships the key's bytes. In a release tree the
+    same link lets a write through the other name change a
+    verified file after verification. Platforms that do not report
+    link counts return 1 and are unaffected.
+    """
+    try:
+        return path.stat().st_nlink
+    except OSError:
+        return 1
+
+
 def collect_release_files(root: Path) -> list[Path]:
     """All files that belong in a release, as paths relative to ``root``.
 
@@ -134,6 +152,10 @@ def collect_release_files(root: Path) -> list[Path]:
         candidate = root / name
         if candidate.is_symlink():
             refused.append(f"{name} (symlink)")
+        elif candidate.is_file() and _link_count(candidate) > 1:
+            refused.append(
+                f"{name} (hard link, {_link_count(candidate)} links)"
+            )
         elif candidate.is_file():
             found.append(Path(name))
         elif name not in OPTIONAL_FILES:
@@ -152,13 +174,21 @@ def collect_release_files(root: Path) -> list[Path]:
             # A symlink's target can live anywhere — including the
             # maintainer's private release key — and copying it would
             # ship the target's bytes under the link's innocent name.
-            # Secret-looking names are refused for the same reason.
-            # Both stop the release instead of being silently skipped,
-            # so the maintainer moves the file out of the tree.
+            # A hard link does the same with no visible link at all:
+            # the innocent name *is* the key file. Secret-looking
+            # names are refused for the same reason. All three stop
+            # the release instead of being silently skipped, so the
+            # maintainer moves the file out of the tree.
             if path.is_symlink():
                 refused.append(f"{relative.as_posix()} (symlink)")
                 continue
             if not path.is_file():
+                continue
+            if _link_count(path) > 1:
+                refused.append(
+                    f"{relative.as_posix()} (hard link, "
+                    f"{_link_count(path)} links)"
+                )
                 continue
             if _looks_like_secret(path.name):
                 refused.append(f"{relative.as_posix()} (looks like a secret)")
@@ -180,7 +210,8 @@ def collect_release_files(root: Path) -> list[Path]:
             "refusing to assemble a release containing: "
             + ", ".join(sorted(refused))
             + ". Move secrets outside the repository and replace "
-            "symlinks with regular files, then cut the release again."
+            "symlinks and hard links with regular copies, then cut "
+            "the release again."
         )
     return sorted(set(found), key=lambda p: p.as_posix())
 
@@ -421,10 +452,13 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     # Symlinks fail outright, listed or not: a listed file that is a
     # symlink verifies against its target's bytes today and runs
     # whatever the target holds tomorrow, and a symlinked directory
-    # hides every file under it from a plain tree walk. A release
-    # assembled by make_release.py contains only regular files, so
-    # nothing legitimate is refused. Non-regular entries (FIFOs,
-    # sockets, devices) fail the same way.
+    # hides every file under it from a plain tree walk. Hard links
+    # fail the same way, manifest included: a write through the
+    # other name changes the verified file after verification, so
+    # the tree checked is not the tree that stays checked. A
+    # release assembled by make_release.py contains only regular,
+    # singly-linked files, so nothing legitimate is refused.
+    # Non-regular entries (FIFOs, sockets, devices) fail the same way.
     actual_files: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for name in dirnames + filenames:
@@ -433,6 +467,11 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             if candidate.is_symlink():
                 errors.append(f"symlink not allowed in release tree: {relative}")
             elif candidate.is_file():
+                if _link_count(candidate) > 1:
+                    errors.append(
+                        f"hard link not allowed in release tree: "
+                        f"{relative} ({_link_count(candidate)} links)"
+                    )
                 if relative != MANIFEST_FILENAME:
                     actual_files.add(relative)
             elif not candidate.is_dir():
@@ -454,12 +493,20 @@ def read_public_key_file(path: Path) -> str:
     must mean one thing to a human reader and to this parser alike.
     A symlink (or any non-regular file) is refused too: the anchor
     must be the file the verifier named, not whatever a link in a
-    copied tree points at today.
+    copied tree points at today. A hard link is refused for the
+    same reason: another name for the same file can rewrite the
+    anchor after it was read.
     """
     if Path(path).is_symlink() or not Path(path).is_file():
         raise ValueError(
             f"public key file must be a regular file, not a symlink "
             f"or special file: {path}"
+        )
+    if _link_count(Path(path)) > 1:
+        raise ValueError(
+            f"public key file must not be a hard link "
+            f"({_link_count(Path(path))} links): {path}. Replace it "
+            f"with a regular copy."
         )
     keys = [
         stripped

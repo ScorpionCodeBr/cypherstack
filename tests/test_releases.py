@@ -156,6 +156,45 @@ def test_collect_refuses_symlinks(tmp_path: Path) -> None:
         outside.unlink()
 
 
+def test_collect_and_verify_refuse_hard_links(tmp_path: Path) -> None:
+    """A hard link must stop the release the way a symlink does.
+
+    Regression: collection refused symlinks and secret-looking
+    names, but a hard link is neither — docs/notes.md hard-linked
+    to the private release key outside the repo collected,
+    assembled, and verified clean, shipping the key's bytes under
+    an innocent name. In a release tree the same link lets a write
+    through the other name change a verified file afterwards, and
+    a hard-linked RELEASE_KEY.pub can be rewritten after reading.
+    """
+    root = tmp_path / "repo"
+    root.mkdir()
+    _fake_tree(root)
+    key = tmp_path / "release.key"
+    key.write_text("ab" * 32 + "\n")
+    key.chmod(0o600)
+    try:
+        os.link(key, root / "docs" / "notes.md")
+    except OSError:
+        pytest.skip("hard links not supported on this filesystem")
+    with pytest.raises(ValueError, match="hard link"):
+        collect_release_files(root)
+    (root / "docs" / "notes.md").unlink()
+
+    manifest = build_manifest(root, "9.9.9", 0)
+    os.link(root / "docs" / "SPEC.md", tmp_path / "outside-spec.md")
+    errors = verify_release_tree(root, manifest)
+    assert any(
+        "hard link not allowed" in e and "SPEC.md" in e for e in errors
+    )
+
+    pub = tmp_path / "RELEASE_KEY.pub"
+    pub.write_text("cd" * 32 + "\n")
+    os.link(pub, tmp_path / "anchor-copy.pub")
+    with pytest.raises(ValueError, match="hard link"):
+        read_public_key_file(pub)
+
+
 def test_verify_detects_tampered_file(tmp_path: Path) -> None:
     _fake_tree(tmp_path)
     manifest = build_manifest(tmp_path, "9.9.9", 0)
@@ -463,6 +502,36 @@ def test_signing_refuses_key_inside_repo_or_world_readable(
     )
     assert result.returncode != 0
     assert "chmod 600" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_signing_refuses_hard_linked_key(tmp_path: Path) -> None:
+    """--key-file must refuse a key another path also names.
+
+    Regression: the inside-the-repo check resolves the given path,
+    so a key outside the repo hard-linked from an innocent name
+    inside it passed every check — collection now refuses the
+    walked-directory alias, but signing must refuse the key itself
+    rather than depend on where the other name sits.
+    """
+    identity = Identity.generate()
+    key_file = tmp_path / "release.key"
+    key_file.write_text(identity.private_key_hex + "\n")
+    key_file.chmod(0o600)
+    try:
+        os.link(key_file, tmp_path / "notes.txt")
+    except OSError:
+        pytest.skip("hard links not supported on this filesystem")
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(tmp_path / "out"),
+        "--key-file",
+        str(key_file),
+        "--skip-frontend-build",
+    )
+    assert result.returncode != 0
+    assert "hard-linked" in result.stderr
     assert not (tmp_path / "out").exists()
 
 

@@ -152,11 +152,15 @@ What happens:
   `--key-file`, the manifest is written unsigned and the script warns
   you — an unsigned release is a draft, not a release. Do not publish
   it as a release. Signing also refuses a key file inside the
-  repository under any name, a group/world-readable key file, and
-  a key file that is not exactly 64 hex chars on one line (the
-  `--init-key` format): if it refuses, move the key out /
-  `chmod 600` it, and treat a key that sat in the working tree as
-  exposed (see "If the key is compromised" if it was ever
+  repository under any name, a group/world-readable key file, a
+  hard-linked key file (another path names the same key and could
+  sit inside the repository under an innocent name — assembly
+  likewise refuses any hard link in a directory it walks, so the
+  key's bytes cannot ship under another name), and a key file that
+  is not exactly 64 hex chars on one line (the `--init-key`
+  format): if it refuses, move the key out / `chmod 600` it /
+  remove the other link, and treat a key that sat in the working
+  tree as exposed (see "If the key is compromised" if it was ever
   committed or shipped).
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a malformed or negative epoch,
