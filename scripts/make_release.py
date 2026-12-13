@@ -53,6 +53,46 @@ from cypherstack.release import (  # noqa: E402
 )
 
 
+def _key_directory_error(key_path: Path) -> str | None:
+    """Reason the directories holding ``key_path`` are unsafe, or None.
+
+    Mode 0600 on the key file stops other users *reading* it, but
+    whoever can write to a directory holding it can unlink it and
+    put a different key in its place — the maintainer then signs
+    with a stranger's key (caught only if ``RELEASE_KEY.pub`` was
+    already published) or finds their key simply gone. So, like
+    SSH's StrictModes, every ancestor directory must be owned by
+    the maintainer or root (a directory's owner can always replace
+    its contents) and must not be group- or world-writable. A
+    sticky-bit directory (``/tmp``, mode 1777) is the exception:
+    there, only a file's owner may unlink it, so the key cannot be
+    swapped. POSIX only; other platforms report no error.
+    """
+    if os.name != "posix":
+        return None
+    euid = os.geteuid()
+    for directory in key_path.parents:
+        try:
+            info = directory.stat()
+        except OSError:
+            continue
+        mode = info.st_mode & 0o7777
+        if info.st_uid not in (euid, 0):
+            return (
+                f"{directory} is owned by uid {info.st_uid}, not by "
+                f"you — its owner can replace the key file inside it"
+            )
+        if mode & 0o022 and not mode & 0o1000:
+            return (
+                f"{directory} is mode {mode:04o} (group- or "
+                f"world-writable without the sticky bit), so another "
+                f"local user can unlink the key file and put a "
+                f"different key in its place; run: chmod go-w "
+                f"{directory}"
+            )
+    return None
+
+
 def init_key(path: Path, repo_root: Path | None = None) -> int:
     """Generate a release keypair; private half to ``path``, public to stdout."""
     if repo_root is None:
@@ -75,13 +115,37 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    # The file's mode 0600 is not enough if a directory holding it
+    # lets another user replace it (see _key_directory_error):
+    # refuse before creating anything, and check again after
+    # creating any missing directories.
+    directory_error = _key_directory_error(path)
+    if directory_error is not None:
+        print(
+            f"refusing to create the private release key at {path}: "
+            f"{directory_error}. Choose a directory only you can "
+            f"write to, for example ~/.cypherstack-release.key.",
+            file=sys.stderr,
+        )
+        return 1
     identity = Identity.generate()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        # 0700, not the umask default: under umask 0 the created
+        # directory would itself be world-writable.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
         print(
             f"refusing to create the private release key at {path}: "
             f"cannot create its directory ({exc})",
+            file=sys.stderr,
+        )
+        return 1
+    directory_error = _key_directory_error(path)
+    if directory_error is not None:
+        print(
+            f"refusing to create the private release key at {path}: "
+            f"{directory_error}. Choose a directory only you can "
+            f"write to, for example ~/.cypherstack-release.key.",
             file=sys.stderr,
         )
         return 1
@@ -130,7 +194,12 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
     first also catches a symlink outside the repo pointing in.
     A group- or world-readable key file is refused for the same
     reason the ceremony pins mode 0600: whoever can read it can
-    sign releases as the maintainer. A hard-linked key file is
+    sign releases as the maintainer. A key in a group- or
+    world-writable directory (without the sticky bit), in a
+    directory owned by someone else, or owned by someone else is
+    refused too: mode 0600 stops reading, but a writable directory
+    lets another user unlink the key and plant their own. A
+    hard-linked key file is
     refused too: another path names the same file, that path could
     sit inside the repository under an innocent name (collection
     refuses hard links in walked directories, but a name at the
@@ -160,6 +229,29 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
             f"by --init-key (docs/INIT_KEY_CEREMONY.md step 1)."
         )
     if os.name == "posix":
+        # The directories holding the key must not let another user
+        # replace it, and the file itself must be the maintainer's:
+        # a key swapped in through a writable directory is owned by
+        # whoever planted it. The ceremony checklist already says
+        # "mode 600, owned by you" — enforce both halves.
+        directory_error = _key_directory_error(resolved)
+        if directory_error is not None:
+            raise SystemExit(
+                f"refusing to sign with a private release key in an "
+                f"unsafe directory: {directory_error}. Move the key "
+                f"to a directory only you can write to (for example "
+                f"~/.cypherstack-release.key); if it sat in a "
+                f"writable directory, check it still signs as the "
+                f"published RELEASE_KEY.pub before trusting it."
+            )
+        owner = resolved.stat().st_uid
+        if owner not in (os.geteuid(), 0):
+            raise SystemExit(
+                f"refusing to sign with a private release key owned "
+                f"by uid {owner}, not by you: {resolved}. A key file "
+                f"you do not own may have been planted in place of "
+                f"yours; do not sign with it."
+            )
         mode = resolved.stat().st_mode & 0o777
         if mode & 0o077:
             raise SystemExit(

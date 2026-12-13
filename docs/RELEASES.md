@@ -108,7 +108,11 @@ published warns that the signer was not checked. Signing also
 refuses a key file inside the repository under any name (an
 innocent name in a walked directory would otherwise ship inside the
 signed release), a group/world-readable key file (`chmod 600`
-it), and a hard-linked key file (another path names the same key
+it), a key file you do not own or one sitting in a directory
+another local user can write to (mode `0600` stops reading, but
+a writable directory lets someone unlink the key and plant their
+own; `--init-key` refuses to create one there too), and a
+hard-linked key file (another path names the same key
 and could sit inside the repository where the path check cannot
 see it), and a `--key-file` that is missing or not a regular
 file (a directory, a FIFO) is refused by name. The key file

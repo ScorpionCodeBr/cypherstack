@@ -60,7 +60,13 @@ What happens:
   what it is before doing anything else. It also refuses any path
   inside the repository, including through a symlinked directory:
   a private key in the working tree is one `git add .` away from
-  being published, whatever its file name.
+  being published, whatever its file name. And it refuses a path
+  in a directory another local user can write to (group- or
+  world-writable without the sticky bit, or owned by someone
+  else): mode `0600` stops others *reading* the key, but whoever
+  can write to its directory can unlink it and plant a different
+  key in its place. If it refuses for this, `chmod go-w` the
+  directory it names or choose a path under your home directory.
 - The public half is printed to stdout as the last line, a
   64-character hex string (the lines above it say where the private
   key was written).
@@ -154,7 +160,11 @@ What happens:
   it as a release. Signing also refuses a key file inside the
   repository under any name, a missing or non-regular key file
   (a directory or FIFO — refused by name, never a crash or a
-  hang), a group/world-readable key file, a
+  hang), a group/world-readable key file, a key file you do not
+  own, a key in a directory another local user can write to
+  (the same swap risk as step 1 — if the key sat in such a
+  directory, check it still signs as the published
+  `RELEASE_KEY.pub` before trusting it), a
   hard-linked key file (another path names the same key and could
   sit inside the repository under an innocent name — assembly
   likewise refuses any hard link in a directory it walks, so the

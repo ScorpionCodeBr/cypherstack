@@ -759,6 +759,53 @@ def test_signing_refuses_hard_linked_key(tmp_path: Path) -> None:
     assert not (tmp_path / "out").exists()
 
 
+def test_key_in_writable_directory_refuses(tmp_path: Path) -> None:
+    """Mode 0600 does not protect a key in a writable directory.
+
+    Regression: --init-key happily created the key in a mode-0777
+    directory and signing accepted it there — another local user
+    could unlink it and plant their own key, and the swap is caught
+    only if RELEASE_KEY.pub was already published. Both sides now
+    refuse group/world-writable ancestor directories; a sticky-bit
+    directory (/tmp, 1777), where only the owner may unlink, is
+    still allowed.
+    """
+    if os.name != "posix":
+        pytest.skip("directory modes are POSIX")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    key_file = shared / "release.key"
+    result = _run_cli("make_release.py", "--init-key", str(key_file))
+    assert result.returncode == 1
+    assert "world-writable" in result.stderr
+    assert not key_file.exists()
+
+    identity = Identity.generate()
+    key_file.write_text(identity.private_key_hex + "\n")
+    key_file.chmod(0o600)
+    for mode in (0o777, 0o775):
+        shared.chmod(mode)
+        result = _run_cli(
+            "make_release.py",
+            "--out",
+            str(tmp_path / "out"),
+            "--key-file",
+            str(key_file),
+            "--skip-frontend-build",
+        )
+        assert result.returncode != 0
+        assert "unsafe directory" in result.stderr
+        assert not (tmp_path / "out").exists()
+
+    # Sticky bit: only the owner may unlink, so creation is allowed.
+    shared.chmod(0o1777)
+    sticky_key = shared / "sticky.key"
+    result = _run_cli("make_release.py", "--init-key", str(sticky_key))
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(sticky_key.stat().st_mode) == 0o600
+
+
 def test_make_release_refuses_destructive_out(tmp_path: Path) -> None:
     result = _run_cli(
         "make_release.py",
