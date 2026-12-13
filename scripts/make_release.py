@@ -176,6 +176,16 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
                 f"ever committed or shipped, treat the key as "
                 f"exposed and generate a new one with --init-key."
             )
+    if resolved.stat().st_size > 4096:
+        # The --init-key format is 64 hex chars and a newline; a
+        # larger file is not a key file, and reading it whole would
+        # let a stray huge file exhaust memory before the format
+        # check below can refuse it.
+        raise SystemExit(
+            f"cannot load release key from {path}: file is too "
+            f"large to be a key file (expected exactly 64 hex chars "
+            f"on one line, the --init-key format)"
+        )
     try:
         text = resolved.read_text(encoding="utf-8").strip()
     except OSError as exc:

@@ -162,6 +162,13 @@ escaped, never printed raw to the terminal.
 So do duplicate JSON keys in the manifest (plain parsing would
 silently keep the last value, so the bytes could mean two things),
 an empty file list, and a wrong name, version, or epoch. The
+verifier's inputs are bounded, because it runs on an untrusted
+download: a manifest over 16 MiB or a public-key file over 64 KiB
+is refused before parsing (a real manifest is tens of kilobytes;
+the anchor is one key line plus comments), the private key file
+is refused over 4 KiB, and a listed file whose size alone
+mismatches is refused without hashing it, so a planted huge file
+cannot hang the check on a tree already rejected. The
 schema is exact: unknown top-level, entry, or signature fields
 fail even when signed — a field this verifier ignores could mean
 something to another tool — and `format` must be the integer 1,

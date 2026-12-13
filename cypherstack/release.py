@@ -440,6 +440,19 @@ _VERSION_FILES = (
 # not a version file this verifier will parse into memory.
 _VERSION_FILE_MAX_BYTES = 4 * 1024 * 1024
 
+# The manifest and the public-key anchor arrive with (or beside) the
+# release being checked, so they are untrusted input until the
+# signature verifies: neither is parsed into memory without a bound.
+# A real manifest is tens of kilobytes (one short entry per file);
+# 16 MiB still allows on the order of a hundred thousand files. The
+# anchor is one key line plus comments; 64 KiB is generous. Without
+# the bounds, a hostile multi-gigabyte manifest.json or
+# RELEASE_KEY.pub exhausts the verifier's memory before any check
+# runs — the tool meant to be run on an untrusted download must not
+# be the thing the download can kill.
+MANIFEST_MAX_BYTES = 16 * 1024 * 1024
+PUBLIC_KEY_FILE_MAX_BYTES = 64 * 1024
+
 
 def _read_version_file(root: Path, relative: str) -> str:
     path = root / relative
@@ -875,12 +888,15 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             errors.append(f"missing file: {path}")
             continue
         if full.stat().st_size != entry["bytes"]:
+            # Already refused; do not hash it. Hashing a file whose
+            # size alone condemns it lets a planted huge file (a
+            # sparse terabyte, say) hang the verifier on a tree it
+            # has already decided to reject.
             errors.append(
                 f"size mismatch: {path} "
                 f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
             )
-        actual = sha256_file(full)
-        if actual != entry["sha256"].lower():
+        elif sha256_file(full) != entry["sha256"].lower():
             errors.append(f"hash mismatch: {path}")
     # Every file in the tree must be listed, not just files matching
     # the include patterns: an extra file the patterns would never
@@ -982,6 +998,12 @@ def read_public_key_file(path: Path) -> str:
             f"public key file must not be a hard link "
             f"({_link_count(Path(path))} links): {path}. Replace it "
             f"with a regular copy."
+        )
+    if Path(path).stat().st_size > PUBLIC_KEY_FILE_MAX_BYTES:
+        raise ValueError(
+            f"public key file is too large to be a key file: {path} "
+            f"(over {PUBLIC_KEY_FILE_MAX_BYTES} bytes; the anchor is "
+            f"one 64-hex key line plus comments)"
         )
     keys = [
         stripped
@@ -1153,11 +1175,13 @@ def assemble_release_tree(
             )
             continue
         if full.stat().st_size != entry["bytes"]:
+            # As in verification: a size mismatch already refuses,
+            # so a huge changed source file is not hashed either.
             problems.append(
                 f"size mismatch: {path} "
                 f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
             )
-        if sha256_file(full) != entry["sha256"].lower():
+        elif sha256_file(full) != entry["sha256"].lower():
             problems.append(f"hash mismatch: {path}")
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):
         embedded = source_root / "RELEASE_KEY.pub"
@@ -1265,6 +1289,14 @@ def _no_duplicate_keys(pairs: list) -> dict:
 
 def load_manifest(path: Path) -> dict:
     """Load and minimally validate a ``manifest.json`` file."""
+    if (
+        Path(path).is_file()
+        and Path(path).stat().st_size > MANIFEST_MAX_BYTES
+    ):
+        raise ValueError(
+            f"manifest is too large to be a release manifest: {path} "
+            f"(over {MANIFEST_MAX_BYTES} bytes)"
+        )
     try:
         manifest = json.loads(
             Path(path).read_text(encoding="utf-8"),

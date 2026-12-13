@@ -242,7 +242,9 @@ def test_collect_and_verify_refuse_hard_links(tmp_path: Path) -> None:
 def test_verify_detects_tampered_file(tmp_path: Path) -> None:
     _fake_tree(tmp_path)
     manifest = build_manifest(tmp_path, "9.9.9", 0)
-    (tmp_path / "docs" / "SPEC.md").write_text("# spec, altered\n")
+    # Same size, different bytes: the hash check is what catches it
+    # (a size-changing tamper is refused on size alone, unhashed).
+    (tmp_path / "docs" / "SPEC.md").write_text("# speX\n")
     errors = verify_release_tree(tmp_path, manifest)
     assert any("hash mismatch: docs/SPEC.md" in e for e in errors)
 
@@ -678,7 +680,7 @@ def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
         "verify_release.py", str(out_dir), "--pubkey-file", str(pub_file)
     )
     assert verify_tampered.returncode == 1
-    assert "hash mismatch" in verify_tampered.stderr
+    assert "mismatch" in verify_tampered.stderr
 
 
 def test_signing_refuses_key_inside_repo_or_world_readable(
@@ -1491,3 +1493,75 @@ def test_release_paths_must_be_portable_and_collision_free(
     )
     assert any("control character" in e for e in errors)
     assert all("\x1b" not in e for e in errors)
+
+
+def test_verifier_inputs_are_bounded(tmp_path: Path, monkeypatch) -> None:
+    """The verifier runs on an untrusted download; it must be bounded.
+
+    Regression: ``load_manifest`` and ``read_public_key_file`` read
+    their whole file into memory with no size bound, and
+    verification hashed a listed file even after its size alone
+    condemned it — so a hostile multi-gigabyte manifest or anchor
+    exhausted memory before any check ran, and a planted huge
+    (e.g. sparse) file hung the verifier on a tree it had already
+    decided to reject.
+    """
+    from cypherstack import release as release_module
+
+    manifest_path = tmp_path / MANIFEST_FILENAME
+    with open(manifest_path, "wb") as handle:
+        handle.truncate(release_module.MANIFEST_MAX_BYTES + 1)
+    with pytest.raises(ValueError, match="too large"):
+        load_manifest(manifest_path)
+
+    pub_path = tmp_path / "RELEASE_KEY.pub"
+    pub_path.write_text("ab" * 32 + "\n")
+    with open(pub_path, "ab") as handle:
+        handle.truncate(release_module.PUBLIC_KEY_FILE_MAX_BYTES + 1)
+    with pytest.raises(ValueError, match="too large"):
+        read_public_key_file(pub_path)
+
+    # A size-mismatched listed file is refused without hashing it:
+    # make hashing explode and verification must still answer.
+    (tmp_path / "big.bin").write_bytes(b"x" * 10)
+    manifest = {
+        "files": [
+            {
+                "bytes": 3,
+                "path": "big.bin",
+                "sha256": hashlib.sha256(b"abc").hexdigest(),
+            }
+        ],
+        "format": 1,
+        "name": "cypherstack",
+        "source_date_epoch": 0,
+        "version": "9.9.9",
+    }
+
+    def _boom(path: Path) -> str:
+        raise AssertionError(f"hashed a size-mismatched file: {path}")
+
+    monkeypatch.setattr(release_module, "sha256_file", _boom)
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("size mismatch: big.bin" in e for e in errors)
+    assert not any("hash mismatch" in e for e in errors)
+    # Assembly preflight holds the same line, before wiping.
+    with pytest.raises(ValueError, match="size mismatch"):
+        assemble_release_tree(tmp_path, tmp_path / "out", manifest)
+
+    # The private key file is bounded the same way (64 hex chars
+    # and a newline is the whole format).
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "make_release", REPO_ROOT / "scripts" / "make_release.py"
+    )
+    make_release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_release)
+    key_path = tmp_path / "release.key"
+    key_path.write_text("ab" * 32 + "\n")
+    with open(key_path, "ab") as handle:
+        handle.truncate(8192)
+    os.chmod(key_path, 0o600)
+    with pytest.raises(SystemExit, match="too large"):
+        make_release.load_key(key_path, REPO_ROOT)

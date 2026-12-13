@@ -215,8 +215,11 @@ The script checks three things and fails loudly on any of them:
 3. The manifest signature is valid **and** was made by the public key
    you expected. A signature from any other key fails.
 
-Exit code 0 means the directory is exactly what the key holder
-signed. Verify the pristine directory, before running anything from
+The verifier's inputs are bounded — an oversized manifest or
+public-key file is refused before parsing, and a file whose size
+alone mismatches is refused without hashing it — so checking an
+untrusted download cannot exhaust or hang the tool. Exit code 0
+means the directory is exactly what the key holder signed. Verify the pristine directory, before running anything from
 it — caches created by running the code count as extra files and
 fail the check. Do not publish the release until this passes.
 
