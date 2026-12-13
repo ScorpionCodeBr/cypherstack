@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 282 tests, all passing. **No independent security review has been
+has 283 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -81,8 +81,12 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   it must mean one thing, and list something.
 - Release assembly refuses an incomplete tree (every required
   file/directory present and non-empty, `RELEASE_KEY.pub` excepted),
-  refuses to wipe an existing destination that is not empty or a
-  previous CypherStack release, and refuses a malformed/negative
+  refuses to wipe an existing destination that is not empty or
+  exactly a previous CypherStack release (the tree must verify
+  against its own manifest — a manifest merely naming the project
+  in a folder of unrelated files, or a release file edited since
+  its cut, is refused with contents untouched), and refuses a
+  malformed/negative
   epoch or a version containing a path separator — none of these
   is silently substituted or omitted. Verifying a signed manifest
   without `--pubkey-file` says plainly that the signer was not
@@ -214,7 +218,7 @@ failing, so the count below is lower — a skip is not a pass, and the
 282 figure assumes all three are present.
 
 ```sh
-# Full test suite (282 tests; takes about a minute)
+# Full test suite (283 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

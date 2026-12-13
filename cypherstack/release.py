@@ -572,10 +572,17 @@ def check_release_dest_wipe_safe(dest_root: Path) -> None:
     protects the source tree, but a mistyped ``--out`` pointing at
     any other non-empty directory (another project, a documents
     folder) would delete it just as thoroughly. An existing
-    destination may be wiped only when it is empty or is recognizably
-    a previous CypherStack release (a regular ``manifest.json``
-    naming this project and format). Anything else is refused with
-    its contents untouched.
+    destination may be wiped only when it is empty or is exactly a
+    previous CypherStack release: its ``manifest.json`` names this
+    project and format *and* the tree verifies against that
+    manifest — every listed file present with its recorded hash,
+    nothing extra. A manifest merely naming the project is not
+    enough: one planted (or left over) in a folder of unrelated
+    files would otherwise bless wiping files the manifest never
+    listed, and a listed file edited since the release would be
+    destroyed with its edits. Anything else is refused with its
+    contents untouched; the maintainer moves or deletes it
+    themselves if the wipe is really intended.
     """
     dest = Path(dest_root)
     if dest.is_symlink():
@@ -592,22 +599,35 @@ def check_release_dest_wipe_safe(dest_root: Path) -> None:
     if not any(dest.iterdir()):
         return
     manifest_path = dest / MANIFEST_FILENAME
+    problems: list[str] = []
     if manifest_path.is_file() and not manifest_path.is_symlink():
         try:
             previous = load_manifest(manifest_path)
-        except (ValueError, OSError):
-            previous = None
-        if (
-            previous is not None
-            and previous.get("name") == RELEASE_NAME
-            and previous.get("format") == RELEASE_FORMAT
-        ):
-            return
+        except (ValueError, OSError) as exc:
+            problems.append(f"unreadable {MANIFEST_FILENAME}: {exc}")
+        else:
+            if (
+                previous.get("name") == RELEASE_NAME
+                and previous.get("format") == RELEASE_FORMAT
+            ):
+                problems = verify_release_tree(dest, previous)
+                if not problems:
+                    return
+            else:
+                problems.append(
+                    f"{MANIFEST_FILENAME} does not name {RELEASE_NAME!r} "
+                    f"format {RELEASE_FORMAT}"
+                )
+    else:
+        problems.append(f"no regular {MANIFEST_FILENAME}")
+    shown = "; ".join(problems[:3])
+    if len(problems) > 3:
+        shown += f"; and {len(problems) - 3} more problem(s)"
     raise ValueError(
-        f"refusing to wipe {dest}: it is not empty and is not a "
-        f"previous CypherStack release (no {MANIFEST_FILENAME} "
-        f"naming {RELEASE_NAME!r}). Choose an empty or new "
-        f"destination, or move its contents away yourself."
+        f"refusing to wipe {dest}: it is not empty and does not "
+        f"verify as a previous CypherStack release ({shown}). "
+        f"Choose an empty or new destination, or move its contents "
+        f"away yourself."
     )
 
 

@@ -164,9 +164,12 @@ What happens:
   committed or shipped).
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a malformed or negative epoch,
-  and wiping an existing `--out` directory that is not empty or a
-  previous CypherStack release — a mistyped destination is refused
-  with its contents untouched.
+  and wiping an existing `--out` directory that is not empty or
+  exactly a previous CypherStack release (it must verify against
+  its own manifest, nothing extra, nothing edited) — a mistyped
+  destination is refused with its contents untouched, and so is
+  re-cutting over a release tree you have since edited or added
+  files to: move those aside yourself first.
 - The assembled tree is verified against the manifest as written
   to disk before the script reports success, and removed on
   mismatch: a source file that changed while the release was

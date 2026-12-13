@@ -369,18 +369,74 @@ def test_read_public_key_file(tmp_path: Path) -> None:
 
 
 def test_assemble_wipes_stale_files(tmp_path: Path) -> None:
+    """Re-cutting into a previous release replaces it exactly.
+
+    The destination may be wiped only when it verifies against its
+    own manifest, so the stale file here is one the previous
+    release listed — not an unlisted file a planted manifest
+    would have blessed wiping (see the next test).
+    """
     _fake_tree(tmp_path)
-    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    stale = tmp_path / "docs" / "STALE.md"
+    stale.write_text("old release\n")
     dest = tmp_path / "out"
-    dest.mkdir()
-    (dest / MANIFEST_FILENAME).write_text(
-        json.dumps({"format": 1, "name": "cypherstack", "files": []})
-    )
-    (dest / "stale.txt").write_text("old release\n")
+    assemble_release_tree(tmp_path, dest, build_manifest(tmp_path, "9.9.8", 0))
+    assert (dest / "docs" / "STALE.md").exists()
+    stale.unlink()
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
     assemble_release_tree(tmp_path, dest, manifest)
-    assert not (dest / "stale.txt").exists()
+    assert not (dest / "docs" / "STALE.md").exists()
     assert json.loads((dest / MANIFEST_FILENAME).read_text())["version"] == "9.9.9"
     assert verify_release_tree(dest, load_manifest(dest / MANIFEST_FILENAME)) == []
+
+
+def test_assemble_refuses_to_wipe_folder_with_planted_manifest(
+    tmp_path: Path,
+) -> None:
+    """A manifest naming the project does not make a folder a release.
+
+    Regression: the wipe check trusted any regular manifest.json
+    naming cypherstack/format 1, so a folder of unrelated files
+    with such a manifest in it — planted, or left over from an
+    extraction — was wiped whole, including files the manifest
+    never listed; a listed file edited since its release lost
+    its edits the same way. Only a tree that verifies exactly
+    against its manifest may be wiped.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    victim = tmp_path / "documents"
+    victim.mkdir()
+    (victim / MANIFEST_FILENAME).write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "name": "cypherstack",
+                "version": "9.9.8",
+                "source_date_epoch": 0,
+                "files": [],
+            }
+        )
+    )
+    (victim / "important.txt").write_text("keep me\n")
+    with pytest.raises(ValueError, match="refusing to wipe"):
+        assemble_release_tree(tmp_path, victim, manifest)
+    assert (victim / "important.txt").read_text() == "keep me\n"
+    # A genuine previous release with one file edited since, or one
+    # extra file added, is refused the same way, contents intact.
+    dest = tmp_path / "out"
+    assemble_release_tree(tmp_path, dest, manifest)
+    readme = dest / "README.md"
+    edited = readme.read_text() + "maintainer notes\n"
+    readme.write_text(edited)
+    with pytest.raises(ValueError, match="refusing to wipe"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert readme.read_text() == edited
+    readme.write_text(edited.removesuffix("maintainer notes\n"))
+    (dest / "notes.txt").write_text("keep me too\n")
+    with pytest.raises(ValueError, match="refusing to wipe"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert (dest / "notes.txt").read_text() == "keep me too\n"
 
 
 def test_make_and_verify_cli_unsigned(tmp_path: Path) -> None:

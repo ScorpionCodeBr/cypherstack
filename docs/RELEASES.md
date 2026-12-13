@@ -84,10 +84,17 @@ and could sit inside the repository where the path check cannot
 see it). Assembly wipes its destination first, so `--out` pointing at
 the repository, a collected directory (`docs/`, `frontend/`, ...),
 or inside one is refused before anything is built or deleted. An
-existing destination is wiped only when it is empty or recognizably
-a previous CypherStack release (its `manifest.json` names this
-project and format); a mistyped `--out` pointing at any other
-non-empty directory is refused with its contents untouched.
+existing destination is wiped only when it is empty or is exactly
+a previous CypherStack release — its `manifest.json` names this
+project and format *and* the tree verifies against that manifest,
+every listed file present with its recorded hash and nothing
+extra. A manifest merely naming the project is not enough: one
+planted or left over in a folder of unrelated files must not
+bless wiping files it never listed, and a release file edited
+since its cut must not lose its edits. A mistyped `--out`
+pointing at any other non-empty directory is refused with its
+contents untouched; move or delete them yourself if the wipe is
+really intended.
 
 ## Verifying a release
 
