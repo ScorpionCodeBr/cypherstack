@@ -91,7 +91,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   its cut, is refused with contents untouched), and refuses a
   malformed/negative
   epoch or a version containing a path separator — none of these
-  is silently substituted or omitted. Verifying a signed manifest
+  is silently substituted or omitted. The version must agree in
+  every shipped file that declares it (`pyproject.toml`'s
+  `[project]` table — read section-aware, not first-match —
+  `cypherstack/__init__.py`, `frontend/package.json`, and the
+  lockfile's top level and root entry, name included): a
+  half-finished bump or a lockfile carrying npm-init defaults
+  refuses at build, in assembly preflight, and at verification,
+  even when every hash matches. Verifying a signed manifest
   without `--pubkey-file` says plainly that the signer was not
   checked.
 - Release assembly verifies the assembled tree against the

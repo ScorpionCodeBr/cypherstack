@@ -26,7 +26,17 @@ the key ceremony), so `--skip-frontend-build` with no
 manifest blessing a tree with no frontend or no license as "the
 release". A malformed or negative `SOURCE_DATE_EPOCH`/`--epoch`
 and a version containing a path separator are refused by name too,
-never silently substituted.
+never silently substituted. The version must also agree everywhere
+the shipped tree declares it — `pyproject.toml`'s `[project]`
+table, `cypherstack/__init__.py`'s `__version__`,
+`frontend/package.json`, and both the top level and the root entry
+of `frontend/package-lock.json` (whose package name must match
+`package.json` too) — so a half-finished version bump, or a
+lockfile still carrying npm-init defaults, refuses instead of
+signing a manifest that names a release its own code does not
+report. Bump every version-bearing file together. Verification
+holds the same line: a manifest naming a version the listed files
+do not declare fails even when every hash matches.
 
 Assembly refuses to run while a secret-looking file (`*.key` —
 including a backup such as `release.key.bak` — `*.pem`, key

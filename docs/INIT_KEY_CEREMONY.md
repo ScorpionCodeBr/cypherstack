@@ -165,7 +165,11 @@ What happens:
   tree as exposed (see "If the key is compromised" if it was ever
   committed or shipped).
 - Assembly refuses an incomplete tree (for example a missing
-  `frontend/dist/` or `LICENSE`), a malformed or negative epoch,
+  `frontend/dist/` or `LICENSE`), a tree whose version-bearing
+  files disagree (`pyproject.toml`, `cypherstack/__init__.py`,
+  `frontend/package.json`, `frontend/package-lock.json` — bump
+  them together; a half-finished bump refuses by name), a
+  malformed or negative epoch,
   and wiping an existing `--out` directory that is not empty or
   exactly a previous CypherStack release (it must verify against
   its own manifest, nothing extra, nothing edited) — a mistyped

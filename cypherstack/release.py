@@ -286,16 +286,165 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _pyproject_version(text: str) -> str:
+    """The ``version`` of the ``[project]`` table in pyproject text.
+
+    Section-aware on purpose: a ``version = ...`` under some
+    ``[tool.*]`` table earlier in the file is that tool's version,
+    not the project's, and taking the first match in the file
+    would name (and sign) the release after it.
+    """
+    in_project = False
+    versions: list[str] = []
+    malformed = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_project = stripped == "[project]"
+            continue
+        if not in_project or not re.match(r"version\b", stripped):
+            continue
+        match = re.fullmatch(
+            r"""version\s*=\s*(["'])([^"']+)\1\s*(?:#.*)?""", stripped
+        )
+        if match is None:
+            malformed = True
+        else:
+            versions.append(match.group(2))
+    if malformed or len(versions) != 1:
+        raise ValueError(
+            "pyproject.toml [project] must declare exactly one "
+            'version = "x.y.z" line'
+        )
+    return versions[0]
+
+
 def read_version(root: Path) -> str:
-    """Project version from ``pyproject.toml`` (``version = "x.y.z"``)."""
+    """Project version from ``pyproject.toml``'s ``[project]`` table."""
     text = (Path(root) / "pyproject.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    if match is None:
-        raise ValueError("no version found in pyproject.toml")
-    version = match.group(1)
+    version = _pyproject_version(text)
     if not _VERSION_RE.fullmatch(version):
         raise ValueError(f"unsafe version in pyproject.toml: {version!r}")
     return version
+
+
+# Files that declare the release version (or, for the lockfile, the
+# frontend name/version npm generated it from). The manifest version
+# comes from pyproject.toml, but the shipped tree states its version
+# in all of these places; if they disagree, the signed manifest
+# names a release whose own code reports a different version — the
+# classic half-finished version bump. The real tree proved the
+# point: package-lock.json still carried the npm-init defaults
+# (name "frontend", version "1.0.0") while everything else said
+# 0.1.0, and nothing noticed.
+_VERSION_FILES = (
+    "pyproject.toml",
+    "cypherstack/__init__.py",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+)
+
+# Version-bearing files are small; a listed one larger than this is
+# not a version file this verifier will parse into memory.
+_VERSION_FILE_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _read_version_file(root: Path, relative: str) -> str:
+    path = root / relative
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{relative} is not a regular file")
+    if path.stat().st_size > _VERSION_FILE_MAX_BYTES:
+        raise ValueError(f"{relative} is too large to be a version file")
+    return path.read_text(encoding="utf-8")
+
+
+def _declared_version_errors(
+    root: Path, version: str, only_paths: set[str] | None = None
+) -> list[str]:
+    """Errors where shipped files declare a version != ``version``.
+
+    Only files in ``only_paths`` are checked when given (verify and
+    assembly pass the manifest's listed paths, so a minimal manifest
+    that lists none of them is still a checkable hash list; a real
+    release lists all four because collection requires them).
+    A listed version file that cannot be parsed is an error, never
+    a skip: it ships inside the signed tree stating something this
+    verifier could not read.
+    """
+    root = Path(root)
+    errors: list[str] = []
+    declared: dict[str, str] = {}
+    frontend_name: str | None = None
+    for relative in _VERSION_FILES:
+        if only_paths is not None and relative not in only_paths:
+            continue
+        try:
+            text = _read_version_file(root, relative)
+            if relative == "pyproject.toml":
+                declared[relative] = _pyproject_version(text)
+            elif relative == "cypherstack/__init__.py":
+                assignments = [
+                    line.strip()
+                    for line in text.splitlines()
+                    if re.match(r"__version__\b", line.strip())
+                ]
+                match = (
+                    re.fullmatch(
+                        r"""__version__\s*=\s*(["'])([^"']+)\1\s*(?:#.*)?""",
+                        assignments[0],
+                    )
+                    if len(assignments) == 1
+                    else None
+                )
+                if match is None:
+                    raise ValueError(
+                        'must declare exactly one __version__ = "x.y.z"'
+                    )
+                declared[relative] = match.group(2)
+            else:
+                data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+                if not isinstance(data, dict):
+                    raise ValueError("top level is not a JSON object")
+                name = data.get("name")
+                declared_version = data.get("version")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("declares no package name")
+                if not isinstance(declared_version, str) or not declared_version:
+                    raise ValueError("declares no package version")
+                declared[relative] = declared_version
+                if relative == "frontend/package.json":
+                    frontend_name = name
+                else:
+                    packages = data.get("packages")
+                    root_entry = (
+                        packages.get("") if isinstance(packages, dict) else None
+                    )
+                    if not isinstance(root_entry, dict):
+                        raise ValueError('has no packages[""] root entry')
+                    root_name = root_entry.get("name")
+                    root_version = root_entry.get("version")
+                    if root_name != name or root_version != declared_version:
+                        errors.append(
+                            "frontend/package-lock.json root entry "
+                            f"declares {root_name!r} {root_version!r}, "
+                            f"but its top level declares {name!r} "
+                            f"{declared_version!r} (stale lockfile?)"
+                        )
+                    if frontend_name is not None and name != frontend_name:
+                        errors.append(
+                            "frontend/package-lock.json declares package "
+                            f"name {name!r}, but frontend/package.json "
+                            f"declares {frontend_name!r} (stale lockfile?)"
+                        )
+        except (ValueError, OSError) as exc:
+            errors.append(f"cannot read declared version in {relative}: {exc}")
+    for relative, declared_version in sorted(declared.items()):
+        if declared_version != version:
+            errors.append(
+                f"{relative} declares version {declared_version!r}, "
+                f"but the release version is {version!r}"
+            )
+    return errors
 
 
 def build_manifest(
@@ -316,8 +465,21 @@ def build_manifest(
     ):
         raise ValueError(f"invalid source_date_epoch: {source_date_epoch!r}")
     root = Path(root)
+    collected = collect_release_files(root)
+    # One version, stated everywhere: refuse to hash (and then sign)
+    # a tree whose shipped files disagree about which release they
+    # are, instead of blessing a half-finished version bump.
+    version_errors = _declared_version_errors(
+        root, version, {path.as_posix() for path in collected}
+    )
+    if version_errors:
+        raise ValueError(
+            "refusing to assemble a release with incoherent versions: "
+            + "; ".join(version_errors)
+            + ". Bump every version-bearing file together."
+        )
     entries = []
-    for relative in collect_release_files(root):
+    for relative in collected:
         full = root / relative
         entries.append(
             {
@@ -559,6 +721,18 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     entries, entry_errors = _manifest_entry_errors(manifest)
     errors.extend(entry_errors)
     listed = {entry["path"] for entry in entries}
+    # The manifest's version must be the version the shipped files
+    # declare: a signed manifest naming 9.9.9 over code reporting
+    # 0.1.0 (a half-finished bump, or a lockfile still carrying
+    # npm-init defaults) must not verify clean. Only listed files
+    # are read, and never through a symlink.
+    manifest_version = manifest.get("version")
+    if isinstance(manifest_version, str) and _VERSION_RE.fullmatch(
+        manifest_version
+    ):
+        errors.extend(
+            _declared_version_errors(root, manifest_version, listed)
+        )
     for entry in entries:
         path = entry["path"]
         full = root / path
@@ -836,6 +1010,19 @@ def assemble_release_tree(
                         "embedded RELEASE_KEY.pub names a different "
                         "key than the manifest signer"
                     )
+    # Version coherence is preflight too: a hand-built manifest
+    # naming a version the shipped files do not declare must refuse
+    # here, not after the previous release has been wiped and the
+    # post-copy verification removes the new tree.
+    manifest_version = manifest.get("version")
+    if isinstance(manifest_version, str):
+        problems.extend(
+            _declared_version_errors(
+                source_root,
+                manifest_version,
+                {entry["path"] for entry in entries},
+            )
+        )
     if problems:
         raise ValueError(
             "refusing to assemble: source does not match its "

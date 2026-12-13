@@ -42,7 +42,9 @@ from cypherstack.release import (  # noqa: E402
 def _fake_tree(root: Path) -> None:
     """A minimal repo-shaped tree to build manifests from."""
     (root / "cypherstack").mkdir()
-    (root / "cypherstack" / "__init__.py").write_text("# package\n")
+    (root / "cypherstack" / "__init__.py").write_text(
+        '__version__ = "9.9.9"\n'
+    )
     (root / "cypherstack" / "release.py").write_text("# release\n")
     (root / "scripts").mkdir()
     (root / "scripts" / "run_node.py").write_text("# node\n")
@@ -60,14 +62,18 @@ def _fake_tree(root: Path) -> None:
     # (RELEASE_KEY.pub stays absent — it is the one optional file).
     for name in ("requirements.txt", "ROADMAP.md", "LICENSE", "SECURITY.md"):
         (root / name).write_text("# fake\n")
-    for name in (
-        "package.json",
-        "package-lock.json",
-        "vite.config.ts",
-        "tsconfig.json",
-        "index.html",
-    ):
+    for name in ("vite.config.ts", "tsconfig.json", "index.html"):
         (root / "frontend" / name).write_text("# fake\n")
+    # Version-bearing files must agree with pyproject's 9.9.9:
+    # collection refuses a half-finished version bump.
+    (root / "frontend" / "package.json").write_text(
+        '{"name": "cypherstack-frontend", "version": "9.9.9"}\n'
+    )
+    (root / "frontend" / "package-lock.json").write_text(
+        '{"name": "cypherstack-frontend", "version": "9.9.9",'
+        ' "packages": {"": {"name": "cypherstack-frontend",'
+        ' "version": "9.9.9"}}}\n'
+    )
     (root / "assets").mkdir()
     (root / "assets" / "logo.png").write_bytes(b"\x89PNG fake\n")
     (root / "tests").mkdir()
@@ -354,6 +360,60 @@ def test_read_version_from_real_pyproject() -> None:
     assert read_version(REPO_ROOT) == "0.1.0"
 
 
+def test_version_must_agree_everywhere_it_is_declared(tmp_path: Path) -> None:
+    """A half-finished version bump must not build, assemble, or verify.
+
+    Regression: the manifest version came from pyproject.toml alone,
+    so a tree whose package reported 0.1.0 and whose lockfile still
+    carried the npm-init defaults (name "frontend", version
+    "1.0.0" — the real tree's state) built, assembled, and verified
+    clean under any manifest version. Every shipped file that
+    declares the version must now agree with the manifest.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    assert verify_release_tree(tmp_path, manifest) == []
+
+    # Each version-bearing file, knocked out of agreement in turn,
+    # stops the build by name.
+    edits = {
+        "cypherstack/__init__.py": '__version__ = "0.1.0"\n',
+        "frontend/package.json": (
+            '{"name": "cypherstack-frontend", "version": "0.1.0"}\n'
+        ),
+        "frontend/package-lock.json": (
+            '{"name": "frontend", "version": "1.0.0",'
+            ' "packages": {"": {"name": "frontend",'
+            ' "version": "1.0.0"}}}\n'
+        ),
+        "pyproject.toml": '[project]\nversion = "0.1.0"\n',
+    }
+    originals = {name: (tmp_path / name).read_text() for name in edits}
+    for name, content in edits.items():
+        (tmp_path / name).write_text(content)
+        with pytest.raises(ValueError, match="incoherent versions"):
+            build_manifest(tmp_path, "9.9.9", 0)
+        (tmp_path / name).write_text(originals[name])
+
+    # A manifest naming a version the shipped files do not declare
+    # fails verification even when every hash matches, and assembly
+    # refuses it in preflight, before wiping the destination.
+    wrong = dict(manifest, version="8.8.8")
+    errors = verify_release_tree(tmp_path, wrong)
+    assert any("declares version '9.9.9'" in e for e in errors)
+    dest = tmp_path.parent / "previous-release"
+    assemble_release_tree(tmp_path, dest, manifest)
+    with pytest.raises(ValueError, match="declares version"):
+        assemble_release_tree(tmp_path, dest, wrong)
+    assert (dest / MANIFEST_FILENAME).is_file()  # previous release intact
+
+    # read_version reads [project], not an earlier [tool.*] table.
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.example]\nversion = "1.2.3"\n\n[project]\nversion = "9.9.9"\n'
+    )
+    assert read_version(tmp_path) == "9.9.9"
+
+
 # -- signatures --------------------------------------------------------------
 
 
@@ -418,7 +478,10 @@ def test_assemble_wipes_stale_files(tmp_path: Path) -> None:
     stale = tmp_path / "docs" / "STALE.md"
     stale.write_text("old release\n")
     dest = tmp_path / "out"
-    assemble_release_tree(tmp_path, dest, build_manifest(tmp_path, "9.9.8", 0))
+    # The previous cut is the same version with the stale file
+    # listed: a manifest naming a version the tree does not declare
+    # is refused now, so it can no longer stand in for "older".
+    assemble_release_tree(tmp_path, dest, build_manifest(tmp_path, "9.9.9", 0))
     assert (dest / "docs" / "STALE.md").exists()
     stale.unlink()
     manifest = build_manifest(tmp_path, "9.9.9", 0)
