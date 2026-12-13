@@ -183,7 +183,11 @@ What happens:
   cannot read cannot be cleared and refuses the cut by name too.
   Treat that key as exposed
   too; deleting the note and re-cutting with the same key is not
-  enough if it was ever committed or shipped.
+  enough if it was ever committed or shipped. An armored
+  private-key block of any other key (PEM/PKCS#8, OpenSSH,
+  EC/RSA/DSA, PGP, PuTTY) in a shipped file refuses the cut the
+  same way, signed or not, and fails verification — rotate that
+  key too. Public-key and certificate blocks still ship.
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a tree with names that would
   collide or be renamed on another filesystem (`docs/Readme.md`

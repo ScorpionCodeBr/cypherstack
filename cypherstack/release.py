@@ -545,6 +545,44 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+# Armored private-key block headers: PEM/PKCS#8, OpenSSH, EC/RSA/DSA,
+# PGP (``... PRIVATE KEY BLOCK``), and the PuTTY key-file header.
+# Name checks cannot see these: a key pasted into ``docs/notes.md``
+# as a backup note has an innocent name, and the signing-side scan
+# (``private_key_leak_paths``) looks only for the release key itself,
+# so any *other* private key — a node identity, an SSH key, a TLS
+# key — hashed, signed, assembled, and verified clean inside the
+# release. The armor header is unambiguous (public-key and
+# certificate blocks do not match), so its presence in a shipped
+# file refuses the cut and fails verification, paths only reported.
+# Honest limit: armor headers only — a bare base64/DER key with no
+# header is not caught here, and this is not a general secret
+# scanner. The pattern is spelled so this file does not match
+# itself, and shipped docs/tests must not quote a full header.
+_PRIVATE_KEY_BLOCK_RE = re.compile(
+    rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+    rb"|PuTTY-User-Key-File-[0-9]+:"
+)
+
+
+def _carries_private_key_block(path: Path) -> bool:
+    """True if ``path`` contains an armored private-key block header.
+
+    Streamed with an overlap tail, so a header straddling a chunk
+    boundary is still found and a large file is never loaded whole.
+    Raises ``OSError`` for an unreadable file: a file that cannot
+    be read cannot be cleared.
+    """
+    tail = b""
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            window = tail + chunk
+            if _PRIVATE_KEY_BLOCK_RE.search(window):
+                return True
+            tail = window[-128:]
+    return False
+
+
 def _pyproject_version(text: str) -> str:
     """The ``version`` of the ``[project]`` table in pyproject text.
 
@@ -751,11 +789,19 @@ def build_manifest(
             + ". Bump every version-bearing file together."
         )
     entries = []
+    key_blocks: list[str] = []
     for relative in collected:
         full = root / relative
         try:
             size = full.stat().st_size
             digest = sha256_file(full)
+            # Contents, not just names: an armored private-key
+            # block pasted into an innocent file must refuse the
+            # cut here, signed or not — the signing-side scan
+            # knows only the release key, so another key would
+            # otherwise ship inside the signed release.
+            if _carries_private_key_block(full):
+                key_blocks.append(relative.as_posix())
         except OSError as exc:
             # An unreadable collected file (mode 000, a race with
             # another process) refuses by name: hashing it used to
@@ -773,6 +819,15 @@ def build_manifest(
                 "path": relative.as_posix(),
                 "sha256": digest,
             }
+        )
+    if key_blocks:
+        raise ValueError(
+            "refusing to assemble a release containing an armored "
+            "private-key block in: "
+            + ", ".join(sorted(key_blocks))
+            + ". A private key pasted into a shipped file is "
+            "published by the release; remove it, treat that key "
+            "as exposed and rotate it, then cut the release again."
         )
     return {
         "files": entries,
@@ -1280,6 +1335,11 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             digest = (
                 sha256_file(full) if size == entry["bytes"] else None
             )
+            key_block = (
+                _carries_private_key_block(full)
+                if size == entry["bytes"]
+                else False
+            )
         except OSError as exc:
             # A listed file the verifier cannot read (mode 000 in
             # a hostile tarball, say) is a verification error
@@ -1297,6 +1357,19 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             )
         elif digest != entry["sha256"].lower():
             errors.append(f"hash mismatch: {_display_path(path)}")
+        elif key_block:
+            # A tree cut any other way must not verify clean while
+            # carrying an armored private-key block: whoever cut
+            # it has published that key, and blessing the tree
+            # would hide exactly that. Scanned only at the
+            # manifest's size, like hashing, so a planted huge
+            # file is not read for a tree already rejected.
+            errors.append(
+                "private-key block in release tree: "
+                f"{_display_path(path)} carries an armored "
+                "private key; treat that key as exposed and "
+                "rotate it"
+            )
     # Every file in the tree must be listed, not just files matching
     # the include patterns: an extra file the patterns would never
     # collect (a stray script at the root, a cached .pyc) is exactly
@@ -1689,6 +1762,11 @@ def assemble_release_tree(
             digest = (
                 sha256_file(full) if size == entry["bytes"] else None
             )
+            key_block = (
+                _carries_private_key_block(full)
+                if size == entry["bytes"]
+                else False
+            )
         except OSError as exc:
             problems.append(
                 f"unreadable source file: {_display_path(path)} "
@@ -1702,6 +1780,15 @@ def assemble_release_tree(
             )
         elif digest != entry["sha256"].lower():
             problems.append(f"hash mismatch: {_display_path(path)}")
+        elif key_block:
+            # Preflight, like the rest: a hand-built manifest over
+            # a tree carrying an armored private-key block refuses
+            # here, with the previous release untouched, instead
+            # of after the wipe.
+            problems.append(
+                "private-key block in source file: "
+                f"{_display_path(path)}"
+            )
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):
         embedded = source_root / "RELEASE_KEY.pub"
         if embedded.is_file() and not embedded.is_symlink() \

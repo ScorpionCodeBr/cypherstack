@@ -2285,3 +2285,63 @@ def test_collect_refuses_cloud_credential_directories(
         planted.unlink()
         if planted.parent.name.startswith("."):
             planted.parent.rmdir()
+
+
+def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
+    """An armored private-key block refuses wherever it is pasted.
+
+    Regression: name checks refuse secret-looking names and the
+    signing-side scan looks for the release key itself, but any
+    other private key pasted into an innocent file (``docs/notes.md``
+    as a backup note) collected, hashed, and would have shipped
+    inside the signed release, and a tree cut that way verified
+    clean. Public-key and certificate blocks still ship. Headers
+    are built by concatenation so this shipped test file does not
+    itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    begin = "-----BEGIN "
+    for innocent in ("PUBLIC KEY", "CERTIFICATE", "PGP PUBLIC KEY BLOCK"):
+        notes.write_text(f"{begin}{innocent}-----\nZmFrZQ==\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for header in (
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ):
+        notes.write_text(f"# backup\n{begin}{header}-----\nZmFrZQ==\n")
+        with pytest.raises(ValueError, match="private-key block"):
+            build_manifest(tmp_path, "9.9.9", 0)
+    notes.write_text("PuTTY-User-Key" + "-File-2: ssh-ed25519\n")
+    with pytest.raises(ValueError, match="private-key block"):
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    # Verify side: a hand-built manifest whose hash matches the
+    # planted file still must not verify clean, and assembly
+    # preflight refuses before wiping anything.
+    notes.write_text(f"{begin}OPENSSH PRIVATE KEY-----\nZmFrZQ==\n")
+    data = notes.read_bytes()
+    manifest = {
+        "files": [
+            {
+                "bytes": len(data),
+                "path": "docs/notes.md",
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        ],
+        "format": 1,
+        "name": "cypherstack",
+        "source_date_epoch": 0,
+        "version": "9.9.9",
+    }
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("private-key block" in error for error in errors)
+    dest = tmp_path / "out"
+    with pytest.raises(ValueError, match="private-key block"):
+        assemble_release_tree(tmp_path, dest, manifest)
+    assert not dest.exists()
