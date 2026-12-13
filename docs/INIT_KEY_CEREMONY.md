@@ -197,6 +197,13 @@ signed. Verify the pristine directory, before running anything from
 it — caches created by running the code count as extra files and
 fail the check. Do not publish the release until this passes.
 
+The `--pubkey-file` must be the `RELEASE_KEY.pub` from your clean
+checkout, never the copy inside `release/<version>/` — the script
+refuses an anchor inside the release directory, because a tree
+verified against its own embedded key attests only itself. The
+embedded copy is still checked: if it is malformed or names a
+different key than the manifest signer, verification fails.
+
 As a second check, reproduce the build from the same source tree and
 epoch and compare — see `docs/RELEASES.md` ("Reproducing a build").
 A mismatch is a signal, not a failure to hide.

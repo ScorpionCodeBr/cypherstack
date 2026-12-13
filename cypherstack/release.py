@@ -368,6 +368,33 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
         errors.append(f"manifest source_date_epoch is invalid: {epoch!r}")
     if "signature" in manifest and not verify_manifest_signature(manifest):
         errors.append("manifest signature is invalid")
+    # A release ships its own RELEASE_KEY.pub, and that embedded
+    # anchor must name the signer: a tree whose embedded anchor
+    # names a different key than its manifest would tell the next
+    # verifier to trust a key that did not sign these bytes (the
+    # signing side already refuses to cut such a release; verify
+    # must refuse to bless one cut any other way). A malformed
+    # embedded anchor fails too, signed or not. A symlinked one is
+    # already refused by the tree walk below, so it is not read.
+    embedded_pub = root / "RELEASE_KEY.pub"
+    if embedded_pub.is_file() and not embedded_pub.is_symlink():
+        try:
+            embedded_key = read_public_key_file(embedded_pub)
+        except (ValueError, OSError) as exc:
+            errors.append(f"embedded RELEASE_KEY.pub is malformed: {exc}")
+        else:
+            signature = manifest.get("signature")
+            signer = (
+                signature.get("public_key")
+                if isinstance(signature, dict)
+                else None
+            )
+            if isinstance(signer, str) and embedded_key != signer.lower():
+                errors.append(
+                    "embedded RELEASE_KEY.pub names a different key "
+                    f"than the manifest signer (embedded "
+                    f"{embedded_key}, signed by {signer.lower()})"
+                )
     entries, entry_errors = _manifest_entry_errors(manifest)
     errors.extend(entry_errors)
     listed = {entry["path"] for entry in entries}
@@ -425,7 +452,15 @@ def read_public_key_file(path: Path) -> str:
     another key, or garbage — is refused rather than silently
     ignored: the file is the trust anchor for every release, so it
     must mean one thing to a human reader and to this parser alike.
+    A symlink (or any non-regular file) is refused too: the anchor
+    must be the file the verifier named, not whatever a link in a
+    copied tree points at today.
     """
+    if Path(path).is_symlink() or not Path(path).is_file():
+        raise ValueError(
+            f"public key file must be a regular file, not a symlink "
+            f"or special file: {path}"
+        )
     keys = [
         stripped
         for line in Path(path).read_text(encoding="utf-8").splitlines()

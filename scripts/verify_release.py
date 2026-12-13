@@ -62,6 +62,25 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         expected_pubkey = expected_pubkey.lower()
     if args.pubkey_file is not None:
+        # The trust anchor must come from outside the release being
+        # verified: a RELEASE_KEY.pub inside the tree attests only
+        # itself, so an attacker-signed tree carrying the attacker's
+        # key would verify clean against its own embedded anchor.
+        pubkey_resolved = args.pubkey_file.expanduser().resolve()
+        release_resolved = release_dir.expanduser().resolve()
+        if (
+            pubkey_resolved == release_resolved
+            or release_resolved in pubkey_resolved.parents
+        ):
+            print(
+                "refusing --pubkey-file inside the release directory: "
+                "the trust anchor must come from outside the release "
+                "being verified (for example the RELEASE_KEY.pub in "
+                "a clean checkout, or --pubkey with the announced "
+                "fingerprint)",
+                file=sys.stderr,
+            )
+            return 1
         try:
             expected_pubkey = read_public_key_file(args.pubkey_file)
         except (ValueError, OSError) as exc:

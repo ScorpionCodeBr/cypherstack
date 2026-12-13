@@ -113,7 +113,14 @@ key formats are exactly 64 hex chars — a spaced or otherwise
 malformed key is refused by name, not misreported as a different
 signer. `RELEASE_KEY.pub` must hold exactly one key line (comments
 and blank lines allowed): a second non-comment line is refused,
-so the trust anchor can never name two keys at once.
+so the trust anchor can never name two keys at once, and reading
+it refuses a symlink or any non-regular file. The anchor embedded
+in the release tree must also name the manifest signer — a tree
+whose embedded `RELEASE_KEY.pub` is malformed or names a different
+key fails — and `--pubkey-file` must point outside the release
+directory: an anchor inside the tree being verified attests only
+itself, so verify against the `RELEASE_KEY.pub` from a clean
+checkout or the announced fingerprint (`--pubkey`).
 
 Assembly checks itself the same way: the manifest is hashed and
 signed before copying, so after copying, the assembled tree is

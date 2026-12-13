@@ -880,3 +880,67 @@ def test_signing_refuses_key_that_is_not_the_published_one(
     pub_path.symlink_to(target)
     with pytest.raises(SystemExit, match="symlink"):
         check(signer, tmp_path)
+
+
+def test_verify_refuses_embedded_anchor_naming_another_key(
+    tmp_path: Path,
+) -> None:
+    """The embedded RELEASE_KEY.pub must name the manifest signer.
+
+    Regression: signing refused to cut a release whose embedded
+    trust anchor named a different key than its manifest, but
+    verification blessed one cut any other way — the tree told the
+    next verifier to trust a key that did not sign these bytes.
+    A malformed embedded anchor fails too; the matching one passes.
+    """
+    _fake_tree(tmp_path)
+    signer = Identity.generate()
+    other = Identity.generate()
+    embedded = tmp_path / "RELEASE_KEY.pub"
+    embedded.write_text(other.public_key_hex + "\n")
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), signer)
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("embedded RELEASE_KEY.pub" in e for e in errors)
+    embedded.write_text(signer.public_key_hex + "\ngarbage\n")
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), signer)
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any("embedded RELEASE_KEY.pub is malformed" in e for e in errors)
+    embedded.write_text("# release key\n" + signer.public_key_hex + "\n")
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), signer)
+    assert verify_release_tree(tmp_path, manifest) == []
+
+
+def test_verify_cli_refuses_anchor_from_inside_the_release(
+    tmp_path: Path,
+) -> None:
+    """A trust anchor inside the tree being verified attests itself.
+
+    Regression: --pubkey-file release/RELEASE_KEY.pub verified an
+    attacker-signed tree clean against the attacker's own embedded
+    key, and a symlinked --pubkey-file was silently followed to
+    whatever it pointed at. The anchor must be a regular file
+    outside the release directory.
+    """
+    _fake_tree(tmp_path)
+    signer = Identity.generate()
+    (tmp_path / "RELEASE_KEY.pub").write_text(signer.public_key_hex + "\n")
+    manifest = sign_manifest(build_manifest(tmp_path, "9.9.9", 0), signer)
+    dest = tmp_path / "out"
+    assemble_release_tree(tmp_path, dest, manifest)
+    inside = _run_cli(
+        "verify_release.py",
+        str(dest),
+        "--pubkey-file",
+        str(dest / "RELEASE_KEY.pub"),
+    )
+    assert inside.returncode == 1
+    assert "inside the release directory" in inside.stderr
+    link = tmp_path / "link.pub"
+    link.symlink_to(dest / "RELEASE_KEY.pub")
+    with pytest.raises(ValueError, match="regular file"):
+        read_public_key_file(link)
+    outside = tmp_path / "RELEASE_KEY.pub"
+    ok = _run_cli(
+        "verify_release.py", str(dest), "--pubkey-file", str(outside)
+    )
+    assert ok.returncode == 0, ok.stderr
