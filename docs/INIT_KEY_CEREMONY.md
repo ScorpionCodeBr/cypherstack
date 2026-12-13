@@ -204,7 +204,11 @@ python scripts/verify_release.py release/0.1.0 --pubkey-file RELEASE_KEY.pub
 The script checks three things and fails loudly on any of them:
 
 1. Every listed file exists with the recorded size and SHA-256.
-2. No file is missing and no extra file is present.
+2. No file is missing, no extra file or directory is present, and
+   nothing in the tree (the directory itself included) is
+   setuid/setgid or world-writable — the manifest attests bytes,
+   not modes, so verified code must not be rewritable by any
+   local user after the check.
 3. The manifest signature is valid **and** was made by the public key
    you expected. A signature from any other key fails.
 

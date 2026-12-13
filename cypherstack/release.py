@@ -664,6 +664,38 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
     return entries, errors
 
 
+# Permission bits a verified tree must never carry. The manifest
+# attests bytes, not modes, so without this check a tree could
+# verify clean while its code is world-writable (any local user
+# rewrites the verified bytes afterwards) or setuid/setgid (running
+# it carries the owner's privilege, which no signed byte asked
+# for). Assembly pins 0644/0755, so nothing a real release
+# contains is refused. Group-write and the execute bit stay
+# allowed: extraction under a 002 umask produces the first, and
+# chmod +x on a script is the second; neither lets a stranger
+# mutate the tree nor elevates privilege.
+_UNSAFE_MODE_BITS = 0o6002
+
+
+def _unsafe_mode_error(path: Path, label: str) -> str | None:
+    """Error string if ``path`` carries setuid/setgid/world-write."""
+    if os.name != "posix":
+        return None
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except OSError:
+        return None
+    if not mode & _UNSAFE_MODE_BITS:
+        return None
+    return (
+        f"unsafe permissions in release tree: {label} is mode "
+        f"{mode:04o} (setuid/setgid or world-writable); the "
+        f"manifest attests bytes, not modes, so a verified tree "
+        f"must not be mutable by strangers or run with its "
+        f"owner's privilege"
+    )
+
+
 def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     """Check a release tree against its manifest; returns error strings.
 
@@ -763,14 +795,29 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     # release assembled by make_release.py contains only regular,
     # singly-linked files, so nothing legitimate is refused.
     # Non-regular entries (FIFOs, sockets, devices) fail the same way.
+    # So do unsafe permission bits (see _UNSAFE_MODE_BITS), on the
+    # release directory itself as well as everything in it: a
+    # world-writable root lets a stranger replace verified files
+    # wholesale. And a directory the manifest does not imply — an
+    # empty planted directory, say — is an extra entry the signed
+    # bytes never named, exactly like an extra file; assembly only
+    # ever creates directories that hold listed files.
+    root_mode_error = _unsafe_mode_error(root, "the release directory itself")
+    if root_mode_error is not None:
+        errors.append(root_mode_error)
     actual_files: set[str] = set()
+    actual_dirs: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for name in dirnames + filenames:
             candidate = Path(dirpath) / name
             relative = candidate.relative_to(root).as_posix()
             if candidate.is_symlink():
                 errors.append(f"symlink not allowed in release tree: {relative}")
-            elif candidate.is_file():
+                continue
+            mode_error = _unsafe_mode_error(candidate, relative)
+            if mode_error is not None:
+                errors.append(mode_error)
+            if candidate.is_file():
                 if _link_count(candidate) > 1:
                     errors.append(
                         f"hard link not allowed in release tree: "
@@ -778,12 +825,21 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
                     )
                 if relative != MANIFEST_FILENAME:
                     actual_files.add(relative)
-            elif not candidate.is_dir():
+            elif candidate.is_dir():
+                actual_dirs.add(relative)
+            else:
                 errors.append(
                     f"non-regular file not allowed in release tree: {relative}"
                 )
     for path in sorted(actual_files - listed):
         errors.append(f"unexpected file not in manifest: {path}")
+    expected_dirs = {
+        "/".join(path.split("/")[:i])
+        for path in listed
+        for i in range(1, len(path.split("/")))
+    }
+    for path in sorted(actual_dirs - expected_dirs):
+        errors.append(f"unexpected directory not in manifest: {path}")
     return errors
 
 
@@ -1031,15 +1087,32 @@ def assemble_release_tree(
     check_release_dest_wipe_safe(dest_root)
     if dest_root.exists():
         shutil.rmtree(dest_root)
+    # Pin modes instead of inheriting the umask: under umask 0 the
+    # copies would be world-writable — a signed release any local
+    # user could rewrite — and under any umask two maintainers
+    # would assemble trees differing in everything but bytes.
+    # 0644 files in 0755 directories, whatever the shell said.
+    dest_root.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(dest_root, 0o755)
     for entry in manifest["files"]:
         relative = Path(entry["path"])
         target = dest_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            parent = target.parent
+            while parent != dest_root:
+                os.chmod(parent, 0o755)
+                parent = parent.parent
         shutil.copyfile(source_root / relative, target)
+        if os.name == "posix":
+            os.chmod(target, 0o644)
     (dest_root / MANIFEST_FILENAME).write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if os.name == "posix":
+        os.chmod(dest_root / MANIFEST_FILENAME, 0o644)
     # The manifest was hashed (and possibly signed) before copying,
     # so a source file that changed in between — or a copy that went
     # wrong — would leave a signed manifest that does not describe

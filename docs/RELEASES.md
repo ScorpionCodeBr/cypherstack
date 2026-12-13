@@ -135,7 +135,16 @@ fail the check, listed or not: a listed symlink verifies against
 its target's bytes today and runs whatever the target holds
 tomorrow, a hard link lets a write through its other name change
 the verified file after verification, and a symlinked directory
-hides extra files from the walk. A
+hides extra files from the walk. Unsafe permission bits fail it
+too: the manifest attests bytes, not modes, so a setuid/setgid or
+world-writable file, directory, manifest, or release directory
+itself is refused — verified code must not be rewritable by any
+local user after the check, nor run with its owner's privilege.
+Assembly pins modes (`0644` files, `0755` directories) instead of
+inheriting the umask, so a cut under umask 0 cannot produce that
+world-writable tree itself. A directory the manifest does not
+imply (an empty planted directory, say) is an extra entry and
+fails the same way an extra file does. A
 malformed manifest entry, a duplicate, or a path escaping the
 tree (`../`, absolute) fails verification rather than crashing it.
 So do duplicate JSON keys in the manifest (plain parsing would

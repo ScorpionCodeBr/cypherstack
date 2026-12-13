@@ -305,6 +305,70 @@ def test_verify_refuses_symlinks_in_release_tree(tmp_path: Path) -> None:
         hidden.rmdir()
 
 
+def test_verify_refuses_unsafe_modes_and_planted_directories(
+    tmp_path: Path,
+) -> None:
+    """Bytes matching the manifest is not the whole tree.
+
+    Regression: the manifest attests bytes, not modes, and
+    verification ignored both modes and empty directories — a
+    setuid script, a world-writable code directory and manifest,
+    and a planted empty directory all verified clean, so the
+    "exactly what the key holder signed" tree could be rewritten
+    by any local user after the check or run with its owner's
+    privilege. Assembly also inherited the umask, so a cut under
+    umask 0 produced that world-writable tree itself.
+    """
+    if os.name != "posix":
+        pytest.skip("permission bits are POSIX-only")
+    root = tmp_path / "repo"
+    root.mkdir()
+    _fake_tree(root)
+    manifest = build_manifest(root, "9.9.9", 0)
+    assert verify_release_tree(root, manifest) == []
+
+    script = root / "scripts" / "run_node.py"
+    script.chmod(0o4755)
+    (root / "docs").chmod(0o777)
+    (root / "planted").mkdir()
+    errors = verify_release_tree(root, manifest)
+    assert any(
+        "unsafe permissions" in e and "run_node.py" in e for e in errors
+    )
+    assert any("unsafe permissions" in e and "docs" in e for e in errors)
+    assert any(
+        "unexpected directory not in manifest: planted" in e for e in errors
+    )
+    script.chmod(0o644)
+    (root / "docs").chmod(0o755)
+    (root / "planted").rmdir()
+
+    # The release directory itself, and the manifest in it, count.
+    root.chmod(0o777)
+    errors = verify_release_tree(root, manifest)
+    assert any(
+        "unsafe permissions" in e and "release directory itself" in e
+        for e in errors
+    )
+    root.chmod(0o755)
+    assert verify_release_tree(root, manifest) == []
+
+    # Assembly pins 0644/0755 whatever the umask says.
+    dest = tmp_path / "assembled"
+    old_umask = os.umask(0)
+    try:
+        assemble_release_tree(root, dest, manifest)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o755
+    assert stat.S_IMODE((dest / "docs").stat().st_mode) == 0o755
+    assert stat.S_IMODE((dest / "docs" / "SPEC.md").stat().st_mode) == 0o644
+    assert (
+        stat.S_IMODE((dest / MANIFEST_FILENAME).stat().st_mode) == 0o644
+    )
+    assert verify_release_tree(dest, manifest) == []
+
+
 def test_verify_rejects_malformed_manifest_entries(tmp_path: Path) -> None:
     """Hostile manifest entries fail verification, never crash it."""
     _fake_tree(tmp_path)
