@@ -116,8 +116,10 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
   key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
   private/preshared config line) pasted into a
-  shipped file also refuses the cut, signed or not, and fails
-  verification: the scan above knows only the release key, so
+  shipped file, or named into a shipped path itself (the manifest
+  publishes paths, so innocent contents do not save it), also
+  refuses the cut, signed or not, and fails
+  verification, with the matched token redacted in reports: the scan above knows only the release key, so
   another key would otherwise ship inside the signed release.
   Public counterparts still ship; a bare base64/DER/hex key with
   no header or distinctive prefix is not caught.

@@ -2405,3 +2405,72 @@ def test_wireguard_config_keys_refuse_by_content(tmp_path: Path) -> None:
         notes.write_text("[Interface]\n" + label + f"Key = {key}\n")
         with pytest.raises(ValueError, match="private-key material"):
             build_manifest(tmp_path, "9.9.9", 0)
+
+
+def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
+    """A recognizable key named into a path refuses, redacted.
+
+    Regression: the content scan read file bytes only, so a token
+    named into a file or directory (``docs/xprv….md`` with
+    innocent contents) collected, entered the signed manifest,
+    and verified clean — publishing the key in every tree
+    listing. The path is now scanned with the same patterns, and
+    reports redact the match so refusing does not re-publish it.
+    Public counterparts named into a path still ship. Tokens are
+    built by concatenation so this shipped test file does not
+    itself carry one.
+    """
+    _fake_tree(tmp_path)
+    public = tmp_path / "docs" / ("xpub" + "9" * 107 + ".md")
+    public.write_text("innocent\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+    public.unlink()
+
+    for relative in (
+        Path("docs") / ("xprv" + "9" * 107 + ".md"),
+        Path("docs") / ("nsec1" + "q" * 58) / "notes.md",
+        Path("docs") / ("AGE-SECRET" + "-KEY-1" + "Q" * 58 + ".md"),
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("innocent\n")
+        # The age name also trips the secret-name check first;
+        # either refusal is loud and redacted.
+        with pytest.raises(
+            ValueError, match="private-key material|looks like a secret"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the key.
+        assert "9" * 40 not in str(exc.value)
+        assert "q" * 40 not in str(exc.value)
+        assert "Q" * 40 not in str(exc.value)
+        assert "<redacted-private-key>" in str(exc.value)
+
+        # Verify and assembly preflight refuse a hand-built
+        # manifest over the same tree, also redacted.
+        data = planted.read_bytes()
+        manifest = {
+            "files": [
+                {
+                    "bytes": len(data),
+                    "path": relative.as_posix(),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            ],
+            "format": 1,
+            "name": "cypherstack",
+            "source_date_epoch": 0,
+            "version": "9.9.9",
+        }
+        errors = verify_release_tree(tmp_path, manifest)
+        assert any("private-key material" in error for error in errors)
+        assert all("9" * 40 not in error for error in errors)
+        assert all("q" * 40 not in error for error in errors)
+        dest = tmp_path / "out"
+        with pytest.raises(ValueError, match="private-key material") as exc:
+            assemble_release_tree(tmp_path, dest, manifest)
+        assert "9" * 40 not in str(exc.value)
+        assert not dest.exists()
+        planted.unlink()
+        if planted.parent.name.startswith(("nsec1",)):
+            planted.parent.rmdir()

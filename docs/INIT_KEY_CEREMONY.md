@@ -188,8 +188,10 @@ What happens:
   OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
   key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
   private/preshared config line) in a shipped
-  file refuses the cut the same way, signed or not, and fails
-  verification — rotate that key too. Public counterparts still
+  file, or named into a shipped path itself, refuses the cut the
+  same way, signed or not, and fails
+  verification, with the matched token redacted in reports —
+  rotate that key too. Public counterparts still
   ship.
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a tree with names that would

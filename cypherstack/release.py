@@ -338,7 +338,7 @@ def _path_collision_errors(paths: list[str]) -> list[str]:
                 errors.append(
                     "paths collide on case-insensitive or "
                     f"normalization-insensitive filesystems: "
-                    f"{existing!r} and {prefix!r}"
+                    f"{_display_path(existing)!r} and {_display_path(prefix)!r}"
                 )
     return errors
 
@@ -349,11 +349,18 @@ def _display_path(path: str) -> str:
     A planted file name carrying terminal escape sequences must not
     be able to rewrite the verifier's output when it is reported,
     and a bidi override or lone surrogate must not make the
-    reported name read as a different one (or fail to print).
+    reported name read as a different one (or fail to print). A
+    path that itself carries recognizable private-key material
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below) is redacted at the match:
+    reporting the refusal must not re-publish the key into logs.
     """
-    if any(not char.isprintable() for char in path):
-        return repr(path)
-    return path
+    redacted = _PRIVATE_KEY_BLOCK_RE.sub(
+        b"<redacted-private-key>",
+        path.encode("utf-8", "surrogatepass"),
+    ).decode("utf-8", "surrogatepass")
+    if any(not char.isprintable() for char in redacted):
+        return repr(redacted)
+    return redacted
 
 
 def _display_signer(value: str) -> str:
@@ -513,7 +520,7 @@ def collect_release_files(root: Path) -> list[Path]:
     for name in collected:
         reason = _portable_path_error(name)
         if reason is not None:
-            refused.append(f"{name!r} ({reason})")
+            refused.append(f"{_display_path(name)!r} ({reason})")
     refused.extend(_path_collision_errors(collected))
     if missing:
         raise ValueError(
@@ -557,7 +564,10 @@ def sha256_file(path: Path) -> str:
 # them, and a tunnel config pasted into ``docs/examples/`` as a
 # node-operator example is exactly how one would ship. Name checks
 # cannot see these: a key pasted into ``docs/notes.md`` as a backup
-# note has an innocent name, and the
+# note has an innocent name — and the reverse, a key named into the
+# path itself (``docs/xprv….md`` with innocent contents), ships in
+# the manifest and every tree listing, so the path is scanned with
+# the same patterns and redacted wherever it is reported — and the
 # signing-side scan (``private_key_leak_paths``) looks only for the
 # release key itself, so any *other* private key — a node identity,
 # an SSH key, a TLS key, a wallet seed key — hashed, signed,
@@ -603,6 +613,23 @@ def _carries_private_key_block(path: Path) -> bool:
                 return True
             tail = window[-128:]
     return False
+
+
+def _path_carries_private_key_material(path: str) -> bool:
+    """True if the path string itself carries a recognizable key.
+
+    The manifest and the tree listing publish every path, so a
+    token named into a file or directory publishes the key even
+    when the file's contents are innocent — the mirror image of
+    the content scan above, and the same reason the release-key
+    scan searches path names too.
+    """
+    return (
+        _PRIVATE_KEY_BLOCK_RE.search(
+            path.encode("utf-8", "surrogatepass")
+        )
+        is not None
+    )
 
 
 def _pyproject_version(text: str) -> str:
@@ -822,8 +849,12 @@ def build_manifest(
             # cut here, signed or not — the signing-side scan
             # knows only the release key, so another key would
             # otherwise ship inside the signed release.
-            if _carries_private_key_block(full):
-                key_blocks.append(relative.as_posix())
+            if _carries_private_key_block(full) or (
+                _path_carries_private_key_material(relative.as_posix())
+            ):
+                # Redacted: when the path itself is the leak,
+                # naming it verbatim would re-publish the key.
+                key_blocks.append(_display_path(relative.as_posix()))
         except OSError as exc:
             # An unreadable collected file (mode 000, a race with
             # another process) refuses by name: hashing it used to
@@ -831,7 +862,7 @@ def build_manifest(
             # refusal every other bad tree gets.
             raise ValueError(
                 "refusing to assemble a release with an unreadable "
-                f"file: {relative.as_posix()} "
+                f"file: {_display_path(relative.as_posix())} "
                 f"({exc.strerror or exc}). Make it readable or "
                 "remove it, then cut the release again."
             ) from exc
@@ -847,7 +878,8 @@ def build_manifest(
             "refusing to assemble a release containing "
             "recognizable private-key material in: "
             + ", ".join(sorted(key_blocks))
-            + ". A private key pasted into a shipped file is "
+            + ". A private key pasted into a shipped file or "
+            "named into its path is "
             "published by the release; remove it, treat that key "
             "as exposed and rotate it, then cut the release again."
         )
@@ -989,7 +1021,7 @@ def private_key_leak_paths(
             # scan must refuse by name, never crash mid-ceremony
             # and never sign a tree it could not fully scan.
             raise ValueError(
-                f"cannot scan {relative} for the private release "
+                f"cannot scan {_display_path(relative)} for the private release "
                 f"key ({exc.strerror or exc}); refusing to sign a "
                 "tree that could not be fully scanned"
             ) from exc
@@ -1114,7 +1146,7 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             # cascade into missing/unexpected-file noise.
             errors.append(
                 "manifest entry must have exactly path, bytes and "
-                f"sha256: {path!r}"
+                f"sha256: {_display_path(path) if isinstance(path, str) else path!r}"
             )
         size = entry.get("bytes")
         digest = entry.get("sha256")
@@ -1125,7 +1157,10 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             or "\\" in path
             or any(part in ("", ".", "..") for part in path.split("/"))
         ):
-            errors.append(f"manifest entry has an unsafe path: {path!r}")
+            errors.append(
+                "manifest entry has an unsafe path: "
+                f"{_display_path(path) if isinstance(path, str) else path!r}"
+            )
             continue
         if path == MANIFEST_FILENAME:
             errors.append("manifest lists itself as a release file")
@@ -1144,7 +1179,7 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
         reason = _portable_path_error(path)
         if reason is not None:
             errors.append(
-                f"manifest entry path {reason}: {path!r}"
+                f"manifest entry path {reason}: {_display_path(path)!r}"
             )
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             errors.append(
@@ -1345,6 +1380,17 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     for entry in entries:
         path = entry["path"]
         full = root / path
+        if _path_carries_private_key_material(path):
+            # The manifest itself publishes this path, whatever
+            # the file holds or whether it exists: a key named
+            # into a path must not verify clean. Reported
+            # redacted, so the report does not re-publish it.
+            errors.append(
+                "private-key material in release tree: "
+                f"{_display_path(path)} carries recognizable "
+                "private-key material in its path; treat that key "
+                "as exposed and rotate it"
+            )
         if full.is_symlink() or not full.is_file():
             errors.append(f"missing file: {_display_path(path)}")
             continue
@@ -1768,6 +1814,14 @@ def assemble_release_tree(
     for entry in entries:
         path = entry["path"]
         full = source_root / path
+        if _path_carries_private_key_material(path):
+            # Preflight, redacted: assembling would publish the
+            # key in the destination tree and its manifest even
+            # with innocent contents.
+            problems.append(
+                "private-key material in source path: "
+                f"{_display_path(path)}"
+            )
         if full.is_symlink() or not full.is_file():
             problems.append(f"missing source file: {_display_path(path)}")
             continue

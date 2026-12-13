@@ -90,9 +90,12 @@ material — an armored block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP,
 PuTTY, or SSH2), an age secret key, a BIP32 extended private key
 (`xprv` and kin), a Nostr `nsec`, or a WireGuard private/preshared
 config line (bare base64, named only by its label) — pasted into an
-innocent file such as `docs/notes.md` refuses the cut, signed or
-not, and a tree
-carrying one fails verification — the signing-side scan knows only
+innocent file such as `docs/notes.md`, or named into a file or
+directory path itself (the manifest and every tree listing publish
+paths, so innocent contents do not save it) — refuses the cut,
+signed or not, and a tree
+carrying one fails verification; reports redact the matched token
+so refusing does not re-publish it — the signing-side scan knows only
 the release key itself, so any other key would otherwise ship
 inside the signed release. Public counterparts still ship; a bare
 base64/DER/hex key with no header or distinctive prefix is not
