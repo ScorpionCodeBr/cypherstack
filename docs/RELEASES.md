@@ -59,8 +59,11 @@ portable and collision-free: `docs/Readme.md` beside
 case-insensitive or normalization-insensitive filesystem,
 silently overwriting one signed file with another, and a
 reserved Windows name (`CON.txt`), a trailing dot or space
-Windows strips, a `:` in a name, or a control character cannot
-arrive as signed either — all refuse by name. The refusal is loud,
+Windows strips, a `:` in a name, a control character, or an
+invisible character (a bidi override, a zero-width/format
+character, a lone surrogate from a non-UTF-8 file name) cannot
+arrive as signed either — all refuse by name, so the name a
+reader sees is the name that was signed. The refusal is loud,
 never a silent skip — move the file outside the repository, or
 replace the link with a regular copy, and cut the release again.
 
@@ -157,8 +160,10 @@ malformed manifest entry, a duplicate, or a path escaping the
 tree (`../`, absolute) fails verification rather than crashing it,
 as does a non-portable or case-fold-colliding path (above), so a
 manifest cut any other way cannot bless a tree extraction would
-merge or rename; a control character in a reported path is
-escaped, never printed raw to the terminal.
+merge or rename; a control or invisible character in a reported
+path, field name, or signer string is escaped, never printed raw
+to the terminal, and a lone surrogate in the manifest fails
+signature verification cleanly instead of crashing the verifier.
 So do duplicate JSON keys in the manifest (plain parsing would
 silently keep the last value, so the bytes could mean two things),
 an empty file list, and a wrong name, version, or epoch. The

@@ -167,7 +167,8 @@ What happens:
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a tree with names that would
   collide or be renamed on another filesystem (`docs/Readme.md`
-  beside `docs/README.md`, a reserved `CON.txt`, a trailing dot),
+  beside `docs/README.md`, a reserved `CON.txt`, a trailing dot,
+  an invisible bidi/zero-width character in a name),
   a tree whose version-bearing
   files disagree (`pyproject.toml`, `cypherstack/__init__.py`,
   `frontend/package.json`, `frontend/package-lock.json` — bump

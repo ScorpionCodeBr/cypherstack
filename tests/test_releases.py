@@ -1565,3 +1565,67 @@ def test_verifier_inputs_are_bounded(tmp_path: Path, monkeypatch) -> None:
     os.chmod(key_path, 0o600)
     with pytest.raises(SystemExit, match="too large"):
         make_release.load_key(key_path, REPO_ROOT)
+
+
+def test_invisible_names_and_hostile_manifest_text_refuse(
+    tmp_path: Path,
+) -> None:
+    """Untrusted names/text cannot spoof or crash the verifier.
+
+    Regression: a file named with a bidi override (U+202E) collected,
+    signed, and verified clean — the name a reader sees is not the
+    name that was signed; a manifest path carrying a lone surrogate
+    (hostile JSON) crashed signature verification with
+    UnicodeEncodeError instead of failing cleanly; and an unknown
+    manifest field name carrying terminal escapes was printed raw
+    into the verifier's report, where it could rewrite the output.
+    """
+    _fake_tree(tmp_path)
+    spoofed = tmp_path / "docs" / "evil\u202egnp.md"
+    spoofed.write_text("# spoofed\n")
+    with pytest.raises(ValueError, match="invisible"):
+        collect_release_files(tmp_path)
+
+    def manifest_for(path: str) -> dict:
+        return {
+            "files": [
+                {
+                    "bytes": 2,
+                    "path": path,
+                    "sha256": hashlib.sha256(b"x\n").hexdigest(),
+                }
+            ],
+            "format": 1,
+            "name": "cypherstack",
+            "source_date_epoch": 0,
+            "version": "9.9.9",
+        }
+
+    # The same name in a manifest cut any other way fails
+    # verification, and no error carries the override raw.
+    errors = verify_release_tree(
+        tmp_path, manifest_for("docs/evil\u202egnp.md")
+    )
+    assert any("invisible" in e for e in errors)
+    assert all("\u202e" not in e for e in errors)
+    spoofed.unlink()
+
+    # A lone surrogate cannot be encoded into the canonical bytes,
+    # so no signature over such a manifest can be valid — that is
+    # a clean False / error list, never a traceback.
+    hostile = manifest_for("docs/\udcff.md")
+    hostile["signature"] = {
+        "public_key": "ab" * 32,
+        "value": "cd" * 64,
+    }
+    assert verify_manifest_signature(hostile) is False
+    errors = verify_release_tree(tmp_path, hostile)
+    assert any("invisible" in e for e in errors)
+    assert any("signature is invalid" in e for e in errors)
+
+    # Unknown field names are untrusted text too: reported escaped.
+    unknown = manifest_for("docs/SPEC.md")
+    unknown["evil\x1b[2Kfield"] = 1
+    errors = verify_release_tree(tmp_path, unknown)
+    assert any("unknown field" in e for e in errors)
+    assert all("\x1b" not in e for e in errors)

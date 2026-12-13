@@ -96,9 +96,19 @@ def main(argv: list[str] | None = None) -> int:
             not isinstance(signature.get("public_key"), str)
             or signature["public_key"].lower() != expected_pubkey
         ):
+            # repr unless it is plain hex: the signer string is
+            # untrusted manifest text and must not carry terminal
+            # escapes or bidi overrides into this report.
+            signer = signature.get("public_key")
+            shown = (
+                signer.lower()
+                if isinstance(signer, str)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", signer)
+                else repr(signer)
+            )
             errors.append(
                 "manifest was signed by a different key than the expected one "
-                f"(signed by {signature.get('public_key')}, "
+                f"(signed by {shown}, "
                 f"expected {expected_pubkey})"
             )
         elif not verify_manifest_signature(manifest):

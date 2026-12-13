@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 292 tests, all passing. **No independent security review has been
+has 293 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -70,8 +70,11 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   `docs/README.md` would merge on extraction to a
   case-insensitive filesystem, overwriting one signed file with
   another, and reserved Windows names, trailing dots/spaces,
-  `:`-style characters, and control characters cannot arrive as
-  signed — collection and verification both refuse them.
+  `:`-style characters, control characters, and invisible
+  characters (bidi overrides, zero-width/format characters, lone
+  surrogates) cannot arrive as signed — collection and
+  verification both refuse them, so the name a reader sees is the
+  name that was signed.
 - Signing refuses a `--key-file` inside the repository under any
   name (an innocent name in a walked directory would otherwise ship
   inside the signed release), a group/world-readable key file, and
@@ -160,7 +163,11 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   file over 4 KiB is refused before parsing, and a listed file
   whose size alone mismatches is refused without hashing it, so
   a hostile download cannot exhaust or hang the tool meant to
-  check it.
+  check it. Hostile manifest text cannot crash or spoof it
+  either: a lone surrogate in a path fails signature verification
+  cleanly instead of raising, and untrusted names, field names,
+  and signer strings are reported escaped, never raw to the
+  terminal.
 
 The project does **not** claim:
 
@@ -262,10 +269,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-292 figure assumes all three are present.
+293 figure assumes all three are present.
 
 ```sh
-# Full test suite (292 tests; takes about a minute)
+# Full test suite (293 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

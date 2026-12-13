@@ -163,8 +163,14 @@ def _looks_like_secret(name: str) -> bool:
 # verifier's own output when a path is printed. Release paths must
 # therefore be portable and collision-free under case folding and
 # NFC normalization, directories included (``Docs/`` vs ``docs/``
-# merge on extraction). Nothing in a real release is refused: the
-# tree's own names are plain ASCII.
+# merge on extraction). Invisible characters are refused for the
+# same reason: a bidi override (U+202E), a zero-width space, or a
+# lone surrogate (how a non-UTF-8 file name arrives from the
+# filesystem, and how hostile manifest JSON spells one) makes the
+# name a reader sees different from the name that was signed, can
+# spoof the verifier's own output, and a surrogate cannot even be
+# encoded into the canonical bytes that get signed. Nothing in a
+# real release is refused: the tree's own names are plain ASCII.
 _WINDOWS_RESERVED_NAMES = (
     {"con", "prn", "aux", "nul"}
     | {f"com{digit}" for digit in range(10)}
@@ -184,6 +190,12 @@ def _portable_path_error(path: str) -> str | None:
             ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in part
         ):
             return "contains a control character"
+        if any(not char.isprintable() for char in part):
+            # Bidi overrides, zero-width/format characters, line
+            # separators, unassigned code points, lone surrogates:
+            # invisible in a listing, so the displayed name is not
+            # the signed name.
+            return "contains an invisible or non-printable character"
         if any(char in _PORTABLE_FORBIDDEN_CHARS for char in part):
             return "contains a character Windows forbids in file names"
         if part.split(".")[0].rstrip(" ").casefold() in (
@@ -222,11 +234,25 @@ def _display_path(path: str) -> str:
     """``path`` for an error message, with control chars escaped.
 
     A planted file name carrying terminal escape sequences must not
-    be able to rewrite the verifier's output when it is reported.
+    be able to rewrite the verifier's output when it is reported,
+    and a bidi override or lone surrogate must not make the
+    reported name read as a different one (or fail to print).
     """
-    if _portable_path_error(path) == "contains a control character":
+    if any(not char.isprintable() for char in path):
         return repr(path)
     return path
+
+
+def _display_signer(value: str) -> str:
+    """A manifest signer string for an error message.
+
+    A real signer is 64 hex chars and prints as itself; anything
+    else is untrusted text that must not carry terminal escapes or
+    bidi overrides into the verifier's report, so it is repr'd.
+    """
+    if re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        return value.lower()
+    return repr(value)
 
 
 def _is_included(path: Path) -> bool:
@@ -308,13 +334,16 @@ def collect_release_files(root: Path) -> list[Path]:
             # the release instead of being silently skipped, so the
             # maintainer moves the file out of the tree.
             if path.is_symlink():
-                refused.append(f"{relative.as_posix()} (symlink)")
+                refused.append(f"{_display_path(relative.as_posix())} (symlink)")
                 continue
             # A secret-looking directory component is a secret too:
             # docs/.env/prod or scripts/id_rsa/backup carries an
             # innocent file name under a name that must never ship.
             if any(_looks_like_secret(part) for part in relative.parts):
-                refused.append(f"{relative.as_posix()} (looks like a secret)")
+                refused.append(
+                    f"{_display_path(relative.as_posix())} "
+                    "(looks like a secret)"
+                )
                 continue
             if path.is_dir():
                 continue
@@ -324,12 +353,13 @@ def collect_release_files(root: Path) -> list[Path]:
                 # hide exactly the kind of stray entry the loud
                 # refusals above exist to surface.
                 refused.append(
-                    f"{relative.as_posix()} (not a regular file)"
+                    f"{_display_path(relative.as_posix())} "
+                    "(not a regular file)"
                 )
                 continue
             if _link_count(path) > 1:
                 refused.append(
-                    f"{relative.as_posix()} (hard link, "
+                    f"{_display_path(relative.as_posix())} (hard link, "
                     f"{_link_count(path)} links)"
                 )
                 continue
@@ -634,11 +664,15 @@ def verify_manifest_signature(manifest: dict) -> bool:
     try:
         public_key = bytes.fromhex(signature["public_key"])
         value = bytes.fromhex(signature["value"])
+        canonical = canonical_manifest_bytes(manifest)
     except (KeyError, TypeError, ValueError):
+        # ValueError covers UnicodeEncodeError: a manifest carrying
+        # a lone surrogate (hostile JSON, e.g. "\udcff" in a path)
+        # cannot be encoded into canonical bytes at all, so no
+        # signature over it can be valid — report that, never
+        # crash the verifier on the download it exists to check.
         return False
-    return Identity.verify(
-        public_key, canonical_manifest_bytes(manifest), value
-    )
+    return Identity.verify(public_key, canonical, value)
 
 
 _MANIFEST_KEYS = {
@@ -669,7 +703,10 @@ def _manifest_header_errors(manifest: dict) -> list[str]:
     unknown = sorted(set(manifest) - _MANIFEST_KEYS)
     if unknown:
         errors.append(
-            "manifest has unknown field(s): " + ", ".join(unknown)
+            # repr: a field name is untrusted text and must not carry
+            # terminal escapes or bidi overrides into the report.
+            "manifest has unknown field(s): "
+            + ", ".join(repr(field) for field in unknown)
         )
     fmt = manifest.get("format")
     if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt != RELEASE_FORMAT:
@@ -754,7 +791,9 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             errors.append("manifest lists itself as a release file")
             continue
         if path in seen:
-            errors.append(f"manifest lists a file twice: {path}")
+            errors.append(
+                f"manifest lists a file twice: {_display_path(path)}"
+            )
             continue
         seen.add(path)
         # Portable and collision-free, exactly as collection
@@ -768,12 +807,18 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
                 f"manifest entry path {reason}: {path!r}"
             )
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-            errors.append(f"manifest entry has an invalid size: {path}")
+            errors.append(
+                "manifest entry has an invalid size: "
+                f"{_display_path(path)}"
+            )
             continue
         if not isinstance(digest, str) or not re.fullmatch(
             r"[0-9a-fA-F]{64}", digest
         ):
-            errors.append(f"manifest entry has an invalid sha256: {path}")
+            errors.append(
+                "manifest entry has an invalid sha256: "
+                f"{_display_path(path)}"
+            )
             continue
         entries.append(entry)
     errors.extend(_path_collision_errors(sorted(seen)))
@@ -864,7 +909,8 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
                 errors.append(
                     "embedded RELEASE_KEY.pub names a different key "
                     f"than the manifest signer (embedded "
-                    f"{embedded_key}, signed by {signer.lower()})"
+                    f"{embedded_key}, signed by "
+                    f"{_display_signer(signer)})"
                 )
     entries, entry_errors = _manifest_entry_errors(manifest)
     errors.extend(entry_errors)
@@ -885,7 +931,7 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
         path = entry["path"]
         full = root / path
         if full.is_symlink() or not full.is_file():
-            errors.append(f"missing file: {path}")
+            errors.append(f"missing file: {_display_path(path)}")
             continue
         if full.stat().st_size != entry["bytes"]:
             # Already refused; do not hash it. Hashing a file whose
@@ -893,11 +939,11 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             # sparse terabyte, say) hang the verifier on a tree it
             # has already decided to reject.
             errors.append(
-                f"size mismatch: {path} "
+                f"size mismatch: {_display_path(path)} "
                 f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
             )
         elif sha256_file(full) != entry["sha256"].lower():
-            errors.append(f"hash mismatch: {path}")
+            errors.append(f"hash mismatch: {_display_path(path)}")
     # Every file in the tree must be listed, not just files matching
     # the include patterns: an extra file the patterns would never
     # collect (a stray script at the root, a cached .pyc) is exactly
@@ -1166,11 +1212,11 @@ def assemble_release_tree(
         path = entry["path"]
         full = source_root / path
         if full.is_symlink() or not full.is_file():
-            problems.append(f"missing source file: {path}")
+            problems.append(f"missing source file: {_display_path(path)}")
             continue
         if _link_count(full) > 1:
             problems.append(
-                f"source file is a hard link: {path} "
+                f"source file is a hard link: {_display_path(path)} "
                 f"({_link_count(full)} links)"
             )
             continue
@@ -1178,11 +1224,11 @@ def assemble_release_tree(
             # As in verification: a size mismatch already refuses,
             # so a huge changed source file is not hashed either.
             problems.append(
-                f"size mismatch: {path} "
+                f"size mismatch: {_display_path(path)} "
                 f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
             )
         elif sha256_file(full) != entry["sha256"].lower():
-            problems.append(f"hash mismatch: {path}")
+            problems.append(f"hash mismatch: {_display_path(path)}")
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):
         embedded = source_root / "RELEASE_KEY.pub"
         if embedded.is_file() and not embedded.is_symlink() \
