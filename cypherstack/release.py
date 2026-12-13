@@ -112,8 +112,11 @@ SECRET_SUFFIXES = (
     ".pkcs12",
 )
 # Exact names other tooling writes credentials into: SSH private
-# keys, the npm/PyPI/netrc credential files, and kubeconfig
-# (cluster client keys and tokens). A backup counts too
+# keys, the npm/PyPI/netrc credential files, kubeconfig
+# (cluster client keys and tokens), and the client config files
+# that hold passwords or tokens by design — MySQL ``.my.cnf`` /
+# ``.mylogin.cnf``, libpq ``.pg_service.conf``, s3cmd ``.s3cfg``,
+# and rclone's ``rclone.conf`` (OAuth tokens). A backup counts too
 # (``.npmrc.bak``), via the ``stem.`` check in _looks_like_secret.
 SECRET_NAMES = {
     "id_rsa",
@@ -137,6 +140,13 @@ SECRET_NAMES = {
     ".kube",
     ".boto",
     "auth.json",
+    ".my.cnf",
+    "my.cnf",
+    ".mylogin.cnf",
+    ".pg_service.conf",
+    "pg_service.conf",
+    ".s3cfg",
+    "rclone.conf",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -161,6 +171,9 @@ SECRET_WORDS = {
     "keypairs",
     "secring",
     "gnupg",
+    "kubeconfig",
+    "netrc",
+    "htpasswd",
 }
 # Delimited word pairs with the same meaning: private_key.txt,
 # api-key.json, access_token.txt, refresh_token.txt, ssh_key.txt,
@@ -261,7 +274,18 @@ def _looks_like_secret(name: str) -> bool:
     credential file is most likely to carry. A trailing number on
     a word (``access_token2.txt``, a numbered copy) does not save
     it either. ``publicKey.txt``, ``tokenDesign.md``, and
-    ``tokenizer.ts`` stay innocent.
+    ``tokenizer.ts`` stay innocent. The exact-name credential
+    files count under their variant spellings too: ``kubeconfig``
+    as an extension (``prod.kubeconfig``,
+    ``admin.kubeconfig.yaml`` — how cluster exports are actually
+    named), the Windows ``_netrc`` spelling curl and git read
+    there, and a bare ``htpasswd`` beside ``.htpasswd`` all
+    collected and would have shipped while the canonical names
+    refused, as did the client config files that hold passwords
+    or tokens by design: MySQL ``.my.cnf``/``.mylogin.cnf``,
+    libpq ``.pg_service.conf``, s3cmd ``.s3cfg``, and rclone's
+    ``rclone.conf`` (backups included). ``kube-design.md``,
+    ``mysql-design.md``, and ``rclone-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (

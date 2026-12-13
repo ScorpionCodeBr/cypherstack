@@ -61,7 +61,12 @@ single-word store (`passphrase.txt`, `keypair.json`,
 `secring.gpg`, a `.gnupg` directory), a credential directory
 (`.ssh`, `.aws`, `.azure`, `.docker` — its `config.json` holds
 registry auth — or `.kube`), an `auth.json`, a legacy `.boto`,
-or a `*.jwk`/`*.pkcs12` key container, any symlink, or any hard
+or a `*.jwk`/`*.pkcs12` key container, a variant spelling of an
+exact-name credential file (`prod.kubeconfig`,
+`admin.kubeconfig.yaml`, the Windows `_netrc`, a bare `htpasswd`),
+or a client config that holds passwords or tokens by design
+(MySQL `.my.cnf`/`.mylogin.cnf`, libpq `.pg_service.conf`, s3cmd
+`.s3cfg`, rclone's `rclone.conf`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

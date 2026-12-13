@@ -2291,6 +2291,62 @@ def test_collect_refuses_camelcase_credential_names(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_variant_credential_file_names(
+    tmp_path: Path,
+) -> None:
+    """Variant spellings of exact-name credential files must refuse.
+
+    Regression: ``kubeconfig``, ``.netrc``, and ``.htpasswd``
+    refused, but ``prod.kubeconfig`` / ``admin.kubeconfig.yaml``
+    (kubeconfig as an extension — how cluster exports are
+    actually named), the Windows ``_netrc`` spelling curl and git
+    read there, and a bare ``htpasswd`` collected and would have
+    shipped in a signed release. So did the client config files
+    that hold passwords or tokens by design: MySQL
+    ``.my.cnf``/``.mylogin.cnf``, libpq ``.pg_service.conf``,
+    s3cmd ``.s3cfg``, and rclone's ``rclone.conf``. Innocent
+    neighbours (``kube-design.md``, ``mysql-design.md``,
+    ``rclone-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/kube-design.md",
+        "docs/mysql-design.md",
+        "docs/rclone-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/kube-design.md",
+        "docs/mysql-design.md",
+        "docs/rclone-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/prod.kubeconfig",
+        "docs/admin.kubeconfig.yaml",
+        "scripts/_netrc",
+        "docs/htpasswd",
+        "docs/htpasswd.txt",
+        "docs/.my.cnf",
+        "scripts/my.cnf",
+        "docs/.my.cnf.bak",
+        "docs/.mylogin.cnf",
+        "docs/.pg_service.conf",
+        "scripts/pg_service.conf",
+        "docs/.s3cfg",
+        "docs/rclone.conf",
+        "docs/rclone.conf.bak",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_collect_refuses_cloud_credential_directories(
     tmp_path: Path,
 ) -> None:
