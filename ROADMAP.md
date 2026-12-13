@@ -198,8 +198,7 @@
   gossip, refused on WebSocket gossip and direct publication,
   surviving restarts, fail-closed on a corrupt record, counts-only
   in `/info`, operator CLI `--delete-cid`/`--undelete-cid` (no HTTP
-  delete endpoint, by design), 13 tests in `tests/test_deletion.py`
-  (245 total), see `docs/DELETION.md`. Still open from C2: the
+  delete endpoint, by design), 14 tests in `tests/test_deletion.py`, see `docs/DELETION.md`. Still open from C2: the
   author-signed retract message (protocol change, undecided) and
   local deletion for encrypted envelopes/tip profiles. The other
   three blockers — anti-spam, key revocation/rotation, trustworthy

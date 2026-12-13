@@ -103,7 +103,10 @@ SECRET_SUFFIXES = (
     ".keystore",
     ".jks",
     ".kdbx",
+    ".kdb",
     ".ppk",
+    ".p8",
+    ".ovpn",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, and kubeconfig
@@ -118,6 +121,7 @@ SECRET_NAMES = {
     ".pypirc",
     ".netrc",
     "kubeconfig",
+    "wallet.dat",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -134,6 +138,8 @@ SECRET_WORDS = {
     "apikey",
     "privatekey",
     "keystore",
+    "mnemonic",
+    "keychain",
 }
 # Delimited word pairs with the same meaning: private_key.txt,
 # api-key.json, access_token.txt, refresh_token.txt, ssh_key.txt,
@@ -148,6 +154,9 @@ SECRET_WORD_PAIRS = {
     ("refresh", "token"),
     ("ssh", "key"),
     ("signing", "key"),
+    ("seed", "phrase"),
+    ("recovery", "phrase"),
+    ("service", "account"),
 }
 
 
@@ -170,7 +179,15 @@ def _looks_like_secret(name: str) -> bool:
     tooling writes by exact name — ``.npmrc``, ``.pypirc``,
     ``.netrc``, ``kubeconfig`` (backups included) — and delimited
     ``refresh_token``/``api_token``/``ssh_key``/``signing-key``
-    names, all of which collected and would have shipped.
+    names, all of which collected and would have shipped. So
+    does wallet recovery material — a ``mnemonic.txt``, a
+    ``seed-phrase``/``recovery_phrase`` note, a ``wallet.dat``,
+    a ``login.keychain-db`` — and the remaining key containers
+    other tooling writes: an Apple ``.p8`` signing key, an
+    ``.ovpn`` profile (which embeds its private key), a legacy
+    KeePass ``.kdb``, and a cloud ``service-account.json`` key
+    file. ``seed``/``recovery``/``wallet`` alone stay innocent
+    (``seed.ts``, ``recovery.md``, ``wallet-design.md`` ship).
     """
     lowered = name.lower()
     if (

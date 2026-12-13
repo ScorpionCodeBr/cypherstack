@@ -2070,3 +2070,59 @@ def test_collect_refuses_tool_credential_files(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+
+def test_collect_refuses_wallet_recovery_and_key_containers(
+    tmp_path: Path,
+) -> None:
+    """Wallet recovery material must refuse like a private key.
+
+    Regression: secret-name matching knew key suffixes, dotenv
+    names, tool credential files, and delimited credential
+    words, but not the recovery material a maintainer actually
+    keeps beside a project — ``mnemonic.txt``, a
+    ``seed-phrase``/``recovery_phrase`` note, ``wallet.dat``,
+    ``login.keychain-db`` — nor the remaining key containers
+    other tooling writes: an Apple ``.p8`` signing key, an
+    ``.ovpn`` profile (which embeds its private key), a legacy
+    KeePass ``.kdb``, or a cloud ``service-account.json`` key
+    file. Any of them dropped into a walked directory collected
+    and would have shipped in the signed release. Innocent
+    neighbours (``seed.ts``, ``recovery.md``,
+    ``wallet-design.md``, ``phrase-book.md``) still collect:
+    ``seed``/``recovery``/``wallet`` alone are not secrets.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/seed.ts",
+        "docs/recovery.md",
+        "docs/wallet-design.md",
+        "docs/phrase-book.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/seed.ts",
+        "docs/recovery.md",
+        "docs/wallet-design.md",
+        "docs/phrase-book.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/mnemonic.txt",
+        "docs/seed-phrase.txt",
+        "scripts/recovery_phrase.md",
+        "docs/wallet.dat",
+        "docs/wallet.dat.bak",
+        "docs/login.keychain-db",
+        "scripts/AuthKey.p8",
+        "docs/client.ovpn",
+        "docs/passwords.kdb",
+        "scripts/service-account.json",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()

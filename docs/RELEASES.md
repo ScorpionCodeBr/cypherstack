@@ -47,7 +47,9 @@ dotenv name in any position
 and friends, a tool credential file (`.npmrc`, `.pypirc`,
 `.netrc`, `kubeconfig`, backups included), or a credential
 store such as `credentials.json`, `private_key.txt`, or
-`refresh_token.txt`), any symlink, or any hard
+`refresh_token.txt`, wallet recovery material such as
+`mnemonic.txt`, `seed-phrase.txt`, or `wallet.dat`, or a key
+container such as `*.p8`, `*.ovpn`, or `service-account.json`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent
