@@ -26,6 +26,7 @@ Honest limits, stated plainly:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -654,6 +655,80 @@ def sign_manifest(manifest: dict, identity: Identity) -> dict:
         "value": identity.sign(canonical_manifest_bytes(manifest)).hex(),
     }
     return signed
+
+
+def private_key_leak_paths(
+    root: Path, relative_paths: list[str], private_key_hex: str
+) -> list[str]:
+    """Listed paths whose name or contents carry the private key.
+
+    Collection refuses secret-looking *names*, symlinks, and hard
+    links, and signing refuses a key file inside the repository —
+    but none of that sees the key's *contents* copied into an
+    innocent file: ``docs/notes.md`` with the 64 hex chars pasted
+    as a backup note hashed, signed, assembled, and verified clean,
+    shipping the one secret the ceremony exists to protect inside
+    the signed release itself. The signing side knows the key, so
+    it can look for exactly it — never printed, only the offending
+    paths are returned.
+
+    Encodings searched: the raw 32 bytes, hex in any case with
+    optional whitespace/colon/dash separators between bytes (the
+    copy-paste and wrapped-line forms), base64 (standard and
+    URL-safe, padded or not), and UTF-16 hex. The path itself is
+    searched too: a file *named* with the key ships it in the
+    manifest. Files are streamed with an overlap, so a match
+    straddling a chunk boundary is still found and a large file
+    is never loaded whole. Honest limit: this finds this key in
+    these encodings; it is not a general secret scanner, and an
+    unsigned cut (which never sees the key) cannot run it.
+    """
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", private_key_hex):
+        # Never echo the value: a malformed "key" may still be one.
+        raise ValueError("private key must be exactly 64 hex chars")
+    lowered = private_key_hex.lower()
+    raw = bytes.fromhex(lowered)
+    pairs = [lowered[i : i + 2].encode() for i in range(0, 64, 2)]
+    hex_pattern = re.compile(
+        rb"(?i)" + rb"[\s:\-]{0,4}".join(pairs)
+    )
+    exact = {
+        raw,
+        base64.b64encode(raw),
+        base64.b64encode(raw).rstrip(b"="),
+        base64.urlsafe_b64encode(raw),
+        base64.urlsafe_b64encode(raw).rstrip(b"="),
+        lowered.encode("utf-16-le"),
+        lowered.encode("utf-16-be"),
+        lowered.upper().encode("utf-16-le"),
+        lowered.upper().encode("utf-16-be"),
+    }
+
+    def carries(data: bytes) -> bool:
+        return hex_pattern.search(data) is not None or any(
+            needle in data for needle in exact
+        )
+
+    root = Path(root)
+    leaks: list[str] = []
+    for relative in relative_paths:
+        if carries(relative.encode("utf-8", "surrogatepass")):
+            leaks.append(relative)
+            continue
+        full = root / relative
+        if full.is_symlink() or not full.is_file():
+            continue
+        tail = b""
+        with open(full, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                window = tail + chunk
+                if carries(window):
+                    leaks.append(relative)
+                    break
+                # Longer than any searched encoding, so a match
+                # split across chunks is whole in the next window.
+                tail = window[-512:]
+    return sorted(leaks)
 
 
 def verify_manifest_signature(manifest: dict) -> bool:

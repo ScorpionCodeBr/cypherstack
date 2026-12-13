@@ -31,6 +31,7 @@ from cypherstack.release import (  # noqa: E402
     collect_release_files,
     environment_epoch,
     load_manifest,
+    private_key_leak_paths,
     read_public_key_file,
     read_version,
     sign_manifest,
@@ -1629,3 +1630,75 @@ def test_invisible_names_and_hostile_manifest_text_refuse(
     errors = verify_release_tree(tmp_path, unknown)
     assert any("unknown field" in e for e in errors)
     assert all("\x1b" not in e for e in errors)
+
+
+def test_signing_refuses_tree_carrying_the_private_key(
+    tmp_path: Path,
+) -> None:
+    """The key's contents in an innocent file must stop the cut.
+
+    Regression: collection checked names, links, and modes, and
+    signing checked where the key *file* lives — but the hex pasted
+    into docs/notes.md as a backup note hashed, signed, assembled,
+    and verified clean, shipping the private key inside the signed
+    release. The signing side knows the key, so it scans every
+    listed file (and its name) for exactly it, in the encodings a
+    copy-paste produces, and refuses naming paths only.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    identity = Identity.generate()
+    key_hex = identity.private_key_hex
+    raw = bytes.fromhex(key_hex)
+    variants = {
+        "docs/notes.md": f"backup: {key_hex}\n".encode(),
+        "docs/upper.md": key_hex.upper().encode(),
+        "docs/spaced.md": " ".join(
+            key_hex[i : i + 2] for i in range(0, 64, 2)
+        ).encode(),
+        "docs/wrapped.md": (
+            key_hex[:32] + "\n  " + key_hex[32:]
+        ).encode(),
+        "docs/raw.bin": b"prefix" + raw + b"suffix",
+        "docs/b64.md": base64.b64encode(raw),
+        f"docs/{key_hex}.md": b"# named with the key\n",
+        # The public key is meant to ship; it is not a leak.
+        "docs/public.md": identity.public_key_hex.encode(),
+    }
+    for relative, content in variants.items():
+        (tmp_path / relative).write_bytes(content)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    leaks = private_key_leak_paths(
+        tmp_path,
+        [entry["path"] for entry in manifest["files"]],
+        key_hex,
+    )
+    assert leaks == sorted(
+        name for name in variants if name != "docs/public.md"
+    )
+
+    # Wired into the CLI: key file safely outside the repo, its
+    # contents planted in a walked directory under an innocent
+    # name — the cut refuses, prints no key, assembles nothing.
+    key_file = tmp_path / "release.key"
+    key_file.write_text(key_hex + "\n")
+    key_file.chmod(0o600)
+    planted = REPO_ROOT / "docs" / "notes-should-not-ship.md"
+    planted.write_text(f"backup: {key_hex}\n")
+    try:
+        result = _run_cli(
+            "make_release.py",
+            "--out",
+            str(tmp_path / "out"),
+            "--key-file",
+            str(key_file),
+            "--skip-frontend-build",
+        )
+        assert result.returncode != 0
+        assert "private release key itself appears" in result.stderr
+        assert "docs/notes-should-not-ship.md" in result.stderr
+        assert key_hex not in result.stderr + result.stdout
+        assert not (tmp_path / "out").exists()
+    finally:
+        planted.unlink()

@@ -46,6 +46,7 @@ from cypherstack.release import (  # noqa: E402
     check_release_dest,
     check_release_dest_wipe_safe,
     environment_epoch,
+    private_key_leak_paths,
     read_public_key_file,
     read_version,
     sign_manifest,
@@ -252,6 +253,37 @@ def check_signer_matches_published_key(
     return None
 
 
+def check_no_private_key_leak(
+    identity: Identity, repo_root: Path, manifest: dict
+) -> None:
+    """Refuse to sign a tree that carries the private key itself.
+
+    The key file must live outside the repo, but its contents can
+    still be copied into an innocent file (``docs/notes.md`` with
+    the hex pasted as a backup note) — collection checks names,
+    links, and modes, not contents, so that tree hashed, signed,
+    and verified clean with the secret inside the signed release.
+    Scan every file the manifest lists (names included) for this
+    key before signing; name the offending paths, never the key.
+    """
+    leaks = private_key_leak_paths(
+        repo_root,
+        [entry["path"] for entry in manifest["files"]],
+        identity.private_key_hex,
+    )
+    if leaks:
+        raise SystemExit(
+            "no release was cut: the private release key itself "
+            "appears in file(s) this release would ship: "
+            + ", ".join(leaks)
+            + ". Remove it, and treat the key as exposed — it sat "
+            "in the working tree, so if it was ever committed or "
+            "shipped, follow the compromised-key procedure in "
+            "docs/INIT_KEY_CEREMONY.md and generate a new key "
+            "instead of re-cutting with this one."
+        )
+
+
 def build_frontend(repo_root: Path, epoch: int) -> None:
     env = dict(os.environ)
     env["SOURCE_DATE_EPOCH"] = str(epoch)
@@ -316,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         raise SystemExit(f"no release was cut: {exc}") from exc
     if identity is not None:
+        check_no_private_key_leak(identity, repo_root, manifest)
         manifest = sign_manifest(manifest, identity)
         print(f"signed manifest with key {args.key_file}")
     else:

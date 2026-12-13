@@ -163,7 +163,14 @@ What happens:
   format): if it refuses, move the key out / `chmod 600` it /
   remove the other link, and treat a key that sat in the working
   tree as exposed (see "If the key is compromised" if it was ever
-  committed or shipped).
+  committed or shipped). Before signing, every file the release
+  would ship — its name included — is also scanned for the
+  private key itself (raw bytes, hex in any case with optional
+  separators between bytes, base64, UTF-16 hex): the hex pasted
+  into an innocent `docs/notes.md` as a backup note refuses the
+  cut naming the paths, never the key. Treat that key as exposed
+  too; deleting the note and re-cutting with the same key is not
+  enough if it was ever committed or shipped.
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a tree with names that would
   collide or be renamed on another filesystem (`docs/Readme.md`

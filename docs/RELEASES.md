@@ -111,7 +111,18 @@ signed release), a group/world-readable key file (`chmod 600`
 it), and a hard-linked key file (another path names the same key
 and could sit inside the repository where the path check cannot
 see it), and a `--key-file` that is missing or not a regular
-file (a directory, a FIFO) is refused by name. Assembly wipes
+file (a directory, a FIFO) is refused by name. The key file
+living outside the repo is not enough on its own: its contents
+copied into an innocent file (`docs/notes.md` with the hex pasted
+as a backup note) would ship inside the signed release, and
+collection checks names, links, and modes, not contents. So
+before signing, every file the manifest lists — its name
+included — is scanned for this key (raw bytes, hex in any case
+with optional separators between bytes, base64, UTF-16 hex); a
+hit refuses the cut naming the paths, never the key, and the key
+must be treated as exposed. That scan finds this key in those
+encodings; it is not a general secret scanner, and an unsigned
+cut, which never sees the key, cannot run it. Assembly wipes
 its destination first, so `--out` pointing at
 the repository, a collected directory (`docs/`, `frontend/`, ...),
 or inside one is refused before anything is built or deleted. An
