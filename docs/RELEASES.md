@@ -104,7 +104,9 @@ an empty file list, and a wrong name, version, or epoch.
 `--pubkey` and `--pubkey-file` are mutually exclusive, and both
 key formats are exactly 64 hex chars — a spaced or otherwise
 malformed key is refused by name, not misreported as a different
-signer.
+signer. `RELEASE_KEY.pub` must hold exactly one key line (comments
+and blank lines allowed): a second non-comment line is refused,
+so the trust anchor can never name two keys at once.
 
 Assembly checks itself the same way: the manifest is hashed and
 signed before copying, so after copying, the assembled tree is

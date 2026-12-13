@@ -418,21 +418,36 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
 
 
 def read_public_key_file(path: Path) -> str:
-    """Read a ``RELEASE_KEY.pub`` file: first non-comment line, hex."""
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            # Exactly 64 hex chars, nothing else: bytes.fromhex would
-            # silently accept embedded spaces, and the spaced string
-            # would then never match a manifest signer, failing with
-            # a misleading "different key". Normalize case so the
-            # return value always compares equal to a signer hex.
-            if not re.fullmatch(r"[0-9a-fA-F]{64}", stripped):
-                raise ValueError(
-                    "public key must be exactly 64 hex chars (32 bytes)"
-                )
-            return stripped.lower()
-    raise ValueError(f"no public key found in {path}")
+    """Read a ``RELEASE_KEY.pub`` file: exactly one key line, hex.
+
+    Blank lines and ``#`` comment lines are allowed; the one
+    remaining line must be the key. A second non-comment line —
+    another key, or garbage — is refused rather than silently
+    ignored: the file is the trust anchor for every release, so it
+    must mean one thing to a human reader and to this parser alike.
+    """
+    keys = [
+        stripped
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if (stripped := line.strip()) and not stripped.startswith("#")
+    ]
+    if not keys:
+        raise ValueError(f"no public key found in {path}")
+    if len(keys) > 1:
+        raise ValueError(
+            f"{path} must contain exactly one public key line; "
+            f"found {len(keys)} non-comment lines"
+        )
+    # Exactly 64 hex chars, nothing else: bytes.fromhex would
+    # silently accept embedded spaces, and the spaced string
+    # would then never match a manifest signer, failing with
+    # a misleading "different key". Normalize case so the
+    # return value always compares equal to a signer hex.
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", keys[0]):
+        raise ValueError(
+            "public key must be exactly 64 hex chars (32 bytes)"
+        )
+    return keys[0].lower()
 
 
 def check_release_dest(source_root: Path, dest_root: Path) -> None:

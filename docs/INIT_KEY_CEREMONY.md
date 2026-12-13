@@ -89,8 +89,11 @@ cat > RELEASE_KEY.pub <<'EOF'
 EOF
 ```
 
-A comment line starting with `#` is allowed above it, but the key
-itself must be the first non-comment line. Verify the file:
+Comment lines starting with `#` and blank lines are allowed, but
+the file must contain exactly one key line: a second non-comment
+line — another key, or anything else — is refused by
+`verify_release.py` rather than silently ignored, so the file can
+never name two different keys to two different readers. Verify the file:
 
 ```sh
 cat RELEASE_KEY.pub

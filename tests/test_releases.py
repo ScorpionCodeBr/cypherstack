@@ -620,6 +620,34 @@ def test_read_public_key_file_normalizes_and_rejects_spaced(
         read_public_key_file(key_file)
 
 
+def test_read_public_key_file_refuses_a_second_key_line(
+    tmp_path: Path,
+) -> None:
+    """RELEASE_KEY.pub must mean one thing: exactly one key line.
+
+    Regression: everything after the first key line was silently
+    ignored, so a file naming two different keys verified against
+    the first while a human reader could reasonably trust the
+    second — the trust anchor for every release was ambiguous.
+    Comments and blank lines stay allowed, anywhere in the file.
+    """
+    identity = Identity.generate()
+    other = Identity.generate()
+    key_file = tmp_path / "RELEASE_KEY.pub"
+    key_file.write_text(
+        identity.public_key_hex + "\n" + other.public_key_hex + "\n"
+    )
+    with pytest.raises(ValueError, match="exactly one public key"):
+        read_public_key_file(key_file)
+    key_file.write_text(identity.public_key_hex + "\ngarbage\n")
+    with pytest.raises(ValueError, match="exactly one public key"):
+        read_public_key_file(key_file)
+    key_file.write_text(
+        "# release key\n\n" + identity.public_key_hex + "\n# end\n"
+    )
+    assert read_public_key_file(key_file) == identity.public_key_hex
+
+
 def test_verify_cli_rejects_both_pubkey_options_and_malformed(
     tmp_path: Path,
 ) -> None:
