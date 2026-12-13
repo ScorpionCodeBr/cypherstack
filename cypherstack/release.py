@@ -1045,9 +1045,9 @@ def _ancestor_errors(root: Path, noun: str) -> list[str]:
                 f"{noun} sits in a world-writable directory: "
                 f"{_display_path(parent.as_posix())} is mode "
                 f"{mode:04o} without the sticky bit, so another "
-                f"local user can rename or replace the verified "
-                f"tree after the check. Move it into a directory "
-                f"only you (or root) can write to, then verify again"
+                f"local user can rename or replace it. Move it "
+                f"into a directory only you (or root) can write "
+                f"to, then verify again"
             )
     return errors
 
@@ -1279,7 +1279,16 @@ def read_public_key_file(path: Path) -> str:
     copied tree points at today. A hard link is refused for the
     same reason: another name for the same file can rewrite the
     anchor after it was read, and so is a file owned by another
-    local user, who could have planted it naming their key.
+    local user, who could have planted it naming their key. A
+    world-writable anchor is refused too, and so is one sitting
+    under a foreign-owned ancestor or in a world-writable
+    non-sticky directory: the tree checks refuse exactly those
+    shapes because a stranger can rewrite or swap what was
+    verified, and the anchor — the trust root the whole check
+    stands on — was the one input exempt from them, so a
+    ``0666 RELEASE_KEY.pub`` (or a ``0644`` one in a ``0777``
+    directory) naming a stranger's key verified clean. Group-write
+    stays allowed, exactly as inside the tree.
     """
     if Path(path).is_symlink() or not Path(path).is_file():
         raise ValueError(
@@ -1300,6 +1309,28 @@ def read_public_key_file(path: Path) -> str:
         raise ValueError(
             f"public key file is not yours to trust: {owner_error}"
         )
+    if os.name == "posix":
+        mode = Path(path).stat().st_mode & 0o7777
+        if mode & 0o002:
+            raise ValueError(
+                f"public key file is world-writable: {path} is "
+                f"mode {mode:04o}, so any local user could have "
+                f"rewritten it to name their key instead of the "
+                f"maintainer's. Run: chmod o-w {path}, and check "
+                f"the key it names against the announced "
+                f"fingerprint before trusting it."
+            )
+        # The directories holding the anchor count too: their
+        # owner, or anyone who can write to a non-sticky one, can
+        # swap the whole file for one naming another key.
+        ancestor_errors = _ancestor_errors(
+            Path(path).expanduser().resolve(), "the public key file"
+        )
+        if ancestor_errors:
+            raise ValueError(
+                "public key file is not yours to trust: "
+                + "; ".join(ancestor_errors)
+            )
     if Path(path).stat().st_size > PUBLIC_KEY_FILE_MAX_BYTES:
         raise ValueError(
             f"public key file is too large to be a key file: {path} "

@@ -218,9 +218,12 @@ malformed key is refused by name, not misreported as a different
 signer. `RELEASE_KEY.pub` must hold exactly one key line (comments
 and blank lines allowed): a second non-comment line is refused,
 so the trust anchor can never name two keys at once, and reading
-it refuses a symlink, a hard link, any non-regular file, or a file
+it refuses a symlink, a hard link, any non-regular file, a file
 owned by another local user, who could have planted it naming
-their key. The anchor embedded
+their key, a world-writable anchor, or one sitting under a
+foreign-owned ancestor or in a world-writable non-sticky
+directory, where a stranger could rewrite or swap it the same
+way (group-write stays allowed, as in the tree). The anchor embedded
 in the release tree must also name the manifest signer — a tree
 whose embedded `RELEASE_KEY.pub` is malformed or names a different
 key fails, a non-regular entry carrying the anchor's name fails

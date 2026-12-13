@@ -253,7 +253,11 @@ fail the check. Do not publish the release until this passes.
 The `--pubkey-file` must be the `RELEASE_KEY.pub` from your clean
 checkout, never the copy inside `release/<version>/` — the script
 refuses an anchor inside the release directory, because a tree
-verified against its own embedded key attests only itself. The
+verified against its own embedded key attests only itself. It also
+refuses a world-writable anchor, or one sitting under a
+foreign-owned ancestor or in a world-writable directory without
+the sticky bit: any local user could have rewritten or swapped
+such an anchor to name their key. The
 embedded copy is still checked: if it is malformed or names a
 different key than the manifest signer, verification fails.
 

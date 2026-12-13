@@ -447,6 +447,45 @@ def test_verify_refuses_foreign_owners_and_swappable_ancestors(
         os.chown(script, os.geteuid(), os.getegid())
 
 
+def test_public_key_anchor_refuses_world_writable_shapes(
+    tmp_path: Path,
+) -> None:
+    """The trust anchor was exempt from the tree's mode checks.
+
+    Regression: a ``0666 RELEASE_KEY.pub`` was read without
+    complaint, and so was a ``0644`` anchor in a world-writable
+    non-sticky directory — any local user could have rewritten or
+    swapped the anchor to name their key, and a release signed by
+    that key then verified clean against it. The tree checks
+    refuse exactly those shapes; the anchor now does too. The
+    sticky bit (only the owner may rename) and group-write stay
+    allowed, exactly as inside the tree.
+    """
+    if os.name != "posix":
+        pytest.skip("file modes are POSIX-only")
+    anchor = tmp_path / "RELEASE_KEY.pub"
+    anchor.write_text("ab" * 32 + "\n")
+    anchor.chmod(0o644)
+    assert read_public_key_file(anchor) == "ab" * 32
+
+    anchor.chmod(0o666)
+    with pytest.raises(ValueError, match="world-writable"):
+        read_public_key_file(anchor)
+    anchor.chmod(0o664)  # group-write: allowed, as in the tree
+    assert read_public_key_file(anchor) == "ab" * 32
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    swapped = shared / "RELEASE_KEY.pub"
+    swapped.write_text("cd" * 32 + "\n")
+    swapped.chmod(0o644)
+    shared.chmod(0o777)
+    with pytest.raises(ValueError, match="world-writable directory"):
+        read_public_key_file(swapped)
+    shared.chmod(0o1777)  # sticky: only the owner may rename
+    assert read_public_key_file(swapped) == "cd" * 32
+
+
 def test_verify_rejects_malformed_manifest_entries(tmp_path: Path) -> None:
     """Hostile manifest entries fail verification, never crash it."""
     _fake_tree(tmp_path)
