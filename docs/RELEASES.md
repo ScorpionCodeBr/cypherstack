@@ -49,7 +49,10 @@ and friends, a tool credential file (`.npmrc`, `.pypirc`,
 store such as `credentials.json`, `private_key.txt`, or
 `refresh_token.txt`, wallet recovery material such as
 `mnemonic.txt`, `seed-phrase.txt`, or `wallet.dat`, or a key
-container such as `*.p8`, `*.ovpn`, or `service-account.json`), any symlink, or any hard
+container such as `*.p8`, `*.ovpn`, or `service-account.json`, or
+infrastructure state/credential material such as
+`terraform.tfstate`, `prod.tfvars`, `id_ed25519_sk`, `.htpasswd`,
+`.pgpass`, `.vault-token`, or `*.keytab`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

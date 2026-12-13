@@ -2126,3 +2126,55 @@ def test_collect_refuses_wallet_recovery_and_key_containers(
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+def test_collect_refuses_infrastructure_state_and_credentials(
+    tmp_path: Path,
+) -> None:
+    """Infrastructure state/credential files refuse like keys.
+
+    Regression: secret-name matching knew key suffixes, dotenv
+    names, tool credential files, and wallet recovery material,
+    but not the files infrastructure tooling writes secrets
+    into in plaintext — ``terraform.tfstate`` and ``prod.tfvars``
+    (state/variable files, backups included), the FIDO-backed
+    SSH key names ``id_ed25519_sk``/``id_ecdsa_sk``, ``.htpasswd``
+    (password hashes), ``.pgpass`` (database passwords),
+    ``.vault-token``, and Kerberos ``*.keytab`` files. Any of
+    them dropped into a walked directory collected and would
+    have shipped in the signed release. Innocent neighbours
+    (``state.md``, ``vars.md``, ``terraform-design.md``,
+    ``vault-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/state.md",
+        "docs/vars.md",
+        "docs/terraform-design.md",
+        "docs/vault-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/state.md",
+        "docs/vars.md",
+        "docs/terraform-design.md",
+        "docs/vault-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/terraform.tfstate",
+        "docs/terraform.tfstate.backup",
+        "scripts/prod.tfvars",
+        "docs/id_ed25519_sk",
+        "docs/id_ecdsa_sk",
+        "docs/.htpasswd",
+        "scripts/.pgpass",
+        "docs/.vault-token",
+        "scripts/host.keytab",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()

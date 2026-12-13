@@ -107,6 +107,7 @@ SECRET_SUFFIXES = (
     ".ppk",
     ".p8",
     ".ovpn",
+    ".keytab",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, and kubeconfig
@@ -117,11 +118,16 @@ SECRET_NAMES = {
     "id_ed25519",
     "id_ecdsa",
     "id_dsa",
+    "id_ed25519_sk",
+    "id_ecdsa_sk",
     ".npmrc",
     ".pypirc",
     ".netrc",
     "kubeconfig",
     "wallet.dat",
+    ".htpasswd",
+    ".pgpass",
+    ".vault-token",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -188,6 +194,15 @@ def _looks_like_secret(name: str) -> bool:
     KeePass ``.kdb``, and a cloud ``service-account.json`` key
     file. ``seed``/``recovery``/``wallet`` alone stay innocent
     (``seed.ts``, ``recovery.md``, ``wallet-design.md`` ship).
+    Infrastructure state and credential files count too:
+    ``terraform.tfstate``/``prod.tfvars`` (state and variable
+    files hold secrets in plaintext, backups included, via the
+    dot-component check), the FIDO-backed SSH key names
+    ``id_ed25519_sk``/``id_ecdsa_sk``, ``.htpasswd`` (password
+    hashes), ``.pgpass`` (database passwords), ``.vault-token``,
+    and Kerberos ``*.keytab`` files — all collected and would
+    have shipped. ``state.md``/``vars.md``/``terraform-design.md``
+    stay innocent.
     """
     lowered = name.lower()
     if (
@@ -196,7 +211,7 @@ def _looks_like_secret(name: str) -> bool:
         or lowered in SECRET_NAMES
         or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
         or any(
-            component in ("env", "envrc")
+            component in ("env", "envrc", "tfstate", "tfvars")
             for component in lowered.split(".")
         )
     ):
