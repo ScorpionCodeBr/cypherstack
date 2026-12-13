@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 247 tests, all passing. **No independent security review has been
+has 250 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -42,8 +42,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   verification (`docs/RELEASES.md`).
 - `--init-key` creates the private release key exclusively at mode
   `0600`: it refuses an existing file and a dangling symlink alike,
-  and the key is never briefly world-readable
+  refuses any path inside the repository (including through a
+  symlinked directory), and the key is never briefly world-readable
   (`docs/INIT_KEY_CEREMONY.md`).
+- Release assembly refuses to run while a secret-looking file
+  (`*.key`, `*.pem`, `.env*`, `id_rsa` and friends) or any symlink
+  sits in a directory the release walks — it fails loudly instead of
+  silently skipping or, worse, shipping the file
+  (`docs/RELEASES.md`).
 
 The project does **not** claim:
 
@@ -115,14 +121,14 @@ evidence for it.
 | Area | Files |
 | --- | --- |
 | Identities, posts, signatures | `cypherstack/identity.py`, `cypherstack/post.py` |
-| Local store, search, pruning, deletion denylist | `cypherstack/store.py`, `cypherstack/search.py`, `cypherstack/pruning.py` (operator CLI: `scripts/run_node.py --delete-cid`/`--undelete-cid`) |
+| Local store, search, pruning, deletion denylist | `cypherstack/store.py`, `cypherstack/search.py`, `cypherstack/pruning.py`, `cypherstack/feed.py` (operator CLI: `scripts/run_node.py --delete-cid`/`--undelete-cid`) |
 | Node HTTP API, gossip | `cypherstack/node.py`, `cypherstack/sync.py`, `cypherstack/websocket.py` |
 | Tor, TLS | `cypherstack/tor.py`, `cypherstack/tls.py` |
 | Peer directory | `cypherstack/directory.py` |
 | Publications, RSS/Atom | `cypherstack/publication.py` |
 | Tips, encrypted posts | `cypherstack/tips.py`, `cypherstack/encrypted.py` |
 | Releases | `cypherstack/release.py`, `scripts/make_release.py`, `scripts/verify_release.py` |
-| Frontend crypto mirror | `frontend/src/lib/crypto.ts`, `search.ts`, `tips.ts`, `encrypted.ts`, `offline.ts` |
+| Frontend crypto mirror | `frontend/src/lib/crypto.ts`, `search.ts`, `tips.ts`, `encrypted.ts`, `offline.ts`; rendering and node access in `frontend/src/App.tsx`, `frontend/src/lib/markdown.ts`, `frontend/src/lib/api.ts`, `frontend/src/lib/demoPosts.ts` |
 | Demos and checks | `scripts/demo.py`, `scripts/interop_check.py`, `scripts/*_check.py` |
 
 ## How to run everything
@@ -143,10 +149,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-247 figure assumes all three are present.
+250 figure assumes all three are present.
 
 ```sh
-# Full test suite (247 tests; takes about a minute)
+# Full test suite (250 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

@@ -18,6 +18,14 @@ confirm.
 - the docs, the tests, the logo (`assets/`, referenced by the README),
   and the top-level README/ROADMAP/LICENSE.
 
+Assembly refuses to run while a secret-looking file (`*.key`,
+`*.pem`, `.env*`, `id_rsa` and friends) or any symlink sits in one
+of the walked directories: copying follows symlinks, so a link
+pointing at the private release key would otherwise ship the key's
+bytes under an innocent name. The refusal is loud, never a silent
+skip — move the file outside the repository and cut the release
+again.
+
 It writes `manifest.json` into the release directory: the version,
 the `SOURCE_DATE_EPOCH` used, and the SHA-256 and byte size of every
 file. The manifest is signed with the maintainer's Ed25519 release

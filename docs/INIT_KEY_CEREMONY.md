@@ -57,7 +57,10 @@ What happens:
   creates the file exclusively and refuses to overwrite an existing
   file or follow a symlink at that path — if it says "refusing to
   overwrite", something already exists at that path; stop and check
-  what it is before doing anything else.
+  what it is before doing anything else. It also refuses any path
+  inside the repository, including through a symlinked directory:
+  a private key in the working tree is one `git add .` away from
+  being published, whatever its file name.
 - The public half is printed to stdout as the last line, a
   64-character hex string (the lines above it say where the private
   key was written).

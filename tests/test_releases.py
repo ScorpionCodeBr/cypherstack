@@ -102,6 +102,41 @@ def test_manifest_excludes_caches_and_build_info(tmp_path: Path) -> None:
     assert "frontend/tsconfig.tsbuildinfo" not in paths
 
 
+def test_collect_refuses_secret_looking_files(tmp_path: Path) -> None:
+    """A private key in a walked directory must stop the release.
+
+    Regression: collection included every file under docs/, scripts/
+    and the other walked directories, so a release key (or .env, or
+    an SSH key) dropped there by mistake would have shipped inside
+    the signed release. Refusing loudly — not silently skipping —
+    forces the maintainer to move the secret out of the tree.
+    """
+    _fake_tree(tmp_path)
+    (tmp_path / "docs" / "release.key").write_text("aa" * 32)
+    (tmp_path / "docs" / ".env").write_text("SECRET=1\n")
+    (tmp_path / "scripts" / "id_rsa").write_text("private\n")
+    with pytest.raises(ValueError, match="looks like a secret"):
+        collect_release_files(tmp_path)
+
+
+def test_collect_refuses_symlinks(tmp_path: Path) -> None:
+    """A symlink in a walked directory must stop the release.
+
+    Copying follows the link, so docs/notes.md pointing at the
+    maintainer's private key outside the repo would ship the key's
+    bytes under an innocent name.
+    """
+    _fake_tree(tmp_path)
+    outside = tmp_path.parent / "outside-the-tree.txt"
+    outside.write_text("bb" * 32)
+    try:
+        (tmp_path / "docs" / "notes.md").symlink_to(outside)
+        with pytest.raises(ValueError, match="symlink"):
+            collect_release_files(tmp_path)
+    finally:
+        outside.unlink()
+
+
 def test_verify_detects_tampered_file(tmp_path: Path) -> None:
     _fake_tree(tmp_path)
     manifest = build_manifest(tmp_path, "9.9.9", 0)
@@ -312,6 +347,28 @@ def test_init_key_refuses_dangling_symlink(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "refusing to overwrite" in result.stderr
     assert not target.exists()
+
+
+def test_init_key_refuses_path_inside_repo(tmp_path: Path) -> None:
+    """--init-key must not create the private key inside the repo.
+
+    A key in the working tree is one ``git add .`` away from being
+    published, whatever its file name. A symlinked directory pointing
+    into the repo is refused the same way, and nothing is created.
+    """
+    inside = REPO_ROOT / "docs" / "should-not-exist.key"
+    result = _run_cli("make_release.py", "--init-key", str(inside))
+    assert result.returncode == 1
+    assert "inside the repository" in result.stderr
+    assert not inside.exists()
+
+    link_dir = tmp_path / "into-the-repo"
+    link_dir.symlink_to(REPO_ROOT / "docs", target_is_directory=True)
+    via_link = link_dir / "should-not-exist.key"
+    result = _run_cli("make_release.py", "--init-key", str(via_link))
+    assert result.returncode == 1
+    assert "inside the repository" in result.stderr
+    assert not inside.exists()
 
 
 def test_frontend_build_is_reproducible() -> None:

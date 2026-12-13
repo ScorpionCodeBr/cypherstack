@@ -48,8 +48,28 @@ from cypherstack.release import (  # noqa: E402
 )
 
 
-def init_key(path: Path) -> int:
+def init_key(path: Path, repo_root: Path | None = None) -> int:
     """Generate a release keypair; private half to ``path``, public to stdout."""
+    if repo_root is None:
+        repo_root = Path(__file__).resolve().parent.parent
+    # The private key must never enter the repo: a key created inside
+    # the working tree is one ``git add .`` — or one release assembly,
+    # if it lands in a walked directory — away from being published.
+    # Resolve the parent (following symlinks in the part that exists)
+    # before creating anything, so a symlinked directory pointing
+    # into the repo is refused too.
+    expanded = path.expanduser()
+    absolute = expanded if expanded.is_absolute() else Path.cwd() / expanded
+    path = absolute.parent.resolve() / absolute.name
+    repo_root = repo_root.resolve()
+    if path == repo_root or repo_root in path.parents:
+        print(
+            f"refusing to write the private release key inside the "
+            f"repository: {path}. Choose a path outside {repo_root}, "
+            f"for example ~/.cypherstack-release.key.",
+            file=sys.stderr,
+        )
+        return 1
     identity = Identity.generate()
     path.parent.mkdir(parents=True, exist_ok=True)
     # Create the file exclusively with mode 0600 from the first byte:
@@ -118,7 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_frontend_build:
         build_frontend(repo_root, epoch)
 
-    manifest = build_manifest(repo_root, version, epoch)
+    try:
+        manifest = build_manifest(repo_root, version, epoch)
+    except ValueError as exc:
+        raise SystemExit(f"no release was cut: {exc}") from exc
     if args.key_file is not None:
         manifest = sign_manifest(manifest, load_key(args.key_file))
         print(f"signed manifest with key {args.key_file}")

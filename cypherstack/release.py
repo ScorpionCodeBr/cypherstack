@@ -76,6 +76,27 @@ EXCLUDE_NAMES = {
 # Suffixes never collected.
 EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".tsbuildinfo")
 
+# Names that look like secrets. Unlike caches, these are never
+# silently skipped: a private key or credential file sitting in a
+# walked directory (``docs/``, ``scripts/``, ...) must stop the
+# release loudly, because silently dropping it would hide the fact
+# that it was one include-pattern away from shipping in a signed
+# release, and silently including it would publish the secret.
+SECRET_SUFFIXES = (".key", ".pem")
+SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+
+
+def _looks_like_secret(name: str) -> bool:
+    """True if a file name looks like a private key or credential file."""
+    lowered = name.lower()
+    return (
+        lowered.endswith(SECRET_SUFFIXES)
+        or lowered in SECRET_NAMES
+        or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
+        or lowered == ".env"
+        or lowered.startswith(".env.")
+    )
+
 
 def _is_included(path: Path) -> bool:
     """True if a path inside a walked directory belongs in a release."""
@@ -96,20 +117,45 @@ def collect_release_files(root: Path) -> list[Path]:
     """
     root = Path(root)
     found: list[Path] = []
+    refused: list[str] = []
     for name in INCLUDE_FILES:
         candidate = root / name
-        if candidate.is_file():
+        if candidate.is_symlink():
+            refused.append(f"{name} (symlink)")
+        elif candidate.is_file():
             found.append(Path(name))
     for dirname in INCLUDE_DIRS:
         base = root / dirname
+        if base.is_symlink():
+            refused.append(f"{dirname} (symlink)")
+            continue
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):
+            relative = path.relative_to(root)
+            # A symlink's target can live anywhere — including the
+            # maintainer's private release key — and copying it would
+            # ship the target's bytes under the link's innocent name.
+            # Secret-looking names are refused for the same reason.
+            # Both stop the release instead of being silently skipped,
+            # so the maintainer moves the file out of the tree.
+            if path.is_symlink():
+                refused.append(f"{relative.as_posix()} (symlink)")
+                continue
             if not path.is_file():
                 continue
-            relative = path.relative_to(root)
+            if _looks_like_secret(path.name):
+                refused.append(f"{relative.as_posix()} (looks like a secret)")
+                continue
             if _is_included(relative):
                 found.append(relative)
+    if refused:
+        raise ValueError(
+            "refusing to assemble a release containing: "
+            + ", ".join(sorted(refused))
+            + ". Move secrets outside the repository and replace "
+            "symlinks with regular files, then cut the release again."
+        )
     return sorted(set(found), key=lambda p: p.as_posix())
 
 
