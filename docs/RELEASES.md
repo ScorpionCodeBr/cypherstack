@@ -52,7 +52,10 @@ store such as `credentials.json`, `private_key.txt`, or
 container such as `*.p8`, `*.ovpn`, or `service-account.json`, or
 infrastructure state/credential material such as
 `terraform.tfstate`, `prod.tfvars`, `id_ed25519_sk`, `.htpasswd`,
-`.pgpass`, `.vault-token`, or `*.keytab`), any symlink, or any hard
+`.pgpass`, `.vault-token`, or `*.keytab`), plural credential
+names (`private_keys/`, `access_tokens.db`), or a remaining
+single-word store (`passphrase.txt`, `keypair.json`,
+`secring.gpg`, a `.gnupg` directory), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

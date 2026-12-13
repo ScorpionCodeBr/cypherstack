@@ -146,6 +146,12 @@ SECRET_WORDS = {
     "keystore",
     "mnemonic",
     "keychain",
+    "passphrase",
+    "passphrases",
+    "keypair",
+    "keypairs",
+    "secring",
+    "gnupg",
 }
 # Delimited word pairs with the same meaning: private_key.txt,
 # api-key.json, access_token.txt, refresh_token.txt, ssh_key.txt,
@@ -163,6 +169,16 @@ SECRET_WORD_PAIRS = {
     ("seed", "phrase"),
     ("recovery", "phrase"),
     ("service", "account"),
+    ("bearer", "token"),
+    ("session", "token"),
+}
+# Plurals count exactly like singulars: the single words above
+# already carry both forms (credentials, secrets, passwords), but
+# the pairs did not, so a ``private_keys/`` directory or the
+# ``access_tokens.db`` other tooling writes collected and would
+# have shipped while ``private_key.txt`` refused.
+SECRET_WORD_PAIRS |= {
+    (first, second + "s") for first, second in SECRET_WORD_PAIRS
 }
 
 
@@ -202,7 +218,14 @@ def _looks_like_secret(name: str) -> bool:
     hashes), ``.pgpass`` (database passwords), ``.vault-token``,
     and Kerberos ``*.keytab`` files — all collected and would
     have shipped. ``state.md``/``vars.md``/``terraform-design.md``
-    stay innocent.
+    stay innocent. Plural pair names count like singulars
+    (``private_keys/``, ``access_tokens.db``, ``api_tokens.txt``),
+    as do ``bearer_token``/``session_token`` beside the other
+    token names, and the remaining single-word stores:
+    ``passphrase.txt``, ``keypair.json``, a GPG ``secring.gpg``,
+    and a ``.gnupg`` directory. ``tokens.md``/``keys.md``/
+    ``session-design.md`` stay innocent — ``key``/``token`` alone
+    still ship.
     """
     lowered = name.lower()
     if (

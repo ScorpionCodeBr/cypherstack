@@ -2178,3 +2178,58 @@ def test_collect_refuses_infrastructure_state_and_credentials(
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+
+def test_collect_refuses_plural_and_remaining_credential_names(
+    tmp_path: Path,
+) -> None:
+    """Plural credential names must refuse like singulars.
+
+    Regression: the single secret words carried both forms
+    (``credentials``, ``secrets``, ``passwords``), but the word
+    pairs were singular only, so a ``private_keys/`` directory,
+    the ``access_tokens.db`` other tooling writes, or an
+    ``api_tokens.txt`` collected and would have shipped while
+    ``private_key.txt`` refused. ``bearer_token``/``session_token``
+    sat beside the covered token names uncovered, and so did the
+    single-word stores ``passphrase.txt``, ``keypair.json``, a
+    GPG ``secring.gpg``, and a ``.gnupg`` directory. Innocent
+    neighbours (``tokens.md``, ``keys.md``, ``session-design.md``)
+    still collect: ``key``/``token`` alone are not secrets.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/tokens.md",
+        "docs/keys.md",
+        "docs/session-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/tokens.md",
+        "docs/keys.md",
+        "docs/session-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/private_keys/notes.md",
+        "scripts/access_tokens.db",
+        "docs/api_tokens.txt",
+        "docs/refresh-tokens.json",
+        "docs/seed_phrases.txt",
+        "docs/bearer_token.txt",
+        "scripts/session_token.txt",
+        "docs/passphrase.txt",
+        "scripts/keypair.json",
+        "docs/secring.gpg",
+        "docs/.gnupg/notes.md",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name in ("private_keys", ".gnupg"):
+            planted.parent.rmdir()
