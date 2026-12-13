@@ -1416,3 +1416,78 @@ def test_release_key_paths_must_be_regular_files(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "refusing to create" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_release_paths_must_be_portable_and_collision_free(
+    tmp_path: Path,
+) -> None:
+    """Names another filesystem would merge or rename refuse.
+
+    Regression: ``docs/Readme.md`` beside ``docs/README.md`` (and
+    the NFC/NFD pair for the same accented name, ``Docs/`` beside
+    ``docs/``, a reserved ``CON.txt``, a trailing-dot name Windows
+    strips, a ``:`` name, and a name carrying terminal escape
+    sequences) collected, signed, and verified clean — extraction
+    on a case-insensitive or normalization-insensitive filesystem
+    silently overwrites one signed file with the other, so the
+    tree that arrives is not the tree that was signed.
+    """
+    _fake_tree(tmp_path)
+    (tmp_path / "docs" / "Readme.md").write_text("# one\n")
+    (tmp_path / "docs" / "README.md").write_text("# two\n")
+    with pytest.raises(ValueError, match="collide"):
+        collect_release_files(tmp_path)
+    (tmp_path / "docs" / "README.md").unlink()
+    (tmp_path / "docs" / "Readme.md").unlink()
+
+    for bad_name in ("CON.txt", "trail.", "a:b.md", "evil\x1b[2K.md"):
+        bad = tmp_path / "docs" / bad_name
+        bad.write_text("# bad\n")
+        with pytest.raises(ValueError, match="refusing to assemble"):
+            collect_release_files(tmp_path)
+        bad.unlink()
+
+    # Verification holds the same line for a manifest cut any other
+    # way, directories included, and a control character in a
+    # reported path is escaped, never printed raw.
+    def manifest_for(paths: list[str]) -> dict:
+        entries = []
+        for path in paths:
+            target = tmp_path / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x\n")
+            entries.append(
+                {
+                    "path": path,
+                    "bytes": 2,
+                    "sha256": hashlib.sha256(b"x\n").hexdigest(),
+                }
+            )
+        return {
+            "files": entries,
+            "format": 1,
+            "name": "cypherstack",
+            "source_date_epoch": 0,
+            "version": "9.9.9",
+        }
+
+    errors = verify_release_tree(
+        tmp_path,
+        manifest_for(["docs/Readme.md", "docs/README.md"]),
+    )
+    assert any("collide" in e for e in errors)
+    errors = verify_release_tree(
+        tmp_path, manifest_for(["Docs/a.md", "docs/b.md"])
+    )
+    assert any("collide" in e for e in errors)
+    errors = verify_release_tree(
+        tmp_path,
+        manifest_for(["docs/caf\u00e9.md", "docs/cafe\u0301.md"]),
+    )
+    assert any("collide" in e for e in errors)
+    assert any("NFC" in e for e in errors)
+    errors = verify_release_tree(
+        tmp_path, manifest_for(["docs/evil\x1b[2K.md"])
+    )
+    assert any("control character" in e for e in errors)
+    assert all("\x1b" not in e for e in errors)

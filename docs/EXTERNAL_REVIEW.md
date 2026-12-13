@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 290 tests, all passing. **No independent security review has been
+has 291 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -64,7 +64,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   `docs/notes.md` hard-linked to the private release key would
   otherwise ship the key's bytes with no visible link at all. It
   fails loudly instead of silently skipping or, worse, shipping
-  the file (`docs/RELEASES.md`).
+  the file (`docs/RELEASES.md`). Names must also be portable and
+  collision-free under case folding and NFC normalization
+  (directories included): `docs/Readme.md` beside
+  `docs/README.md` would merge on extraction to a
+  case-insensitive filesystem, overwriting one signed file with
+  another, and reserved Windows names, trailing dots/spaces,
+  `:`-style characters, and control characters cannot arrive as
+  signed — collection and verification both refuse them.
 - Signing refuses a `--key-file` inside the repository under any
   name (an innocent name in a walked directory would otherwise ship
   inside the signed release), a group/world-readable key file, and
@@ -250,10 +257,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-290 figure assumes all three are present.
+291 figure assumes all three are present.
 
 ```sh
-# Full test suite (290 tests; takes about a minute)
+# Full test suite (291 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

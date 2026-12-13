@@ -52,7 +52,15 @@ directory component counts too (`docs/.env/prod` ships nothing),
 and a non-regular entry (FIFO, socket, device) in a walked
 directory stops assembly instead of being silently skipped; a
 directory or FIFO named `RELEASE_KEY.pub` is likewise refused —
-the anchor is optional only when absent. The refusal is loud,
+the anchor is optional only when absent. Names must also be
+portable and collision-free: `docs/Readme.md` beside
+`docs/README.md`, an NFC/NFD pair for one accented name, or
+`Docs/` beside `docs/` would merge on extraction to a
+case-insensitive or normalization-insensitive filesystem,
+silently overwriting one signed file with another, and a
+reserved Windows name (`CON.txt`), a trailing dot or space
+Windows strips, a `:` in a name, or a control character cannot
+arrive as signed either — all refuse by name. The refusal is loud,
 never a silent skip — move the file outside the repository, or
 replace the link with a regular copy, and cut the release again.
 
@@ -146,7 +154,11 @@ world-writable tree itself. A directory the manifest does not
 imply (an empty planted directory, say) is an extra entry and
 fails the same way an extra file does. A
 malformed manifest entry, a duplicate, or a path escaping the
-tree (`../`, absolute) fails verification rather than crashing it.
+tree (`../`, absolute) fails verification rather than crashing it,
+as does a non-portable or case-fold-colliding path (above), so a
+manifest cut any other way cannot bless a tree extraction would
+merge or rename; a control character in a reported path is
+escaped, never printed raw to the terminal.
 So do duplicate JSON keys in the manifest (plain parsing would
 silently keep the last value, so the bytes could mean two things),
 an empty file list, and a wrong name, version, or epoch. The

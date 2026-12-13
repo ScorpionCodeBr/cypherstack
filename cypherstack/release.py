@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import unicodedata
 from pathlib import Path
 
 from .identity import Identity
@@ -150,6 +151,84 @@ def _looks_like_secret(name: str) -> bool:
     )
 
 
+# A release directory is copied and extracted on other machines,
+# whose filesystems may fold case (default macOS/Windows) or
+# normalize Unicode (macOS): ``docs/Readme.md`` and ``docs/README.md``
+# are two files here and one file there, so extraction silently
+# overwrites one signed file with the other and the tree that
+# arrives is not the tree that was signed. The same goes for names
+# Windows cannot represent at all (reserved device names, ``:`` and
+# friends, trailing dots/spaces it strips — ``trail.`` arriving as
+# ``trail``) and for control characters, which can also spoof the
+# verifier's own output when a path is printed. Release paths must
+# therefore be portable and collision-free under case folding and
+# NFC normalization, directories included (``Docs/`` vs ``docs/``
+# merge on extraction). Nothing in a real release is refused: the
+# tree's own names are plain ASCII.
+_WINDOWS_RESERVED_NAMES = (
+    {"con", "prn", "aux", "nul"}
+    | {f"com{digit}" for digit in range(10)}
+    | {f"lpt{digit}" for digit in range(10)}
+)
+_PORTABLE_FORBIDDEN_CHARS = set('<>:"|?*')
+
+
+def _portable_path_error(path: str) -> str | None:
+    """Reason ``path`` cannot ship in a release, or None if it can."""
+    if unicodedata.normalize("NFC", path) != path:
+        return "is not NFC-normalized"
+    for part in path.split("/"):
+        if part != part.rstrip(" ."):
+            return "has a component ending in a dot or space"
+        if any(
+            ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in part
+        ):
+            return "contains a control character"
+        if any(char in _PORTABLE_FORBIDDEN_CHARS for char in part):
+            return "contains a character Windows forbids in file names"
+        if part.split(".")[0].rstrip(" ").casefold() in (
+            _WINDOWS_RESERVED_NAMES
+        ):
+            return "uses a reserved Windows device name"
+    return None
+
+
+def _path_collision_errors(paths: list[str]) -> list[str]:
+    """Errors where two paths (or their directories) collide folded.
+
+    Every prefix is checked, so ``Docs/a.md`` against ``docs/b.md``
+    fails for the directory merge even though the files differ.
+    """
+    errors: list[str] = []
+    seen: dict[str, str] = {}
+    reported: set[tuple[str, str]] = set()
+    for path in paths:
+        parts = path.split("/")
+        for index in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:index])
+            folded = unicodedata.normalize("NFC", prefix).casefold()
+            existing = seen.setdefault(folded, prefix)
+            if existing != prefix and (existing, prefix) not in reported:
+                reported.add((existing, prefix))
+                errors.append(
+                    "paths collide on case-insensitive or "
+                    f"normalization-insensitive filesystems: "
+                    f"{existing!r} and {prefix!r}"
+                )
+    return errors
+
+
+def _display_path(path: str) -> str:
+    """``path`` for an error message, with control chars escaped.
+
+    A planted file name carrying terminal escape sequences must not
+    be able to rewrite the verifier's output when it is reported.
+    """
+    if _portable_path_error(path) == "contains a control character":
+        return repr(path)
+    return path
+
+
 def _is_included(path: Path) -> bool:
     """True if a path inside a walked directory belongs in a release."""
     if any(part in EXCLUDE_NAMES for part in path.parts):
@@ -259,6 +338,17 @@ def collect_release_files(root: Path) -> list[Path]:
                 contributed += 1
         if contributed == 0:
             missing.append(f"{dirname}/ (empty)")
+    # Portable, collision-free names only (see _portable_path_error):
+    # refusing here stops the maintainer signing a tree that
+    # extraction on another filesystem would silently merge or
+    # rename; verification refuses the same paths in a manifest cut
+    # any other way.
+    collected = sorted({path.as_posix() for path in found})
+    for name in collected:
+        reason = _portable_path_error(name)
+        if reason is not None:
+            refused.append(f"{name!r} ({reason})")
+    refused.extend(_path_collision_errors(collected))
     if missing:
         raise ValueError(
             "refusing to assemble an incomplete release; missing: "
@@ -271,8 +361,10 @@ def collect_release_files(root: Path) -> list[Path]:
             "refusing to assemble a release containing: "
             + ", ".join(sorted(refused))
             + ". Move secrets outside the repository, replace "
-            "symlinks and hard links with regular copies, and remove "
-            "non-regular entries, then cut the release again."
+            "symlinks and hard links with regular copies, remove "
+            "non-regular entries, and rename paths that are not "
+            "portable or that collide when case-folded, then cut "
+            "the release again."
         )
     return sorted(set(found), key=lambda p: p.as_posix())
 
@@ -652,6 +744,16 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             errors.append(f"manifest lists a file twice: {path}")
             continue
         seen.add(path)
+        # Portable and collision-free, exactly as collection
+        # requires: a manifest cut any other way must not bless a
+        # tree extraction would merge or rename (docs/Readme.md
+        # over docs/README.md). The entry is still validated and
+        # hash-checked below so one refusal does not cascade.
+        reason = _portable_path_error(path)
+        if reason is not None:
+            errors.append(
+                f"manifest entry path {reason}: {path!r}"
+            )
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
             errors.append(f"manifest entry has an invalid size: {path}")
             continue
@@ -661,6 +763,7 @@ def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
             errors.append(f"manifest entry has an invalid sha256: {path}")
             continue
         entries.append(entry)
+    errors.extend(_path_collision_errors(sorted(seen)))
     return entries, errors
 
 
@@ -812,16 +915,22 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             candidate = Path(dirpath) / name
             relative = candidate.relative_to(root).as_posix()
             if candidate.is_symlink():
-                errors.append(f"symlink not allowed in release tree: {relative}")
+                errors.append(
+                    "symlink not allowed in release tree: "
+                    f"{_display_path(relative)}"
+                )
                 continue
-            mode_error = _unsafe_mode_error(candidate, relative)
+            mode_error = _unsafe_mode_error(
+                candidate, _display_path(relative)
+            )
             if mode_error is not None:
                 errors.append(mode_error)
             if candidate.is_file():
                 if _link_count(candidate) > 1:
                     errors.append(
                         f"hard link not allowed in release tree: "
-                        f"{relative} ({_link_count(candidate)} links)"
+                        f"{_display_path(relative)} "
+                        f"({_link_count(candidate)} links)"
                     )
                 if relative != MANIFEST_FILENAME:
                     actual_files.add(relative)
@@ -829,17 +938,23 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
                 actual_dirs.add(relative)
             else:
                 errors.append(
-                    f"non-regular file not allowed in release tree: {relative}"
+                    "non-regular file not allowed in release tree: "
+                    f"{_display_path(relative)}"
                 )
     for path in sorted(actual_files - listed):
-        errors.append(f"unexpected file not in manifest: {path}")
+        errors.append(
+            f"unexpected file not in manifest: {_display_path(path)}"
+        )
     expected_dirs = {
         "/".join(path.split("/")[:i])
         for path in listed
         for i in range(1, len(path.split("/")))
     }
     for path in sorted(actual_dirs - expected_dirs):
-        errors.append(f"unexpected directory not in manifest: {path}")
+        errors.append(
+            "unexpected directory not in manifest: "
+            f"{_display_path(path)}"
+        )
     return errors
 
 

@@ -165,7 +165,10 @@ What happens:
   tree as exposed (see "If the key is compromised" if it was ever
   committed or shipped).
 - Assembly refuses an incomplete tree (for example a missing
-  `frontend/dist/` or `LICENSE`), a tree whose version-bearing
+  `frontend/dist/` or `LICENSE`), a tree with names that would
+  collide or be renamed on another filesystem (`docs/Readme.md`
+  beside `docs/README.md`, a reserved `CON.txt`, a trailing dot),
+  a tree whose version-bearing
   files disagree (`pyproject.toml`, `cypherstack/__init__.py`,
   `frontend/package.json`, `frontend/package-lock.json` — bump
   them together; a half-finished bump refuses by name), a
