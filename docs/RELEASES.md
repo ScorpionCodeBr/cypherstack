@@ -18,6 +18,16 @@ confirm.
 - the docs, the tests, the logo (`assets/`, referenced by the README),
   and the top-level README/ROADMAP/LICENSE.
 
+Assembly also refuses an incomplete tree: every required file and
+directory above must be present and contribute at least one file
+(`RELEASE_KEY.pub` is the one exception — it does not exist until
+the key ceremony), so `--skip-frontend-build` with no
+`frontend/dist/`, or a partial checkout, cannot produce a signed
+manifest blessing a tree with no frontend or no license as "the
+release". A malformed or negative `SOURCE_DATE_EPOCH`/`--epoch`
+and a version containing a path separator are refused by name too,
+never silently substituted.
+
 Assembly refuses to run while a secret-looking file (`*.key`,
 `*.pem`, `.env*`, `id_rsa` and friends) or any symlink sits in one
 of the walked directories: copying follows symlinks, so a link
@@ -62,7 +72,11 @@ innocent name in a walked directory would otherwise ship inside the
 signed release) and a group/world-readable key file (`chmod 600`
 it). Assembly wipes its destination first, so `--out` pointing at
 the repository, a collected directory (`docs/`, `frontend/`, ...),
-or inside one is refused before anything is built or deleted.
+or inside one is refused before anything is built or deleted. An
+existing destination is wiped only when it is empty or recognizably
+a previous CypherStack release (its `manifest.json` names this
+project and format); a mistyped `--out` pointing at any other
+non-empty directory is refused with its contents untouched.
 
 ## Verifying a release
 
@@ -101,6 +115,9 @@ signed release whose manifest does not describe its bytes. This
 does not replace verifying before publishing — it means the tool
 never claims success on a tree it has not checked.
 
+Without `--pubkey-file`, a signed manifest still verifies its
+hashes, but the script says plainly that the signer was not
+checked — a valid signature from an unnamed key attests nothing.
 Exit code 0 means the directory is exactly what the key holder
 signed. Verify a pristine copy, before running anything from it:
 the check counts every file in the tree, so caches (`__pycache__/`,

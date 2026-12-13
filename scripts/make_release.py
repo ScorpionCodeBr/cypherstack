@@ -44,6 +44,7 @@ from cypherstack.release import (  # noqa: E402
     assemble_release_tree,
     build_manifest,
     check_release_dest,
+    check_release_dest_wipe_safe,
     environment_epoch,
     read_version,
     sign_manifest,
@@ -176,7 +177,16 @@ def main(argv: list[str] | None = None) -> int:
         return init_key(args.init_key)
 
     repo_root = Path(__file__).resolve().parent.parent
-    epoch = args.epoch if args.epoch is not None else environment_epoch(int(time.time()))
+    try:
+        epoch = (
+            args.epoch
+            if args.epoch is not None
+            else environment_epoch(int(time.time()))
+        )
+    except ValueError as exc:
+        raise SystemExit(f"no release was cut: {exc}") from exc
+    if epoch < 0:
+        raise SystemExit(f"no release was cut: --epoch is negative: {epoch}")
     version = read_version(repo_root)
     out_dir = args.out or (repo_root / "release" / version)
 
@@ -184,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     # unsafe key location, before building anything.
     try:
         check_release_dest(repo_root, out_dir)
+        check_release_dest_wipe_safe(out_dir)
     except ValueError as exc:
         raise SystemExit(f"no release was cut: {exc}") from exc
     identity = load_key(args.key_file, repo_root) if args.key_file else None

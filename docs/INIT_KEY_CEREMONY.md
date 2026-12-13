@@ -147,6 +147,11 @@ What happens:
   `chmod 600` it, and treat a key that sat in the working tree as
   exposed (see "If the key is compromised" if it was ever
   committed or shipped).
+- Assembly refuses an incomplete tree (for example a missing
+  `frontend/dist/` or `LICENSE`), a malformed or negative epoch,
+  and wiping an existing `--out` directory that is not empty or a
+  previous CypherStack release — a mistyped destination is refused
+  with its contents untouched.
 - The assembled tree is verified against the manifest as written
   to disk before the script reports success, and removed on
   mismatch: a source file that changed while the release was

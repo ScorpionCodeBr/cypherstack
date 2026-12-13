@@ -66,6 +66,17 @@ INCLUDE_DIRS = [
     "frontend/dist",
 ]
 
+# Everything above except RELEASE_KEY.pub (which does not exist until
+# the maintainer runs the --init-key ceremony) is required: a release
+# silently missing the built frontend, the node code, or the license
+# would still hash, sign, and verify clean, blessing an incomplete
+# tree as "the release". Missing pieces refuse loudly instead.
+OPTIONAL_FILES = {"RELEASE_KEY.pub"}
+
+# A version becomes a directory name (release/<version>/), so it must
+# never contain a path separator or a parent reference.
+_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+!_-]*")
+
 # Names never collected, wherever they appear.
 EXCLUDE_NAMES = {
     "__pycache__",
@@ -118,19 +129,24 @@ def collect_release_files(root: Path) -> list[Path]:
     root = Path(root)
     found: list[Path] = []
     refused: list[str] = []
+    missing: list[str] = []
     for name in INCLUDE_FILES:
         candidate = root / name
         if candidate.is_symlink():
             refused.append(f"{name} (symlink)")
         elif candidate.is_file():
             found.append(Path(name))
+        elif name not in OPTIONAL_FILES:
+            missing.append(name)
     for dirname in INCLUDE_DIRS:
         base = root / dirname
         if base.is_symlink():
             refused.append(f"{dirname} (symlink)")
             continue
         if not base.is_dir():
+            missing.append(f"{dirname}/")
             continue
+        contributed = 0
         for path in sorted(base.rglob("*")):
             relative = path.relative_to(root)
             # A symlink's target can live anywhere — including the
@@ -149,6 +165,16 @@ def collect_release_files(root: Path) -> list[Path]:
                 continue
             if _is_included(relative):
                 found.append(relative)
+                contributed += 1
+        if contributed == 0:
+            missing.append(f"{dirname}/ (empty)")
+    if missing:
+        raise ValueError(
+            "refusing to assemble an incomplete release; missing: "
+            + ", ".join(sorted(missing))
+            + ". Build the frontend first (npm run build) and cut "
+            "the release from a complete checkout."
+        )
     if refused:
         raise ValueError(
             "refusing to assemble a release containing: "
@@ -174,7 +200,10 @@ def read_version(root: Path) -> str:
     match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
     if match is None:
         raise ValueError("no version found in pyproject.toml")
-    return match.group(1)
+    version = match.group(1)
+    if not _VERSION_RE.fullmatch(version):
+        raise ValueError(f"unsafe version in pyproject.toml: {version!r}")
+    return version
 
 
 def build_manifest(
@@ -186,6 +215,14 @@ def build_manifest(
     entry per file (relative POSIX path, SHA-256, byte size). Entries
     are sorted by path, so the canonical bytes are deterministic.
     """
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
+        raise ValueError(f"unsafe release version: {version!r}")
+    if (
+        not isinstance(source_date_epoch, int)
+        or isinstance(source_date_epoch, bool)
+        or source_date_epoch < 0
+    ):
+        raise ValueError(f"invalid source_date_epoch: {source_date_epoch!r}")
     root = Path(root)
     entries = []
     for relative in collect_release_files(root):
@@ -324,7 +361,7 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             f"(expected {RELEASE_NAME!r})"
         )
     version = manifest.get("version")
-    if not isinstance(version, str) or not version:
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         errors.append(f"manifest version is invalid: {version!r}")
     epoch = manifest.get("source_date_epoch")
     if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
@@ -431,6 +468,52 @@ def check_release_dest(source_root: Path, dest_root: Path) -> None:
             )
 
 
+def check_release_dest_wipe_safe(dest_root: Path) -> None:
+    """Refuse to wipe a destination that is not a previous release.
+
+    Assembly deletes the destination tree first. The overlap check
+    protects the source tree, but a mistyped ``--out`` pointing at
+    any other non-empty directory (another project, a documents
+    folder) would delete it just as thoroughly. An existing
+    destination may be wiped only when it is empty or is recognizably
+    a previous CypherStack release (a regular ``manifest.json``
+    naming this project and format). Anything else is refused with
+    its contents untouched.
+    """
+    dest = Path(dest_root)
+    if dest.is_symlink():
+        raise ValueError(
+            f"refusing to assemble a release into a symlinked "
+            f"destination: {dest}"
+        )
+    if not dest.exists():
+        return
+    if not dest.is_dir():
+        raise ValueError(
+            f"refusing to assemble a release over a non-directory: {dest}"
+        )
+    if not any(dest.iterdir()):
+        return
+    manifest_path = dest / MANIFEST_FILENAME
+    if manifest_path.is_file() and not manifest_path.is_symlink():
+        try:
+            previous = load_manifest(manifest_path)
+        except (ValueError, OSError):
+            previous = None
+        if (
+            previous is not None
+            and previous.get("name") == RELEASE_NAME
+            and previous.get("format") == RELEASE_FORMAT
+        ):
+            return
+    raise ValueError(
+        f"refusing to wipe {dest}: it is not empty and is not a "
+        f"previous CypherStack release (no {MANIFEST_FILENAME} "
+        f"naming {RELEASE_NAME!r}). Choose an empty or new "
+        f"destination, or move its contents away yourself."
+    )
+
+
 def assemble_release_tree(
     source_root: Path, dest_root: Path, manifest: dict
 ) -> None:
@@ -443,11 +526,6 @@ def assemble_release_tree(
     source_root = Path(source_root)
     dest_root = Path(dest_root)
     check_release_dest(source_root, dest_root)
-    if dest_root.is_symlink():
-        raise ValueError(
-            f"refusing to assemble a release into a symlinked "
-            f"destination: {dest_root}"
-        )
     # Validate the manifest before wiping anything: an entry path
     # like "../outside" must never be copied to, and a malformed
     # manifest must not destroy a previous release directory.
@@ -457,6 +535,7 @@ def assemble_release_tree(
             "refusing to assemble from a malformed manifest: "
             + "; ".join(entry_errors)
         )
+    check_release_dest_wipe_safe(dest_root)
     if dest_root.exists():
         shutil.rmtree(dest_root)
     for entry in manifest["files"]:
@@ -518,11 +597,22 @@ def load_manifest(path: Path) -> dict:
 
 
 def environment_epoch(default: int) -> int:
-    """``SOURCE_DATE_EPOCH`` from the environment, or ``default``."""
+    """``SOURCE_DATE_EPOCH`` from the environment, or ``default``.
+
+    A malformed or negative value raises instead of silently falling
+    back to ``default``: the epoch is the reproducibility input, so
+    quietly substituting "now" would produce a release that claims
+    one build input while the maintainer asked for another.
+    """
     raw = os.environ.get("SOURCE_DATE_EPOCH")
     if raw is None:
         return int(default)
     try:
-        return int(raw)
+        epoch = int(raw)
     except ValueError:
-        return int(default)
+        raise ValueError(
+            f"SOURCE_DATE_EPOCH is not an integer: {raw!r}"
+        ) from None
+    if epoch < 0:
+        raise ValueError(f"SOURCE_DATE_EPOCH is negative: {raw!r}")
+    return epoch

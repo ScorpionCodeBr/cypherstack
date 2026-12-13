@@ -29,6 +29,7 @@ from cypherstack.release import (  # noqa: E402
     check_release_dest,
     canonical_manifest_bytes,
     collect_release_files,
+    environment_epoch,
     load_manifest,
     read_public_key_file,
     read_version,
@@ -54,6 +55,23 @@ def _fake_tree(root: Path) -> None:
     (root / "frontend" / "src" / "App.tsx").write_text("export {};\n")
     (root / "pyproject.toml").write_text('[project]\nversion = "9.9.9"\n')
     (root / "README.md").write_text("# fake\n")
+    # A complete release shape: collection refuses incomplete trees,
+    # so the fake tree carries every required file and directory
+    # (RELEASE_KEY.pub stays absent — it is the one optional file).
+    for name in ("requirements.txt", "ROADMAP.md", "LICENSE", "SECURITY.md"):
+        (root / name).write_text("# fake\n")
+    for name in (
+        "package.json",
+        "package-lock.json",
+        "vite.config.ts",
+        "tsconfig.json",
+        "index.html",
+    ):
+        (root / "frontend" / name).write_text("# fake\n")
+    (root / "assets").mkdir()
+    (root / "assets" / "logo.png").write_bytes(b"\x89PNG fake\n")
+    (root / "tests").mkdir()
+    (root / "tests" / "test_fake.py").write_text("# fake\n")
 
 
 def _run_cli(script: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
@@ -316,6 +334,9 @@ def test_assemble_wipes_stale_files(tmp_path: Path) -> None:
     manifest = build_manifest(tmp_path, "9.9.9", 0)
     dest = tmp_path / "out"
     dest.mkdir()
+    (dest / MANIFEST_FILENAME).write_text(
+        json.dumps({"format": 1, "name": "cypherstack", "files": []})
+    )
     (dest / "stale.txt").write_text("old release\n")
     assemble_release_tree(tmp_path, dest, manifest)
     assert not (dest / "stale.txt").exists()
@@ -683,3 +704,87 @@ def test_frontend_build_is_reproducible() -> None:
     )
     assert second.returncode == 0, second.stderr
     assert dist_hashes() == hashes_a
+
+
+def test_collect_refuses_incomplete_tree(tmp_path: Path) -> None:
+    """A release missing pieces must not hash, sign, and verify clean.
+
+    Regression: absent files/directories were silently omitted, so
+    --skip-frontend-build with no frontend/dist (or a partial
+    checkout) produced a signed manifest blessing an incomplete
+    tree as "the release".
+    """
+    _fake_tree(tmp_path)
+    (tmp_path / "frontend" / "dist" / "index.html").unlink()
+    (tmp_path / "frontend" / "dist" / "assets" / "app.js").unlink()
+    (tmp_path / "LICENSE").unlink()
+    with pytest.raises(ValueError, match="incomplete release"):
+        collect_release_files(tmp_path)
+    with pytest.raises(ValueError, match="frontend/dist"):
+        build_manifest(tmp_path, "9.9.9", 0)
+
+
+def test_assemble_refuses_to_wipe_unrelated_directory(tmp_path: Path) -> None:
+    """A mistyped --out must not delete another project's directory.
+
+    Regression: assembly wiped any existing destination, so
+    --out pointing at a non-empty directory that was not a previous
+    CypherStack release destroyed its contents.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    victim = tmp_path / "other-project"
+    victim.mkdir()
+    (victim / "important.txt").write_text("keep me\n")
+    with pytest.raises(ValueError, match="refusing to wipe"):
+        assemble_release_tree(tmp_path, victim, manifest)
+    assert (victim / "important.txt").read_text() == "keep me\n"
+    # A file (not a directory) as destination is refused, not crashed on.
+    file_dest = tmp_path / "a-file"
+    file_dest.write_text("keep me too\n")
+    with pytest.raises(ValueError, match="non-directory"):
+        assemble_release_tree(tmp_path, file_dest, manifest)
+    assert file_dest.read_text() == "keep me too\n"
+
+
+def test_epoch_and_version_inputs_are_exact(tmp_path: Path, monkeypatch) -> None:
+    """Malformed epoch/version inputs fail loudly, never substitute.
+
+    Regression: a non-integer SOURCE_DATE_EPOCH silently fell back
+    to "now" (the reproducibility input quietly changed), a negative
+    epoch was accepted, and a version containing "../" would have
+    become a destination path outside release/.
+    """
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "not-a-number")
+    with pytest.raises(ValueError, match="not an integer"):
+        environment_epoch(123)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "-5")
+    with pytest.raises(ValueError, match="negative"):
+        environment_epoch(123)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1796322000")
+    assert environment_epoch(123) == 1796322000
+    _fake_tree(tmp_path)
+    with pytest.raises(ValueError, match="unsafe release version"):
+        build_manifest(tmp_path, "../../elsewhere", 0)
+    with pytest.raises(ValueError, match="invalid source_date_epoch"):
+        build_manifest(tmp_path, "9.9.9", -1)
+
+
+def test_verify_cli_signed_without_pubkey_says_signer_unchecked(
+    tmp_path: Path,
+) -> None:
+    """A valid signature from an unnamed key attests nothing.
+
+    Regression: verify without --pubkey-file printed "the signature
+    is valid" with no note, while the docs claimed it says plainly
+    that no signer is attested.
+    """
+    _fake_tree(tmp_path)
+    manifest = sign_manifest(
+        build_manifest(tmp_path, "9.9.9", 0), Identity.generate()
+    )
+    dest = tmp_path / "out"
+    assemble_release_tree(tmp_path, dest, manifest)
+    verify = _run_cli("verify_release.py", str(dest))
+    assert verify.returncode == 0, verify.stderr
+    assert "signer was not checked" in verify.stderr

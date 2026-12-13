@@ -90,6 +90,15 @@ def main(argv: list[str] | None = None) -> int:
             "signer is attested. Pass --pubkey-file to check the signature.",
             file=sys.stderr,
         )
+    else:
+        # A valid signature from an unnamed key attests nothing: the
+        # signer was not compared with the expected release key.
+        print(
+            "NOTE: manifest is signed, but no expected public key was "
+            "given, so the signer was not checked. Pass --pubkey-file "
+            "RELEASE_KEY.pub to verify who signed it.",
+            file=sys.stderr,
+        )
 
     if errors:
         print(f"release verification FAILED ({len(errors)} problem(s)):", file=sys.stderr)
