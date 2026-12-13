@@ -40,7 +40,9 @@ do not declare fails even when every hash matches.
 
 Assembly refuses to run while a secret-looking file (`*.key` —
 including a backup such as `release.key.bak` — `*.pem`, key
-containers such as `*.p12`, `.env`/`.env.*`/`.envrc`, `id_rsa`
+containers such as `*.p12`, a dotenv name in any position
+(`.env`, `.env.*`, `prod.env`, `config.env.bak`, `.envrc.bak`),
+`id_rsa`
 and friends, or a credential store such as `credentials.json`
 or `private_key.txt`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
@@ -125,7 +127,8 @@ as a backup note) would ship inside the signed release, and
 collection checks names, links, and modes, not contents. So
 before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
-with optional separators between bytes, base64, UTF-16 hex); a
+with optional separators between bytes or as a `0x` byte array,
+base64/base32 line-wrapped or not, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

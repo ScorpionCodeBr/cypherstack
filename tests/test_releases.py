@@ -1793,6 +1793,71 @@ def test_invisible_names_and_hostile_manifest_text_refuse(
     assert all("\x1b" not in e for e in errors)
 
 
+def test_secret_names_and_key_encodings_do_not_escape(
+    tmp_path: Path,
+) -> None:
+    """Dotenv names and wrapped/array key copies must not ship.
+
+    Regression: secret-name matching knew ``.env``/``.env.*``/
+    ``.envrc`` only at the start of a name, so the names deployment
+    tooling actually gives the same file — ``docs/prod.env``,
+    ``docs/config.env.bak``, ``docs/.envrc.bak`` — and a bare
+    ``scripts/keystore.json`` collected and would have shipped.
+    The private-key scan had the matching hole in content: hex
+    separated by commas/dots/underscores or written as a ``0x``
+    byte array, line-wrapped base64, and base32 all carried the
+    key past it. Innocent neighbours (``vite-env.d.ts``,
+    ``environment.md``) still collect.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    (tmp_path / "frontend" / "src" / "vite-env.d.ts").write_text(
+        "/// <reference types=\"vite/client\" />\n"
+    )
+    (tmp_path / "docs" / "environment.md").write_text("# env notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    assert "frontend/src/vite-env.d.ts" in paths
+    assert "docs/environment.md" in paths
+
+    for relative in (
+        "docs/prod.env",
+        "docs/config.env.bak",
+        "docs/.envrc.bak",
+        "scripts/keystore.json",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+    identity = Identity.generate()
+    key_hex = identity.private_key_hex
+    raw = bytes.fromhex(key_hex)
+    pairs = [key_hex[i : i + 2] for i in range(0, 64, 2)]
+    encoded = base64.b64encode(raw).decode()
+    variants = {
+        "docs/comma.md": ",".join(pairs).encode(),
+        "docs/dot.md": ".".join(pairs).encode(),
+        "docs/underscore.md": "_".join(pairs).encode(),
+        "docs/array.md": ", ".join("0x" + pair for pair in pairs).encode(),
+        "docs/wrapped-b64.md": "\n".join(
+            encoded[i : i + 16] for i in range(0, len(encoded), 16)
+        ).encode(),
+        "docs/base32.md": base64.b32encode(raw),
+    }
+    for relative, content in variants.items():
+        (tmp_path / relative).write_bytes(content)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    leaks = private_key_leak_paths(
+        tmp_path,
+        [entry["path"] for entry in manifest["files"]],
+        key_hex,
+    )
+    assert leaks == sorted(variants)
+
+
 def test_signing_refuses_tree_carrying_the_private_key(
     tmp_path: Path,
 ) -> None:

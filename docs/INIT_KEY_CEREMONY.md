@@ -176,7 +176,8 @@ What happens:
   committed or shipped). Before signing, every file the release
   would ship — its name included — is also scanned for the
   private key itself (raw bytes, hex in any case with optional
-  separators between bytes, base64, UTF-16 hex): the hex pasted
+  separators between bytes or as a `0x` byte array, base64/base32
+  line-wrapped or not, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.

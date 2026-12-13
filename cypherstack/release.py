@@ -111,6 +111,7 @@ SECRET_WORDS = {
     "passwd",
     "apikey",
     "privatekey",
+    "keystore",
 }
 # Delimited word pairs with the same meaning: private_key.txt,
 # api-key.json, access_token.txt. "key" alone is not secret-looking
@@ -130,9 +131,14 @@ def _looks_like_secret(name: str) -> bool:
     ``release.key.bak`` is a backup of a key, not a document about
     one, and suffix-only matching shipped it. ``.envrc`` counts
     with ``.env``/``.env.*`` — it is where direnv users keep the
-    same values. Key containers (``.p12``/``.pfx``/``.keystore``/
-    ``.jks``) and password databases (``.kdbx``) count with
-    ``.key``/``.pem``.
+    same values. An ``env``/``envrc`` dot-component counts wherever
+    it sits: ``prod.env``, ``config.env.bak``, and ``.envrc.bak``
+    are the same dotenv file under the names deployment tooling
+    actually gives it, and startswith-only matching shipped all
+    three (``vite-env.d.ts`` is unaffected — ``vite-env`` is not an
+    ``env`` component). Key containers (``.p12``/``.pfx``/
+    ``.keystore``/``.jks``, and a bare ``keystore.json``) and
+    password databases (``.kdbx``) count with ``.key``/``.pem``.
     """
     lowered = name.lower()
     if (
@@ -140,8 +146,10 @@ def _looks_like_secret(name: str) -> bool:
         or any(f"{suffix}." in lowered for suffix in SECRET_SUFFIXES)
         or lowered in SECRET_NAMES
         or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
-        or lowered in (".env", ".envrc")
-        or lowered.startswith(".env.")
+        or any(
+            component in ("env", "envrc")
+            for component in lowered.split(".")
+        )
     ):
         return True
     words = [word for word in re.split(r"[^a-z0-9]+", lowered) if word]
@@ -711,9 +719,11 @@ def private_key_leak_paths(
     paths are returned.
 
     Encodings searched: the raw 32 bytes, hex in any case with
-    optional whitespace/colon/dash separators between bytes (the
-    copy-paste and wrapped-line forms), base64 (standard and
-    URL-safe, padded or not), and UTF-16 hex. The path itself is
+    optional whitespace/colon/dash/comma/dot/underscore separators
+    between bytes and an optional ``0x`` per byte (the copy-paste,
+    wrapped-line, and C/JS byte-array forms), base64 (standard and
+    URL-safe, padded or not, line-wrapped or not), base32, and
+    UTF-16 hex. The path itself is
     searched too: a file *named* with the key ships it in the
     manifest. Files are streamed with an overlap, so a match
     straddling a chunk boundary is still found and a large file
@@ -727,15 +737,36 @@ def private_key_leak_paths(
     lowered = private_key_hex.lower()
     raw = bytes.fromhex(lowered)
     pairs = [lowered[i : i + 2].encode() for i in range(0, 64, 2)]
+    # Separators a copy-paste actually produces between hex bytes:
+    # whitespace/colons/dashes (wrapped lines, fingerprints) and
+    # commas/dots/underscores with an optional 0x per byte (the
+    # C/JS byte-array literal someone pastes as a backup). The
+    # sequence is 32 specific bytes, so the wider net has no
+    # realistic false positive.
     hex_pattern = re.compile(
-        rb"(?i)" + rb"[\s:\-]{0,4}".join(pairs)
+        rb"(?i)"
+        + rb"[\s:\-,._]{0,4}".join(rb"(?:0x)?" + pair for pair in pairs)
     )
+    # Base64/base32 survive line-wrapping (PEM-style 64-column, or
+    # a wrapped paste) — exact-substring matching missed the
+    # wrapped form entirely, so allow whitespace between chars.
+    wrapped_patterns = [
+        re.compile(
+            rb"\s{0,4}".join(
+                re.escape(bytes([char])) for char in encoded
+            )
+        )
+        for encoded in {
+            base64.b64encode(raw),
+            base64.b64encode(raw).rstrip(b"="),
+            base64.urlsafe_b64encode(raw),
+            base64.urlsafe_b64encode(raw).rstrip(b"="),
+            base64.b32encode(raw),
+            base64.b32encode(raw).rstrip(b"="),
+        }
+    ]
     exact = {
         raw,
-        base64.b64encode(raw),
-        base64.b64encode(raw).rstrip(b"="),
-        base64.urlsafe_b64encode(raw),
-        base64.urlsafe_b64encode(raw).rstrip(b"="),
         lowered.encode("utf-16-le"),
         lowered.encode("utf-16-be"),
         lowered.upper().encode("utf-16-le"),
@@ -743,8 +774,13 @@ def private_key_leak_paths(
     }
 
     def carries(data: bytes) -> bool:
-        return hex_pattern.search(data) is not None or any(
-            needle in data for needle in exact
+        return (
+            hex_pattern.search(data) is not None
+            or any(
+                pattern.search(data) is not None
+                for pattern in wrapped_patterns
+            )
+            or any(needle in data for needle in exact)
         )
 
     root = Path(root)
