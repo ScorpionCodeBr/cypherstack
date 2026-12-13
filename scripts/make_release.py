@@ -75,7 +75,15 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
         )
         return 1
     identity = Identity.generate()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(
+            f"refusing to create the private release key at {path}: "
+            f"cannot create its directory ({exc})",
+            file=sys.stderr,
+        )
+        return 1
     # Create the file exclusively with mode 0600 from the first byte:
     # never follow a symlink to a target the maintainer did not name,
     # never overwrite a file that appeared after an existence check,
@@ -85,6 +93,14 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         print(f"refusing to overwrite existing key file: {path}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        # An existing directory at the key path, a read-only parent,
+        # and friends: refuse by name, never a traceback mid-ceremony.
+        print(
+            f"refusing to create the private release key at {path}: {exc}",
+            file=sys.stderr,
+        )
         return 1
     # A restrictive umask may have made the mode stricter than 0600;
     # pin it exactly before any key bytes are written.
@@ -133,7 +149,16 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
             f"a new one with --init-key if it was ever committed or "
             f"shipped in a release."
         )
-    if os.name == "posix" and resolved.exists():
+    if not resolved.is_file():
+        # Missing, a directory, a FIFO, a device: refuse by name.
+        # Reading a FIFO would block forever waiting for a writer,
+        # and the others used to surface as tracebacks.
+        raise SystemExit(
+            f"refusing to sign: --key-file is not a regular file: "
+            f"{resolved}. Point it at the private key file created "
+            f"by --init-key (docs/INIT_KEY_CEREMONY.md step 1)."
+        )
+    if os.name == "posix":
         mode = resolved.stat().st_mode & 0o777
         if mode & 0o077:
             raise SystemExit(
@@ -151,7 +176,12 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
                 f"ever committed or shipped, treat the key as "
                 f"exposed and generate a new one with --init-key."
             )
-    text = resolved.read_text(encoding="utf-8").strip()
+    try:
+        text = resolved.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SystemExit(
+            f"cannot load release key from {path}: {exc}"
+        ) from exc
     if not re.fullmatch(r"[0-9a-fA-F]{64}", text):
         raise SystemExit(
             f"cannot load release key from {path}: expected exactly "

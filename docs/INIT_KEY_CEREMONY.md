@@ -152,7 +152,9 @@ What happens:
   `--key-file`, the manifest is written unsigned and the script warns
   you — an unsigned release is a draft, not a release. Do not publish
   it as a release. Signing also refuses a key file inside the
-  repository under any name, a group/world-readable key file, a
+  repository under any name, a missing or non-regular key file
+  (a directory or FIFO — refused by name, never a crash or a
+  hang), a group/world-readable key file, a
   hard-linked key file (another path names the same key and could
   sit inside the repository under an innocent name — assembly
   likewise refuses any hard link in a directory it walks, so the

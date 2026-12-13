@@ -158,6 +158,14 @@ def collect_release_files(root: Path) -> list[Path]:
             )
         elif candidate.is_file():
             found.append(Path(name))
+        elif candidate.exists():
+            # Present but not a regular file (a directory or FIFO
+            # named RELEASE_KEY.pub, say): the optional file is
+            # optional only when absent. Silently omitting a
+            # present-but-wrong-typed trust anchor would cut a
+            # release whose embedded anchor is not what the tree
+            # appears to carry.
+            refused.append(f"{name} (not a regular file)")
         elif name not in OPTIONAL_FILES:
             missing.append(name)
     for dirname in INCLUDE_DIRS:
@@ -182,16 +190,28 @@ def collect_release_files(root: Path) -> list[Path]:
             if path.is_symlink():
                 refused.append(f"{relative.as_posix()} (symlink)")
                 continue
+            # A secret-looking directory component is a secret too:
+            # docs/.env/prod or scripts/id_rsa/backup carries an
+            # innocent file name under a name that must never ship.
+            if any(_looks_like_secret(part) for part in relative.parts):
+                refused.append(f"{relative.as_posix()} (looks like a secret)")
+                continue
+            if path.is_dir():
+                continue
             if not path.is_file():
+                # A FIFO, socket, or device is present but not a
+                # file that can ship; skipping it silently would
+                # hide exactly the kind of stray entry the loud
+                # refusals above exist to surface.
+                refused.append(
+                    f"{relative.as_posix()} (not a regular file)"
+                )
                 continue
             if _link_count(path) > 1:
                 refused.append(
                     f"{relative.as_posix()} (hard link, "
                     f"{_link_count(path)} links)"
                 )
-                continue
-            if _looks_like_secret(path.name):
-                refused.append(f"{relative.as_posix()} (looks like a secret)")
                 continue
             if _is_included(relative):
                 found.append(relative)
@@ -209,9 +229,9 @@ def collect_release_files(root: Path) -> list[Path]:
         raise ValueError(
             "refusing to assemble a release containing: "
             + ", ".join(sorted(refused))
-            + ". Move secrets outside the repository and replace "
-            "symlinks and hard links with regular copies, then cut "
-            "the release again."
+            + ". Move secrets outside the repository, replace "
+            "symlinks and hard links with regular copies, and remove "
+            "non-regular entries, then cut the release again."
         )
     return sorted(set(found), key=lambda p: p.as_posix())
 
@@ -408,7 +428,16 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     # embedded anchor fails too, signed or not. A symlinked one is
     # already refused by the tree walk below, so it is not read.
     embedded_pub = root / "RELEASE_KEY.pub"
-    if embedded_pub.is_file() and not embedded_pub.is_symlink():
+    if embedded_pub.exists() and not embedded_pub.is_file() \
+            and not embedded_pub.is_symlink():
+        # A directory or FIFO carrying the anchor's name is not an
+        # absent anchor: the tree appears to carry a trust anchor
+        # it does not, and the plain tree walk does not flag an
+        # empty directory. Fail by name instead of skipping it.
+        errors.append(
+            "embedded RELEASE_KEY.pub is not a regular file"
+        )
+    elif embedded_pub.is_file() and not embedded_pub.is_symlink():
         try:
             embedded_key = read_public_key_file(embedded_pub)
         except (ValueError, OSError) as exc:

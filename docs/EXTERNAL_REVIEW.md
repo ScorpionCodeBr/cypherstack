@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 283 tests, all passing. **No independent security review has been
+has 285 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -114,6 +114,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   pointing inside the release directory is refused (an anchor
   inside the tree attests only itself), and reading a public-key
   file refuses a symlink, a hard link, or any non-regular file.
+  Present-but-wrong-typed entries are never silently skipped: a
+  directory or FIFO named `RELEASE_KEY.pub` fails collection and
+  verification by name (the anchor is optional only when absent),
+  a non-regular entry in a walked directory stops assembly, an
+  innocent file under a secret-looking directory (`docs/.env/prod`)
+  is refused as a secret, and `--key-file` pointing at a missing
+  path, a directory, or a FIFO is refused by name instead of
+  crashing or blocking forever.
 
 The project does **not** claim:
 
@@ -215,10 +223,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-282 figure assumes all three are present.
+285 figure assumes all three are present.
 
 ```sh
-# Full test suite (283 tests; takes about a minute)
+# Full test suite (285 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

@@ -1069,3 +1069,94 @@ def test_verify_cli_refuses_anchor_from_inside_the_release(
         "verify_release.py", str(dest), "--pubkey-file", str(outside)
     )
     assert ok.returncode == 0, ok.stderr
+
+
+def test_collect_and_verify_refuse_non_regular_entries(
+    tmp_path: Path,
+) -> None:
+    """Present-but-wrong-typed entries are refused, never skipped.
+
+    Regression: a directory named RELEASE_KEY.pub was silently
+    omitted by collection (the optional file was optional even when
+    present) and verified clean in a release tree (the embedded
+    anchor check only ran on regular files and the tree walk does
+    not flag an empty directory), a FIFO in a walked directory was
+    silently skipped, and an innocent file under a secret-looking
+    directory (docs/.env/prod) collected and would have shipped.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    (tmp_path / "RELEASE_KEY.pub").mkdir()
+    with pytest.raises(ValueError, match="not a regular file"):
+        collect_release_files(tmp_path)
+    errors = verify_release_tree(tmp_path, manifest)
+    assert any(
+        "embedded RELEASE_KEY.pub is not a regular file" in e
+        for e in errors
+    )
+    (tmp_path / "RELEASE_KEY.pub").rmdir()
+
+    secret_dir = tmp_path / "docs" / ".env"
+    secret_dir.mkdir()
+    (secret_dir / "prod").write_text("SECRET=<redacted>\n")
+    with pytest.raises(ValueError, match="looks like a secret"):
+        collect_release_files(tmp_path)
+    (secret_dir / "prod").unlink()
+    secret_dir.rmdir()
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs not supported on this platform")
+    os.mkfifo(tmp_path / "docs" / "pipe")
+    with pytest.raises(ValueError, match="not a regular file"):
+        collect_release_files(tmp_path)
+
+
+def test_release_key_paths_must_be_regular_files(tmp_path: Path) -> None:
+    """--key-file/--init-key refuse wrong-typed paths by name.
+
+    Regression: signing with a missing key file or a directory
+    surfaced as a traceback, signing with a FIFO would have blocked
+    forever waiting for a writer, and --init-key under a path whose
+    parent is a regular file crashed mid-ceremony instead of
+    refusing cleanly.
+    """
+    key_dir = tmp_path / "key-dir"
+    key_dir.mkdir()
+    for bad in (key_dir, tmp_path / "missing.key"):
+        result = _run_cli(
+            "make_release.py",
+            "--out",
+            str(tmp_path / "out"),
+            "--key-file",
+            str(bad),
+            "--skip-frontend-build",
+        )
+        assert result.returncode != 0
+        assert "not a regular file" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not (tmp_path / "out").exists()
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "key-fifo"
+        os.mkfifo(fifo, 0o600)
+        result = _run_cli(
+            "make_release.py",
+            "--out",
+            str(tmp_path / "out"),
+            "--key-file",
+            str(fifo),
+            "--skip-frontend-build",
+        )
+        assert result.returncode != 0
+        assert "not a regular file" in result.stderr
+    result = _run_cli("make_release.py", "--init-key", str(key_dir))
+    assert result.returncode == 1
+    assert "refusing" in result.stderr
+    assert "Traceback" not in result.stderr
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a directory\n")
+    result = _run_cli(
+        "make_release.py", "--init-key", str(blocker / "release.key")
+    )
+    assert result.returncode == 1
+    assert "refusing to create" in result.stderr
+    assert "Traceback" not in result.stderr

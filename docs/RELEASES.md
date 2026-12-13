@@ -34,7 +34,12 @@ link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent
 name — and a hard link does the same with no visible link at all,
-because the innocent name *is* the key file. The refusal is loud,
+because the innocent name *is* the key file. A secret-looking
+directory component counts too (`docs/.env/prod` ships nothing),
+and a non-regular entry (FIFO, socket, device) in a walked
+directory stops assembly instead of being silently skipped; a
+directory or FIFO named `RELEASE_KEY.pub` is likewise refused —
+the anchor is optional only when absent. The refusal is loud,
 never a silent skip — move the file outside the repository, or
 replace the link with a regular copy, and cut the release again.
 
@@ -81,7 +86,9 @@ innocent name in a walked directory would otherwise ship inside the
 signed release), a group/world-readable key file (`chmod 600`
 it), and a hard-linked key file (another path names the same key
 and could sit inside the repository where the path check cannot
-see it). Assembly wipes its destination first, so `--out` pointing at
+see it), and a `--key-file` that is missing or not a regular
+file (a directory, a FIFO) is refused by name. Assembly wipes
+its destination first, so `--out` pointing at
 the repository, a collected directory (`docs/`, `frontend/`, ...),
 or inside one is refused before anything is built or deleted. An
 existing destination is wiped only when it is empty or is exactly
@@ -130,7 +137,8 @@ so the trust anchor can never name two keys at once, and reading
 it refuses a symlink, a hard link, or any non-regular file. The anchor embedded
 in the release tree must also name the manifest signer — a tree
 whose embedded `RELEASE_KEY.pub` is malformed or names a different
-key fails — and `--pubkey-file` must point outside the release
+key fails, a non-regular entry carrying the anchor's name fails
+too — and `--pubkey-file` must point outside the release
 directory: an anchor inside the tree being verified attests only
 itself, so verify against the `RELEASE_KEY.pub` from a clean
 checkout or the announced fingerprint (`--pubkey`).
