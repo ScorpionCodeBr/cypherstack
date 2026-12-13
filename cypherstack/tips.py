@@ -287,6 +287,8 @@ class TipProfile:
     @classmethod
     def from_dict(cls, data: dict) -> "TipProfile":
         """Rebuild a profile from a dict. Does NOT verify it — call verify()."""
+        if not isinstance(data, dict):
+            raise ValueError("tip profile must be a JSON object")
         addresses = []
         for entry in data["addresses"]:
             if not isinstance(entry, dict):
@@ -316,14 +318,16 @@ class TipProfile:
         as for posts. Note what this does NOT prove: that the author
         controls the payment addresses (see the module docstring).
         """
-        if not self.tid or not self.signature:
+        if not isinstance(self.tid, str) or not self.tid \
+                or not isinstance(self.signature, str) \
+                or not self.signature:
             return False
-        if len(self.author) != 64:
+        if not isinstance(self.author, str) or len(self.author) != 64:
             return False
         try:
             bytes.fromhex(self.author)
             bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         try:
             validate_tip_addresses(
@@ -337,7 +341,7 @@ class TipProfile:
         try:
             author_key = bytes.fromhex(self.author)
             signature = bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         return Identity.verify(author_key, self.tid.encode("utf-8"),
                                signature)

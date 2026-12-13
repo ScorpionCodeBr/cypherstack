@@ -260,6 +260,8 @@ class EncryptedPost:
     @classmethod
     def from_dict(cls, data: dict) -> "EncryptedPost":
         """Rebuild an envelope from a dict. Does NOT verify it — call verify()."""
+        if not isinstance(data, dict):
+            raise ValueError("encrypted post must be a JSON object")
         return cls(
             author=data["author"],
             title=data["title"],
@@ -302,7 +304,9 @@ class EncryptedPost:
         the module docstring). Verification also never decrypts: the
         node checks the envelope, never the plaintext.
         """
-        if not self.cid or not self.signature:
+        if not isinstance(self.cid, str) or not self.cid \
+                or not isinstance(self.signature, str) \
+                or not self.signature:
             return False
         if not self.cid.startswith(CID_PREFIX):
             return False
@@ -323,19 +327,19 @@ class EncryptedPost:
             return False
         if len(sealed) > MAX_CIPHERTEXT_BYTES or len(sealed) <= _OVERHEAD_BYTES:
             return False
-        if len(self.author) != 64:
+        if not isinstance(self.author, str) or len(self.author) != 64:
             return False
         try:
             bytes.fromhex(self.author)
             bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         if compute_cid(self._unsigned_payload()) != self.cid:
             return False  # content was altered after addressing
         try:
             author_key = bytes.fromhex(self.author)
             signature = bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         return Identity.verify(author_key, self.cid.encode("utf-8"),
                                signature)

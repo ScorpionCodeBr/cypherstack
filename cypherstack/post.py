@@ -106,6 +106,8 @@ class Post:
     @classmethod
     def from_dict(cls, data: dict) -> "Post":
         """Rebuild a post from a dict. Does NOT verify it — call verify()."""
+        if not isinstance(data, dict):
+            raise ValueError("post must be a JSON object")
         return cls(
             author=data["author"],
             title=data["title"],
@@ -127,14 +129,24 @@ class Post:
         Returns False for *any* failure: wrong hash, bad signature,
         malformed keys. A node or reader must reject a post that fails.
         """
-        if not self.cid or not self.signature:
+        if not isinstance(self.cid, str) or not self.cid \
+                or not isinstance(self.signature, str) \
+                or not self.signature:
+            return False
+        if not isinstance(self.author, str) \
+                or not isinstance(self.title, str) \
+                or not isinstance(self.body, str) \
+                or not isinstance(self.created_at, int) \
+                or isinstance(self.created_at, bool) \
+                or not isinstance(self.tags, list) \
+                or not all(isinstance(t, str) for t in self.tags):
             return False
         if compute_cid(self._unsigned_payload()) != self.cid:
             return False  # content was altered after addressing
         try:
             author_key = bytes.fromhex(self.author)
             signature = bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         return Identity.verify(author_key, self.cid.encode("utf-8"), signature)
 

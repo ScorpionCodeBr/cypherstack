@@ -98,7 +98,7 @@ class ContentStore:
                 continue
             try:
                 post = Post.from_json(file.read_text(encoding="utf-8"))
-            except (ValueError, KeyError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue  # a damaged file is skipped, never trusted
             if self.refuses(post.cid):
                 # Refused content under an innocent filename.

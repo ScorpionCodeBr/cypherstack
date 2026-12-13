@@ -58,6 +58,27 @@ from .websocket import (WebSocketConnection, WebSocketError,
 
 DEFAULT_PORT = 8777
 
+
+def _str_list(value) -> list[str]:
+    """The string items of a peer-supplied list, or [] for anything else.
+
+    Peer JSON is untrusted: a listing whose ``cids`` is a string, a
+    dict, or a list holding unhashable items must sync nothing, never
+    crash the gossip round (or, via ``POST /sync``, the request).
+    """
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _json_object(raw: str) -> dict | None:
+    """Parse peer JSON that must be an object; None for anything else."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
 #: Sentinel distinguishing "recv timed out, nothing arrived" from
 #: "the peer closed the connection" (recv_text returns None) in the
 #: WebSocket gossip session loop.
@@ -231,7 +252,7 @@ class VolunteerNode:
                     file.read_text(encoding="utf-8"))
                 if profile.verify():
                     self._tips[profile.author] = profile
-            except (ValueError, KeyError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue
 
     def publish_tips(self, profile: TipProfile) -> bool:
@@ -276,7 +297,7 @@ class VolunteerNode:
                     file.read_text(encoding="utf-8"))
                 if post.verify():
                     self._encrypted[post.cid] = post
-            except (ValueError, KeyError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue
 
     def publish_encrypted(self, post: EncryptedPost) -> bool:
@@ -377,7 +398,7 @@ class VolunteerNode:
         the JSON is malformed or the directory fails verification)."""
         try:
             directory = PeerDirectory.from_json(raw)
-        except (ValueError, KeyError, json.JSONDecodeError):
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             return 0
         return self.load_directory(directory, now)
 
@@ -402,11 +423,13 @@ class VolunteerNode:
             return 0
         try:
             with self._open(f"{peer_url.rstrip('/')}/posts", timeout=10) as resp:
-                listing = json.loads(resp.read().decode("utf-8"))
+                listing = _json_object(resp.read().decode("utf-8"))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             return 0
+        if listing is None:
+            return 0  # a peer speaking nonsense is skipped, never trusted
         new = 0
-        for cid in listing.get("cids", []):
+        for cid in _str_list(listing.get("cids")):
             if self.store.has(cid) or self.store.refuses(cid):
                 # Deleted or pruned here: do not even download it.
                 # A node that deleted a post under a legal order must
@@ -415,7 +438,8 @@ class VolunteerNode:
             try:
                 with self._open(f"{peer_url.rstrip('/')}/post/{cid}", timeout=10) as resp:
                     post = Post.from_json(resp.read().decode("utf-8"))
-            except (URLError, OSError, ValueError, json.JSONDecodeError):
+            except (URLError, OSError, ValueError, KeyError, TypeError,
+                    json.JSONDecodeError):
                 continue
             if self.store.put(post):
                 new += 1
@@ -426,8 +450,8 @@ class VolunteerNode:
         # (WebSocket sync does not carry tips yet — see docs/TIPS.md.)
         try:
             with self._open(f"{peer_url.rstrip('/')}/tips", timeout=10) as resp:
-                tip_listing = json.loads(resp.read().decode("utf-8"))
-            for author in tip_listing.get("authors", []):
+                tip_listing = _json_object(resp.read().decode("utf-8")) or {}
+            for author in _str_list(tip_listing.get("authors")):
                 if not is_author_hex(author):
                     continue
                 try:
@@ -436,7 +460,8 @@ class VolunteerNode:
                             timeout=10) as resp:
                         profile = TipProfile.from_json(
                             resp.read().decode("utf-8"))
-                except (URLError, OSError, ValueError, json.JSONDecodeError):
+                except (URLError, OSError, ValueError, KeyError, TypeError,
+                        json.JSONDecodeError):
                     continue
                 self.publish_tips(profile)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
@@ -449,9 +474,9 @@ class VolunteerNode:
         # yet — same limitation as tips.)
         try:
             with self._open(f"{peer_url.rstrip('/')}/encrypted", timeout=10) as resp:
-                enc_listing = json.loads(resp.read().decode("utf-8"))
-            for cid in enc_listing.get("cids", []):
-                if not isinstance(cid, str) or not cid.startswith("cs1-enc-"):
+                enc_listing = _json_object(resp.read().decode("utf-8")) or {}
+            for cid in _str_list(enc_listing.get("cids")):
+                if not cid.startswith("cs1-enc-"):
                     continue
                 if cid in self._encrypted:
                     continue
@@ -461,7 +486,8 @@ class VolunteerNode:
                             timeout=10) as resp:
                         envelope = EncryptedPost.from_json(
                             resp.read().decode("utf-8"))
-                except (URLError, OSError, ValueError, json.JSONDecodeError):
+                except (URLError, OSError, ValueError, KeyError, TypeError,
+                        json.JSONDecodeError):
                     continue
                 self.publish_encrypted(envelope)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
@@ -524,10 +550,12 @@ class VolunteerNode:
             raw = conn.recv_text(timeout=timeout)
             if raw is None:
                 break  # peer closed; keep whatever we already stored
-            message = json.loads(raw)
+            message = _json_object(raw)
+            if message is None:
+                continue  # nonsense from a peer never breaks gossip
             kind = message.get("type")
             if kind == "have":
-                peer_cids = set(message.get("cids") or [])
+                peer_cids = set(_str_list(message.get("cids")))
             elif kind == "post":
                 try:
                     post = Post.from_dict(message["post"])
@@ -579,11 +607,8 @@ class VolunteerNode:
                     continue  # wake up, re-check the stop flag
                 if raw is None:
                     break
-                try:
-                    message = json.loads(raw)
-                except (ValueError, json.JSONDecodeError):
-                    continue
-                if message.get("type") != "post":
+                message = _json_object(raw)
+                if message is None or message.get("type") != "post":
                     continue
                 try:
                     post = Post.from_dict(message["post"])
@@ -621,16 +646,12 @@ class VolunteerNode:
             raw = ws.recv_text(timeout=30)
             if raw is None:
                 return
-            try:
-                hello = json.loads(raw)
-            except (ValueError, json.JSONDecodeError):
-                ws.close(1002)
-                return
-            if (hello.get("type") != "hello"
+            hello = _json_object(raw)
+            if (hello is None or hello.get("type") != "hello"
                     or not isinstance(hello.get("cids"), list)):
                 ws.close(1002)
                 return
-            peer_cids = set(hello["cids"])
+            peer_cids = set(_str_list(hello["cids"]))
             ws.send_text(json.dumps({
                 "type": "have",
                 "cids": sorted(self.store.cids()),
@@ -651,9 +672,8 @@ class VolunteerNode:
                     break  # peer closed the connection
                 if raw is not _WS_TIMEOUT:
                     idle_since = time.monotonic()
-                    try:
-                        message = json.loads(raw)
-                    except (ValueError, json.JSONDecodeError):
+                    message = _json_object(raw)
+                    if message is None:
                         continue
                     kind = message.get("type")
                     if kind == "bye":
@@ -922,12 +942,29 @@ class VolunteerNode:
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
+            def _read_body(self) -> bytes | None:
+                """Request body, or None (400 already sent) when the
+                Content-Length header is not a non-negative integer.
+                A negative length would make ``read`` consume until
+                EOF; a non-numeric one must not crash the handler."""
+                try:
+                    length = int(self.headers.get("Content-Length", 0))
+                except (TypeError, ValueError):
+                    length = -1
+                if length < 0:
+                    self._send_json({"error": "invalid Content-Length"},
+                                    status=400)
+                    return None
+                return self.rfile.read(length)
+
             def do_POST(self):  # noqa: N802 - http.server naming
                 if self.path == "/post":
-                    length = int(self.headers.get("Content-Length", 0))
+                    body = self._read_body()
+                    if body is None:
+                        return
                     try:
-                        post = Post.from_json(self.rfile.read(length).decode("utf-8"))
-                    except (ValueError, KeyError, json.JSONDecodeError):
+                        post = Post.from_json(body.decode("utf-8"))
+                    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                         self._send_json({"error": "invalid post"}, status=400)
                         return
                     if node.publish(post):
@@ -935,11 +972,12 @@ class VolunteerNode:
                     else:
                         self._send_json({"error": "verification failed"}, status=400)
                 elif self.path == "/tips":
-                    length = int(self.headers.get("Content-Length", 0))
+                    body = self._read_body()
+                    if body is None:
+                        return
                     try:
-                        profile = TipProfile.from_json(
-                            self.rfile.read(length).decode("utf-8"))
-                    except (ValueError, KeyError, json.JSONDecodeError):
+                        profile = TipProfile.from_json(body.decode("utf-8"))
+                    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                         self._send_json({"error": "invalid tip profile"},
                                         status=400)
                         return
@@ -949,11 +987,13 @@ class VolunteerNode:
                         self._send_json({"error": "verification failed"},
                                         status=400)
                 elif self.path == "/encrypted-post":
-                    length = int(self.headers.get("Content-Length", 0))
+                    body = self._read_body()
+                    if body is None:
+                        return
                     try:
                         envelope = EncryptedPost.from_json(
-                            self.rfile.read(length).decode("utf-8"))
-                    except (ValueError, KeyError, json.JSONDecodeError):
+                            body.decode("utf-8"))
+                    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                         self._send_json({"error": "invalid encrypted post"},
                                         status=400)
                         return

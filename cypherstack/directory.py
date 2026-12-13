@@ -149,6 +149,8 @@ class PeerDirectory:
     @classmethod
     def from_dict(cls, data: dict) -> "PeerDirectory":
         """Rebuild a directory from a dict. Does NOT verify it — call verify()."""
+        if not isinstance(data, dict):
+            raise ValueError("peer directory must be a JSON object")
         return cls(
             maintainer=data["maintainer"],
             peers=list(data.get("peers") or []),
@@ -171,7 +173,15 @@ class PeerDirectory:
         """Full verification: hash matches ID, signature matches maintainer,
         dates are sane, the list has not expired, every peer URL is
         well-formed. Returns False for *any* failure."""
-        if not self.directory_id or not self.signature:
+        if not isinstance(self.directory_id, str) \
+                or not self.directory_id \
+                or not isinstance(self.signature, str) \
+                or not self.signature \
+                or not isinstance(self.maintainer, str) \
+                or not isinstance(self.peers, list) \
+                or not all(isinstance(u, str) for u in self.peers) \
+                or not isinstance(self.created_at, int) \
+                or not isinstance(self.valid_until, int):
             return False
         if self.valid_until <= self.created_at:
             return False
@@ -192,7 +202,7 @@ class PeerDirectory:
         try:
             maintainer_key = bytes.fromhex(self.maintainer)
             signature = bytes.fromhex(self.signature)
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         return Identity.verify(maintainer_key,
                                self.directory_id.encode("utf-8"), signature)
