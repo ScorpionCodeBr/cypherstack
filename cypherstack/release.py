@@ -189,6 +189,15 @@ SECRET_WORD_PAIRS = {
 SECRET_WORD_PAIRS |= {
     (first, second + "s") for first, second in SECRET_WORD_PAIRS
 }
+# The same pairs written as one word count too: ``accesstoken.txt``
+# and ``signingkey.txt`` are the delimited names with the delimiter
+# dropped, and ``privatekey``/``apikey`` above already conceded the
+# point for two of them. CamelCase spellings (``accessToken.json``,
+# the cache file other tooling writes) are split at the case
+# boundary in _looks_like_secret, so they reach the pair check.
+SECRET_WORDS |= {
+    first + second for first, second in SECRET_WORD_PAIRS
+}
 
 
 def _looks_like_secret(name: str) -> bool:
@@ -242,7 +251,17 @@ def _looks_like_secret(name: str) -> bool:
     and would have shipped. ``tokens.md``/``keys.md``/
     ``session-design.md``/``ssh-design.md``/``docker-design.md``/
     ``auth-design.md`` stay innocent — ``key``/``token``/``auth``
-    alone still ship.
+    alone still ship. CamelCase and concatenated spellings of the
+    pairs count like the delimited ones: the word split knew only
+    non-alphanumeric delimiters, so ``accessToken.json`` (the cache
+    file other tooling writes), ``signingKey.txt``, ``sshKey.txt``,
+    ``seedPhrase.txt``, and ``accesstoken.txt`` collected and would
+    have shipped while ``access_token.txt`` refused — in a
+    TypeScript-frontend project, camelCase is the spelling a stray
+    credential file is most likely to carry. A trailing number on
+    a word (``access_token2.txt``, a numbered copy) does not save
+    it either. ``publicKey.txt``, ``tokenDesign.md``, and
+    ``tokenizer.ts`` stay innocent.
     """
     lowered = name.lower()
     if (
@@ -256,7 +275,18 @@ def _looks_like_secret(name: str) -> bool:
         )
     ):
         return True
-    words = [word for word in re.split(r"[^a-z0-9]+", lowered) if word]
+    # Split camelCase at the case boundary (accessToken -> access
+    # Token, SSHKey -> SSH Key) before lowering, or the pair check
+    # below never sees the two words. Trailing digits are dropped
+    # per word, so a numbered copy (access_token2) matches too.
+    spaced = re.sub(
+        r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name
+    )
+    words = [
+        stripped
+        for word in re.split(r"[^a-z0-9]+", spaced.lower())
+        if (stripped := word.rstrip("0123456789"))
+    ]
     if any(word in SECRET_WORDS for word in words):
         return True
     return any(

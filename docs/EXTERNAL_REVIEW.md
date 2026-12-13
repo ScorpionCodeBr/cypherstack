@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 305 tests, all passing. **No independent security review has been
+has 309 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -73,7 +73,9 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   infrastructure state/credential material such as
   `terraform.tfstate`, `prod.tfvars`, `id_ed25519_sk`, `.htpasswd`,
   `.pgpass`, `.vault-token`, or `*.keytab`), plural credential
-  names (`private_keys/`, `access_tokens.db`), or a remaining
+  names (`private_keys/`, `access_tokens.db`), camelCase or
+  concatenated spellings of the same names (`accessToken.json`,
+  `signingKey.txt`, `accesstoken.txt`), or a remaining
   single-word store (`passphrase.txt`, `keypair.json`,
   `secring.gpg`, a `.gnupg` directory), a credential directory
   (`.ssh`, `.aws`, `.azure`, `.docker`, `.kube`), an `auth.json`,
@@ -329,7 +331,7 @@ failing, so the count below is lower — a skip is not a pass, and the
 305 figure assumes all three are present.
 
 ```sh
-# Full test suite (305 tests; takes about a minute)
+# Full test suite (309 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

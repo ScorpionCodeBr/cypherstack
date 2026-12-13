@@ -53,7 +53,10 @@ container such as `*.p8`, `*.ovpn`, or `service-account.json`, or
 infrastructure state/credential material such as
 `terraform.tfstate`, `prod.tfvars`, `id_ed25519_sk`, `.htpasswd`,
 `.pgpass`, `.vault-token`, or `*.keytab`), plural credential
-names (`private_keys/`, `access_tokens.db`), or a remaining
+names (`private_keys/`, `access_tokens.db`), camelCase or
+concatenated spellings of the same names (`accessToken.json`,
+`signingKey.txt`, `accesstoken.txt`, a numbered `access_token2.txt`),
+or a remaining
 single-word store (`passphrase.txt`, `keypair.json`,
 `secring.gpg`, a `.gnupg` directory), a credential directory
 (`.ssh`, `.aws`, `.azure`, `.docker` — its `config.json` holds

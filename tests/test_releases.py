@@ -2235,6 +2235,62 @@ def test_collect_refuses_plural_and_remaining_credential_names(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_camelcase_credential_names(
+    tmp_path: Path,
+) -> None:
+    """CamelCase credential names must refuse like delimited ones.
+
+    Regression: the secret-word split knew only non-alphanumeric
+    delimiters, so ``accessToken.json`` (the cache file other
+    tooling writes), ``signingKey.txt``, ``sshKey.txt``, and
+    ``seedPhrase.txt`` collected and would have shipped while
+    ``access_token.txt`` refused — in a TypeScript-frontend
+    project, camelCase is the spelling a stray credential file
+    is most likely to carry. The concatenated spellings
+    (``accesstoken.txt``) and a numbered copy
+    (``access_token2.txt``) escaped the same way. Innocent
+    neighbours (``publicKey.txt``, ``tokenDesign.md``,
+    ``tokenizer.ts``) still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/publicKey.txt",
+        "docs/tokenDesign.md",
+        "docs/tokenizer.ts",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/publicKey.txt",
+        "docs/tokenDesign.md",
+        "docs/tokenizer.ts",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/accessToken.json",
+        "scripts/myAccessToken.json",
+        "docs/accessTokens/notes.md",
+        "scripts/signingKey.txt",
+        "docs/sshKey.txt",
+        "docs/SSHKey.txt",
+        "docs/seedPhrase.txt",
+        "scripts/serviceAccount.json",
+        "docs/refreshToken.txt",
+        "docs/accesstoken.txt",
+        "scripts/signingkey.txt",
+        "docs/access_token2.txt",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name == "accessTokens":
+            planted.parent.rmdir()
+
+
 def test_collect_refuses_cloud_credential_directories(
     tmp_path: Path,
 ) -> None:
