@@ -55,7 +55,10 @@ infrastructure state/credential material such as
 `.pgpass`, `.vault-token`, or `*.keytab`), plural credential
 names (`private_keys/`, `access_tokens.db`), or a remaining
 single-word store (`passphrase.txt`, `keypair.json`,
-`secring.gpg`, a `.gnupg` directory), any symlink, or any hard
+`secring.gpg`, a `.gnupg` directory), a credential directory
+(`.ssh`, `.aws`, `.azure`, `.docker` — its `config.json` holds
+registry auth — or `.kube`), an `auth.json`, a legacy `.boto`,
+or a `*.jwk`/`*.pkcs12` key container, any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

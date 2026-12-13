@@ -108,6 +108,8 @@ SECRET_SUFFIXES = (
     ".p8",
     ".ovpn",
     ".keytab",
+    ".jwk",
+    ".pkcs12",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, and kubeconfig
@@ -128,6 +130,13 @@ SECRET_NAMES = {
     ".htpasswd",
     ".pgpass",
     ".vault-token",
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".docker",
+    ".kube",
+    ".boto",
+    "auth.json",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -223,9 +232,17 @@ def _looks_like_secret(name: str) -> bool:
     as do ``bearer_token``/``session_token`` beside the other
     token names, and the remaining single-word stores:
     ``passphrase.txt``, ``keypair.json``, a GPG ``secring.gpg``,
-    and a ``.gnupg`` directory. ``tokens.md``/``keys.md``/
-    ``session-design.md`` stay innocent — ``key``/``token`` alone
-    still ship.
+    and a ``.gnupg`` directory. So do the credential directories
+    other tooling keeps under the home directory — ``.ssh``,
+    ``.aws``, ``.azure``, ``.docker`` (its ``config.json`` holds
+    registry auth), ``.kube`` — beside ``.gnupg``, an ``auth.json``
+    (Composer/Docker-style registry credentials), a legacy
+    ``.boto``, and the remaining key containers ``*.jwk`` (a
+    private JWK) and ``*.pkcs12`` beside ``*.p12``; all collected
+    and would have shipped. ``tokens.md``/``keys.md``/
+    ``session-design.md``/``ssh-design.md``/``docker-design.md``/
+    ``auth-design.md`` stay innocent — ``key``/``token``/``auth``
+    alone still ship.
     """
     lowered = name.lower()
     if (

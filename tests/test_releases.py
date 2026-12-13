@@ -2233,3 +2233,55 @@ def test_collect_refuses_plural_and_remaining_credential_names(
         planted.unlink()
         if planted.parent.name in ("private_keys", ".gnupg"):
             planted.parent.rmdir()
+
+
+def test_collect_refuses_cloud_credential_directories(
+    tmp_path: Path,
+) -> None:
+    """Credential directories and containers must refuse.
+
+    Regression: ``.gnupg`` refused, but the sibling credential
+    directories other tooling keeps under the home directory —
+    ``.ssh``, ``.aws``, ``.azure``, ``.docker`` (its
+    ``config.json`` holds registry auth), ``.kube`` — collected
+    and would have shipped, as did an ``auth.json``, a legacy
+    ``.boto``, and the key containers ``*.jwk``/``*.pkcs12``
+    beside the covered ``*.p12``. Innocent neighbours
+    (``ssh-design.md``, ``docker-design.md``, ``auth-design.md``)
+    still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/ssh-design.md",
+        "docs/docker-design.md",
+        "docs/auth-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/ssh-design.md",
+        "docs/docker-design.md",
+        "docs/auth-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/.ssh/config",
+        "docs/.aws/config",
+        "scripts/.azure/profile.json",
+        "docs/.docker/config.json",
+        "docs/.kube/config",
+        "scripts/auth.json",
+        "docs/auth.json.bak",
+        "scripts/.boto",
+        "docs/signing.jwk",
+        "scripts/client.pkcs12",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name.startswith("."):
+            planted.parent.rmdir()
