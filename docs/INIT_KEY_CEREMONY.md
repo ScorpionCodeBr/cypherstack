@@ -140,7 +140,11 @@ What happens:
 - The manifest is signed with the release key. If you forget
   `--key-file`, the manifest is written unsigned and the script warns
   you — an unsigned release is a draft, not a release. Do not publish
-  it as a release.
+  it as a release. Signing also refuses a key file inside the
+  repository under any name, and a group/world-readable key file:
+  if it refuses, move the key out / `chmod 600` it, and treat a key
+  that sat in the working tree as exposed (see "If the key is
+  compromised" if it was ever committed or shipped).
 
 The script prints the release directory and the manifest path. Note
 the version and the epoch it reports; both are recorded in the

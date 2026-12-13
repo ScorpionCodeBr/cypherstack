@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 250 tests, all passing. **No independent security review has been
+has 255 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -50,6 +50,17 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   sits in a directory the release walks — it fails loudly instead of
   silently skipping or, worse, shipping the file
   (`docs/RELEASES.md`).
+- Signing refuses a `--key-file` inside the repository under any
+  name (an innocent name in a walked directory would otherwise ship
+  inside the signed release) and a group/world-readable key file;
+  assembly refuses a destination that would wipe the source tree or
+  a collected directory (`--out .`, `--out docs`).
+- Release verification refuses symlinks and non-regular files
+  anywhere in the tree — a listed symlink would verify against its
+  target's bytes today and run whatever the target holds tomorrow,
+  and a symlinked directory would hide extra files from the walk —
+  and a malformed or path-escaping manifest entry fails
+  verification instead of crashing it.
 
 The project does **not** claim:
 
@@ -149,10 +160,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-250 figure assumes all three are present.
+255 figure assumes all three are present.
 
 ```sh
-# Full test suite (250 tests; takes about a minute)
+# Full test suite (255 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

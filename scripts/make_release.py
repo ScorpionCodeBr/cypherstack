@@ -42,6 +42,7 @@ from cypherstack.release import (  # noqa: E402
     MANIFEST_FILENAME,
     assemble_release_tree,
     build_manifest,
+    check_release_dest,
     environment_epoch,
     read_version,
     sign_manifest,
@@ -93,8 +94,41 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
     return 0
 
 
-def load_key(path: Path) -> Identity:
-    text = path.read_text(encoding="utf-8").strip()
+def load_key(path: Path, repo_root: Path | None = None) -> Identity:
+    """Load the private release key, refusing unsafe locations/modes.
+
+    ``--init-key`` already refuses to create a key inside the repo;
+    signing must refuse one that was copied there afterwards. A key
+    file with an innocent name inside a walked directory (``docs/``,
+    ``scripts/``, ...) is not secret-looking, so collection would
+    ship its bytes inside the signed release. Resolving the path
+    first also catches a symlink outside the repo pointing in.
+    A group- or world-readable key file is refused for the same
+    reason the ceremony pins mode 0600: whoever can read it can
+    sign releases as the maintainer.
+    """
+    if repo_root is None:
+        repo_root = Path(__file__).resolve().parent.parent
+    resolved = path.expanduser().resolve()
+    repo_root = repo_root.resolve()
+    if resolved == repo_root or repo_root in resolved.parents:
+        raise SystemExit(
+            f"refusing to sign with a private release key inside the "
+            f"repository: {resolved}. Move it outside {repo_root} "
+            f"(for example ~/.cypherstack-release.key), and treat a "
+            f"key that sat in the working tree as exposed: generate "
+            f"a new one with --init-key if it was ever committed or "
+            f"shipped in a release."
+        )
+    if os.name == "posix" and resolved.exists():
+        mode = resolved.stat().st_mode & 0o777
+        if mode & 0o077:
+            raise SystemExit(
+                f"refusing to sign with a group/world-readable "
+                f"release key: {resolved} is mode {mode:03o}. "
+                f"Run: chmod 600 {resolved}"
+            )
+    text = resolved.read_text(encoding="utf-8").strip()
     try:
         return Identity.from_private_hex(text)
     except ValueError as exc:
@@ -135,6 +169,14 @@ def main(argv: list[str] | None = None) -> int:
     version = read_version(repo_root)
     out_dir = args.out or (repo_root / "release" / version)
 
+    # Refuse a destination assembly would wipe unsafely, and an
+    # unsafe key location, before building anything.
+    try:
+        check_release_dest(repo_root, out_dir)
+    except ValueError as exc:
+        raise SystemExit(f"no release was cut: {exc}") from exc
+    identity = load_key(args.key_file, repo_root) if args.key_file else None
+
     if not args.skip_frontend_build:
         build_frontend(repo_root, epoch)
 
@@ -142,13 +184,16 @@ def main(argv: list[str] | None = None) -> int:
         manifest = build_manifest(repo_root, version, epoch)
     except ValueError as exc:
         raise SystemExit(f"no release was cut: {exc}") from exc
-    if args.key_file is not None:
-        manifest = sign_manifest(manifest, load_key(args.key_file))
+    if identity is not None:
+        manifest = sign_manifest(manifest, identity)
         print(f"signed manifest with key {args.key_file}")
     else:
         print("WARNING: no --key-file given; manifest is UNSIGNED.", file=sys.stderr)
 
-    assemble_release_tree(repo_root, out_dir, manifest)
+    try:
+        assemble_release_tree(repo_root, out_dir, manifest)
+    except ValueError as exc:
+        raise SystemExit(f"no release was cut: {exc}") from exc
     manifest_path = out_dir / MANIFEST_FILENAME
     print(
         f"release {version} assembled in {out_dir} "

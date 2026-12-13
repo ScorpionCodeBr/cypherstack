@@ -245,6 +245,56 @@ def verify_manifest_signature(manifest: dict) -> bool:
     )
 
 
+def _manifest_entry_errors(manifest: dict) -> tuple[list[dict], list[str]]:
+    """Validate the manifest's file list; returns (entries, errors).
+
+    The manifest arrives with the release being checked, so it is
+    hostile input until its signature verifies: a malformed entry
+    must produce a verification error, never a crash, and a path
+    must never point outside the release tree (``../``, absolute)
+    or at the manifest itself.
+    """
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return [], ["manifest 'files' is not a list"]
+    entries: list[dict] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            errors.append(f"manifest entry is not an object: {entry!r}")
+            continue
+        path = entry.get("path")
+        size = entry.get("bytes")
+        digest = entry.get("sha256")
+        if (
+            not isinstance(path, str)
+            or not path
+            or path.startswith("/")
+            or "\\" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+        ):
+            errors.append(f"manifest entry has an unsafe path: {path!r}")
+            continue
+        if path == MANIFEST_FILENAME:
+            errors.append("manifest lists itself as a release file")
+            continue
+        if path in seen:
+            errors.append(f"manifest lists a file twice: {path}")
+            continue
+        seen.add(path)
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            errors.append(f"manifest entry has an invalid size: {path}")
+            continue
+        if not isinstance(digest, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", digest
+        ):
+            errors.append(f"manifest entry has an invalid sha256: {path}")
+            continue
+        entries.append(entry)
+    return entries, errors
+
+
 def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     """Check a release tree against its manifest; returns error strings.
 
@@ -266,11 +316,13 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
         return errors
     if "signature" in manifest and not verify_manifest_signature(manifest):
         errors.append("manifest signature is invalid")
-    listed = {entry["path"] for entry in manifest.get("files", [])}
-    for entry in manifest.get("files", []):
+    entries, entry_errors = _manifest_entry_errors(manifest)
+    errors.extend(entry_errors)
+    listed = {entry["path"] for entry in entries}
+    for entry in entries:
         path = entry["path"]
         full = root / path
-        if not full.is_file():
+        if full.is_symlink() or not full.is_file():
             errors.append(f"missing file: {path}")
             continue
         if full.stat().st_size != entry["bytes"]:
@@ -279,7 +331,7 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
                 f"(manifest {entry['bytes']}, disk {full.stat().st_size})"
             )
         actual = sha256_file(full)
-        if actual != entry["sha256"]:
+        if actual != entry["sha256"].lower():
             errors.append(f"hash mismatch: {path}")
     # Every file in the tree must be listed, not just files matching
     # the include patterns: an extra file the patterns would never
@@ -287,11 +339,27 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     # what a signed manifest must not silently bless. The manifest
     # itself is the only exemption. Verify a pristine copy, before
     # running anything from it — caches count as extra files.
-    actual_files = {
-        p.relative_to(root).as_posix()
-        for p in root.rglob("*")
-        if p.is_file() and p.relative_to(root).as_posix() != MANIFEST_FILENAME
-    }
+    # Symlinks fail outright, listed or not: a listed file that is a
+    # symlink verifies against its target's bytes today and runs
+    # whatever the target holds tomorrow, and a symlinked directory
+    # hides every file under it from a plain tree walk. A release
+    # assembled by make_release.py contains only regular files, so
+    # nothing legitimate is refused. Non-regular entries (FIFOs,
+    # sockets, devices) fail the same way.
+    actual_files: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            candidate = Path(dirpath) / name
+            relative = candidate.relative_to(root).as_posix()
+            if candidate.is_symlink():
+                errors.append(f"symlink not allowed in release tree: {relative}")
+            elif candidate.is_file():
+                if relative != MANIFEST_FILENAME:
+                    actual_files.add(relative)
+            elif not candidate.is_dir():
+                errors.append(
+                    f"non-regular file not allowed in release tree: {relative}"
+                )
     for path in sorted(actual_files - listed):
         errors.append(f"unexpected file not in manifest: {path}")
     return errors
@@ -309,16 +377,56 @@ def read_public_key_file(path: Path) -> str:
     raise ValueError(f"no public key found in {path}")
 
 
+def check_release_dest(source_root: Path, dest_root: Path) -> None:
+    """Refuse a release destination that assembly would wipe unsafely.
+
+    Assembly deletes the destination tree first, so the destination
+    must never be the source tree, an ancestor of it, or a directory
+    the release is collected from (or inside one): ``--out .`` or
+    ``--out docs`` would otherwise delete the repository or its docs
+    before copying anything. The default ``release/<version>/``
+    inside the source tree, and any directory outside it, are fine.
+    Raises ``ValueError`` with the reason.
+    """
+    source = Path(source_root).resolve()
+    dest = Path(dest_root).expanduser()
+    dest = (dest if dest.is_absolute() else Path.cwd() / dest).resolve()
+    if dest == source or dest in source.parents:
+        raise ValueError(
+            f"refusing to assemble a release into {dest}: it is the "
+            f"source tree or contains it, and assembly wipes the "
+            f"destination first"
+        )
+    for name in INCLUDE_DIRS + INCLUDE_FILES:
+        collected = (source / name).resolve()
+        # Inside a collected directory, equal to one, or an ancestor
+        # of a collected path (e.g. frontend/, which contains
+        # frontend/dist and frontend/src).
+        if dest == collected or collected in dest.parents or dest in collected.parents:
+            raise ValueError(
+                f"refusing to assemble a release into {dest}: it "
+                f"overlaps {name}, which the release is collected "
+                f"from, and assembly wipes the destination first"
+            )
+
+
 def assemble_release_tree(
     source_root: Path, dest_root: Path, manifest: dict
 ) -> None:
     """Copy every manifest file from ``source_root`` into ``dest_root``.
 
     The destination is wiped first, so a stale file from an older
-    release can never survive into a new one.
+    release can never survive into a new one. ``check_release_dest``
+    refuses destinations that wipe would destroy the source.
     """
     source_root = Path(source_root)
     dest_root = Path(dest_root)
+    check_release_dest(source_root, dest_root)
+    if dest_root.is_symlink():
+        raise ValueError(
+            f"refusing to assemble a release into a symlinked "
+            f"destination: {dest_root}"
+        )
     if dest_root.exists():
         shutil.rmtree(dest_root)
     for entry in manifest["files"]:

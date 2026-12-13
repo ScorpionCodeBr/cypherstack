@@ -57,6 +57,12 @@ python scripts/make_release.py --key-file ~/.cypherstack-release.key
 This builds the frontend, assembles `release/0.1.0/`, and signs the
 manifest. Without `--key-file` the manifest is written unsigned and
 the script warns — an unsigned release is a draft, not a release.
+Signing refuses a key file inside the repository under any name (an
+innocent name in a walked directory would otherwise ship inside the
+signed release) and a group/world-readable key file (`chmod 600`
+it). Assembly wipes its destination first, so `--out` pointing at
+the repository, a collected directory (`docs/`, `frontend/`, ...),
+or inside one is refused before anything is built or deleted.
 
 ## Verifying a release
 
@@ -71,6 +77,13 @@ This checks three things and fails loudly on any of them:
 2. no file is missing and no extra file is present;
 3. the manifest signature is valid **and** was made by the public key
    you expected (a signature from any other key fails).
+
+Symlinks and non-regular files anywhere in the tree fail the
+check, listed or not: a listed symlink verifies against its
+target's bytes today and runs whatever the target holds tomorrow,
+and a symlinked directory hides extra files from the walk. A
+malformed manifest entry, a duplicate, or a path escaping the
+tree (`../`, absolute) fails verification rather than crashing it.
 
 Exit code 0 means the directory is exactly what the key holder
 signed. Verify a pristine copy, before running anything from it:

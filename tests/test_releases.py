@@ -26,6 +26,7 @@ from cypherstack.release import (  # noqa: E402
     MANIFEST_FILENAME,
     assemble_release_tree,
     build_manifest,
+    check_release_dest,
     canonical_manifest_bytes,
     collect_release_files,
     load_manifest,
@@ -175,6 +176,77 @@ def test_verify_detects_extra_files_outside_include_patterns(
     assert any("__pycache__" in e for e in errors)
 
 
+def test_verify_refuses_symlinks_in_release_tree(tmp_path: Path) -> None:
+    """A verified tree must contain regular files, not symlinks.
+
+    Regression: verification followed symlinks, so a listed file
+    pointing outside the tree verified against its target's bytes
+    (and would run whatever the target held after verification),
+    and a symlinked directory hid every extra file under it.
+    """
+    _fake_tree(tmp_path)
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    outside = tmp_path.parent / "outside-release-target.md"
+    outside.write_text("# spec\n")
+    hidden = tmp_path.parent / "hidden-release-dir"
+    hidden.mkdir(exist_ok=True)
+    (hidden / "evil.py").write_text("evil\n")
+    try:
+        (tmp_path / "docs" / "SPEC.md").unlink()
+        (tmp_path / "docs" / "SPEC.md").symlink_to(outside)
+        (tmp_path / "linkdir").symlink_to(hidden, target_is_directory=True)
+        errors = verify_release_tree(tmp_path, manifest)
+        assert any("symlink not allowed" in e and "SPEC.md" in e for e in errors)
+        assert any("symlink not allowed" in e and "linkdir" in e for e in errors)
+    finally:
+        outside.unlink()
+        (hidden / "evil.py").unlink()
+        hidden.rmdir()
+
+
+def test_verify_rejects_malformed_manifest_entries(tmp_path: Path) -> None:
+    """Hostile manifest entries fail verification, never crash it."""
+    _fake_tree(tmp_path)
+    for files in (
+        "not-a-list",
+        ["docs/SPEC.md"],
+        [{"path": "docs/SPEC.md"}],
+        [{"path": "../outside.txt", "bytes": 1, "sha256": "0" * 64}],
+        [{"path": "/etc/passwd", "bytes": 1, "sha256": "0" * 64}],
+        [{"path": MANIFEST_FILENAME, "bytes": 1, "sha256": "0" * 64}],
+        [
+            {"path": "docs/SPEC.md", "bytes": 7, "sha256": "0" * 64},
+            {"path": "docs/SPEC.md", "bytes": 7, "sha256": "0" * 64},
+        ],
+    ):
+        errors = verify_release_tree(tmp_path, {"format": 1, "files": files})
+        assert errors, files
+
+
+def test_check_release_dest_refuses_destructive_destinations(
+    tmp_path: Path,
+) -> None:
+    """Assembly wipes the destination: it must never be the source.
+
+    ``--out .``, ``--out docs`` or ``--out frontend`` would delete
+    the repository (or a collected directory) before copying.
+    """
+    _fake_tree(tmp_path)
+    for dest in (
+        tmp_path,
+        tmp_path.parent,
+        tmp_path / "docs",
+        tmp_path / "docs" / "out",
+        tmp_path / "frontend",
+        tmp_path / "frontend" / "dist",
+    ):
+        with pytest.raises(ValueError, match="refusing to assemble"):
+            check_release_dest(tmp_path, dest)
+    # The default layout and an outside directory are fine.
+    check_release_dest(tmp_path, tmp_path / "release" / "9.9.9")
+    check_release_dest(tmp_path, tmp_path.parent / "elsewhere")
+
+
 def test_verify_rejects_wrong_format(tmp_path: Path) -> None:
     _fake_tree(tmp_path)
     manifest = build_manifest(tmp_path, "9.9.9", 0)
@@ -277,6 +349,7 @@ def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
     identity = Identity.generate()
     key_file = tmp_path / "release.key"
     key_file.write_text(identity.private_key_hex + "\n")
+    key_file.chmod(0o600)
     pub_file = tmp_path / "RELEASE_KEY.pub"
     pub_file.write_text(identity.public_key_hex + "\n")
 
@@ -317,6 +390,63 @@ def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
     )
     assert verify_tampered.returncode == 1
     assert "hash mismatch" in verify_tampered.stderr
+
+
+def test_signing_refuses_key_inside_repo_or_world_readable(
+    tmp_path: Path,
+) -> None:
+    """--key-file must refuse a key copied into the repo, any name.
+
+    Regression: only secret-looking names stopped collection, so a
+    key at docs/notes.txt would have shipped inside the signed
+    release. A group/world-readable key outside the repo is refused
+    too — whoever can read it can sign as the maintainer.
+    """
+    identity = Identity.generate()
+    inside = REPO_ROOT / "docs" / "notes-should-not-sign.txt"
+    inside.write_text(identity.private_key_hex + "\n")
+    inside.chmod(0o600)
+    try:
+        result = _run_cli(
+            "make_release.py",
+            "--out",
+            str(tmp_path / "out"),
+            "--key-file",
+            str(inside),
+            "--skip-frontend-build",
+        )
+        assert result.returncode != 0
+        assert "inside the repository" in result.stderr
+        assert not (tmp_path / "out").exists()
+    finally:
+        inside.unlink()
+
+    readable = tmp_path / "release.key"
+    readable.write_text(identity.private_key_hex + "\n")
+    readable.chmod(0o644)
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(tmp_path / "out"),
+        "--key-file",
+        str(readable),
+        "--skip-frontend-build",
+    )
+    assert result.returncode != 0
+    assert "chmod 600" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_make_release_refuses_destructive_out(tmp_path: Path) -> None:
+    result = _run_cli(
+        "make_release.py",
+        "--out",
+        str(REPO_ROOT / "docs"),
+        "--skip-frontend-build",
+    )
+    assert result.returncode != 0
+    assert "refusing to assemble" in result.stderr
+    assert (REPO_ROOT / "docs" / "SPEC.md").exists()
 
 
 def test_init_key_cli(tmp_path: Path) -> None:
