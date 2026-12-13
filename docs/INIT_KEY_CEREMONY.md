@@ -186,7 +186,8 @@ What happens:
   enough if it was ever committed or shipped. Recognizable
   private-key material of any other key (armored PEM/PKCS#8,
   OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
-  key; a BIP32 extended private key; a Nostr `nsec`) in a shipped
+  key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
+  private/preshared config line) in a shipped
   file refuses the cut the same way, signed or not, and fails
   verification — rotate that key too. Public counterparts still
   ship.

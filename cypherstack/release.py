@@ -550,17 +550,23 @@ def sha256_file(path: Path) -> str:
 # the PuTTY key-file header, and the SSH2/Tectia four-dash header),
 # plus the headerless formats whose prefix and length are
 # unambiguous on their own — an age secret key, a BIP32/SLIP-0132
-# extended private key (``xprv`` and kin, 111 base58 chars), and a
-# Nostr ``nsec``. Name checks cannot see these: a key pasted into
-# ``docs/notes.md`` as a backup note has an innocent name, and the
+# extended private key (``xprv`` and kin, 111 base58 chars), a
+# Nostr ``nsec``, and a WireGuard config line — its private and
+# preshared keys are bare 44-char base64, indistinguishable from
+# any other base64 until the config label in front of them names
+# them, and a tunnel config pasted into ``docs/examples/`` as a
+# node-operator example is exactly how one would ship. Name checks
+# cannot see these: a key pasted into ``docs/notes.md`` as a backup
+# note has an innocent name, and the
 # signing-side scan (``private_key_leak_paths``) looks only for the
 # release key itself, so any *other* private key — a node identity,
 # an SSH key, a TLS key, a wallet seed key — hashed, signed,
 # assembled, and verified clean inside the release. Each pattern is
 # unambiguous (public-key and certificate blocks, ``xpub``, an age
-# recipient, and ``npub`` do not match), so its presence in a
-# shipped file refuses the cut and fails verification, paths only
-# reported. Honest limit: recognizable formats only — a bare
+# recipient, ``npub``, and a WireGuard public-key line do not
+# match), so its presence in a shipped file refuses the cut and
+# fails verification, paths only reported. Honest limit:
+# recognizable formats only — a bare
 # base64/DER/hex key with no header or distinctive prefix is not
 # caught here, and this is not a general secret scanner. The
 # patterns are spelled so this file does not match itself, and
@@ -576,6 +582,8 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"(?:xprv|yprv|zprv|Yprv|Zprv|tprv|uprv|vprv|Uprv|Vprv)"
     rb"[1-9A-HJ-NP-Za-km-z]{107}(?![1-9A-HJ-NP-Za-km-z])"
     rb"|(?<![a-z0-9])nsec1" + _BECH32 + rb"{58}(?![a-z0-9])"
+    rb"|(?<![A-Za-z])(?:PrivateKey|PresharedKey)[ \t]*=[ \t]*"
+    rb"[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])"
 )
 
 

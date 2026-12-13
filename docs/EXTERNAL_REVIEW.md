@@ -114,7 +114,8 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   collection never silently omits what it could not read. Any
   other recognizable private-key material (armored PEM/PKCS#8,
   OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
-  key; a BIP32 extended private key; a Nostr `nsec`) pasted into a
+  key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
+  private/preshared config line) pasted into a
   shipped file also refuses the cut, signed or not, and fails
   verification: the scan above knows only the release key, so
   another key would otherwise ship inside the signed release.

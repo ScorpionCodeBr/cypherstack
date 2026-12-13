@@ -88,8 +88,10 @@ replace the link with a regular copy, and cut the release again.
 Contents count too, not just names: recognizable private-key
 material — an armored block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP,
 PuTTY, or SSH2), an age secret key, a BIP32 extended private key
-(`xprv` and kin), or a Nostr `nsec` — pasted into an innocent file
-such as `docs/notes.md` refuses the cut, signed or not, and a tree
+(`xprv` and kin), a Nostr `nsec`, or a WireGuard private/preshared
+config line (bare base64, named only by its label) — pasted into an
+innocent file such as `docs/notes.md` refuses the cut, signed or
+not, and a tree
 carrying one fails verification — the signing-side scan knows only
 the release key itself, so any other key would otherwise ship
 inside the signed release. Public counterparts still ship; a bare

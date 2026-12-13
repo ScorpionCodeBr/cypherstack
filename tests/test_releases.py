@@ -2381,3 +2381,27 @@ def test_headerless_private_keys_refuse_by_content(tmp_path: Path) -> None:
         notes.write_text(f"# backup\n{token}\n")
         with pytest.raises(ValueError, match="private-key material"):
             build_manifest(tmp_path, "9.9.9", 0)
+
+
+def test_wireguard_config_keys_refuse_by_content(tmp_path: Path) -> None:
+    """A WireGuard private/preshared config line refuses wherever pasted.
+
+    Regression: the content scan knew armored headers and prefixed
+    tokens, but a WireGuard key is bare 44-char base64 — only the
+    config label in front of it says it is a secret — so a tunnel
+    config pasted into ``docs/notes.md`` as a node-operator example
+    collected, hashed, and would have shipped inside the signed
+    release. The public-key line of the same config still ships.
+    Labels are built by concatenation so this shipped test file
+    does not itself carry a matching line.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    key = "A" * 43 + "="
+    notes.write_text("[Peer]\n" + "Public" + f"Key = {key}\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    for label in ("Private", "Preshared"):
+        notes.write_text("[Interface]\n" + label + f"Key = {key}\n")
+        with pytest.raises(ValueError, match="private-key material"):
+            build_manifest(tmp_path, "9.9.9", 0)
