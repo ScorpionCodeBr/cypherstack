@@ -2023,3 +2023,50 @@ def test_unreadable_entries_refuse_by_name_not_crash(
     with pytest.raises(ValueError, match="partial tree was removed"):
         assemble_release_tree(tmp_path, out, manifest)
     assert not out.exists()
+
+
+def test_collect_refuses_tool_credential_files(tmp_path: Path) -> None:
+    """Tool credential files must refuse like ``.env`` does.
+
+    Regression: secret-name matching knew dotenv names, key
+    suffixes, and delimited credential words, but not the files
+    other tooling actually writes tokens into — ``.npmrc`` (npm
+    auth token), ``.pypirc`` (PyPI password/token), ``.netrc``
+    (machine passwords), ``kubeconfig`` (cluster client keys and
+    tokens), a PuTTY private key (``*.ppk``), or delimited
+    ``refresh_token``/``api_token``/``ssh_key``/``signing-key``
+    names. Any of them dropped into a walked directory collected
+    and would have shipped in the signed release. Innocent
+    neighbours (``token-design.md``, ``ssh-guide.md``,
+    ``npmrc-guide.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/token-design.md",
+        "docs/ssh-guide.md",
+        "docs/npmrc-guide.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    assert "docs/token-design.md" in paths
+    assert "docs/ssh-guide.md" in paths
+    assert "docs/npmrc-guide.md" in paths
+
+    for relative in (
+        "docs/.npmrc",
+        "docs/.npmrc.bak",
+        "scripts/.pypirc",
+        "docs/.netrc",
+        "docs/kubeconfig",
+        "docs/kubeconfig.yaml",
+        "scripts/deploy.ppk",
+        "docs/refresh_token.txt",
+        "docs/api-token.json",
+        "scripts/ssh_key.txt",
+        "docs/signing-key.txt",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()

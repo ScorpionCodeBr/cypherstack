@@ -40,11 +40,14 @@ do not declare fails even when every hash matches.
 
 Assembly refuses to run while a secret-looking file (`*.key` —
 including a backup such as `release.key.bak` — `*.pem`, key
-containers such as `*.p12`, a dotenv name in any position
+containers such as `*.p12`, a PuTTY private key (`*.ppk`), a
+dotenv name in any position
 (`.env`, `.env.*`, `prod.env`, `config.env.bak`, `.envrc.bak`),
 `id_rsa`
-and friends, or a credential store such as `credentials.json`
-or `private_key.txt`), any symlink, or any hard
+and friends, a tool credential file (`.npmrc`, `.pypirc`,
+`.netrc`, `kubeconfig`, backups included), or a credential
+store such as `credentials.json`, `private_key.txt`, or
+`refresh_token.txt`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

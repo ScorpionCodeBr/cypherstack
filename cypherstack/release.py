@@ -95,8 +95,30 @@ EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".tsbuildinfo")
 # release loudly, because silently dropping it would hide the fact
 # that it was one include-pattern away from shipping in a signed
 # release, and silently including it would publish the secret.
-SECRET_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".keystore", ".jks", ".kdbx")
-SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+SECRET_SUFFIXES = (
+    ".key",
+    ".pem",
+    ".p12",
+    ".pfx",
+    ".keystore",
+    ".jks",
+    ".kdbx",
+    ".ppk",
+)
+# Exact names other tooling writes credentials into: SSH private
+# keys, the npm/PyPI/netrc credential files, and kubeconfig
+# (cluster client keys and tokens). A backup counts too
+# (``.npmrc.bak``), via the ``stem.`` check in _looks_like_secret.
+SECRET_NAMES = {
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "kubeconfig",
+}
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
 # password.txt. Delimited, so tokenizer.ts and secretary.md — words
@@ -114,13 +136,18 @@ SECRET_WORDS = {
     "keystore",
 }
 # Delimited word pairs with the same meaning: private_key.txt,
-# api-key.json, access_token.txt. "key" alone is not secret-looking
-# (INIT_KEY_CEREMONY.md must ship).
+# api-key.json, access_token.txt, refresh_token.txt, ssh_key.txt,
+# signing-key.txt. "key" or "token" alone is not secret-looking
+# (INIT_KEY_CEREMONY.md and token-design.md must ship).
 SECRET_WORD_PAIRS = {
     ("private", "key"),
     ("api", "key"),
+    ("api", "token"),
     ("access", "token"),
     ("auth", "token"),
+    ("refresh", "token"),
+    ("ssh", "key"),
+    ("signing", "key"),
 }
 
 
@@ -137,8 +164,13 @@ def _looks_like_secret(name: str) -> bool:
     actually gives it, and startswith-only matching shipped all
     three (``vite-env.d.ts`` is unaffected — ``vite-env`` is not an
     ``env`` component). Key containers (``.p12``/``.pfx``/
-    ``.keystore``/``.jks``, and a bare ``keystore.json``) and
-    password databases (``.kdbx``) count with ``.key``/``.pem``.
+    ``.keystore``/``.jks``, and a bare ``keystore.json``), password
+    databases (``.kdbx``), and PuTTY private keys (``.ppk``) count
+    with ``.key``/``.pem``. So do the credential files other
+    tooling writes by exact name — ``.npmrc``, ``.pypirc``,
+    ``.netrc``, ``kubeconfig`` (backups included) — and delimited
+    ``refresh_token``/``api_token``/``ssh_key``/``signing-key``
+    names, all of which collected and would have shipped.
     """
     lowered = name.lower()
     if (
