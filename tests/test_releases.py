@@ -367,6 +367,11 @@ def test_make_and_verify_cli_unsigned(tmp_path: Path) -> None:
 
 
 def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
+    if (REPO_ROOT / "RELEASE_KEY.pub").exists():
+        pytest.skip(
+            "RELEASE_KEY.pub is published; signing with a throwaway "
+            "key must now refuse (covered by the signer-match test)"
+        )
     identity = Identity.generate()
     key_file = tmp_path / "release.key"
     key_file.write_text(identity.private_key_hex + "\n")
@@ -386,6 +391,9 @@ def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
         "1796322000",
     )
     assert result.returncode == 0, result.stderr
+    # No RELEASE_KEY.pub at the repo root yet, so signing warns that
+    # the signer was not checked against a published anchor.
+    assert "signer was not checked" in result.stderr
     manifest = load_manifest(out_dir / MANIFEST_FILENAME)
     assert manifest["signature"]["public_key"] == identity.public_key_hex
 
@@ -816,3 +824,59 @@ def test_verify_cli_signed_without_pubkey_says_signer_unchecked(
     verify = _run_cli("verify_release.py", str(dest))
     assert verify.returncode == 0, verify.stderr
     assert "signer was not checked" in verify.stderr
+
+
+def test_signing_refuses_key_that_is_not_the_published_one(
+    tmp_path: Path,
+) -> None:
+    """The signer must be the key RELEASE_KEY.pub publishes.
+
+    Regression: make_release signed with any --key-file and shipped
+    the repo's RELEASE_KEY.pub inside the release, so a wrong (old,
+    test, or stray) key produced a release whose embedded trust
+    anchor named a different signer than its manifest — caught
+    only by the separate verify step, if run. A malformed or
+    symlinked published key refuses too; no published key yet warns
+    that the signer was not checked instead of passing silently.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "make_release", REPO_ROOT / "scripts" / "make_release.py"
+    )
+    assert spec is not None and spec.loader is not None
+    make_release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make_release)
+    check = make_release.check_signer_matches_published_key
+
+    signer = Identity.generate()
+    published = Identity.generate()
+    pub_path = tmp_path / "RELEASE_KEY.pub"
+
+    # Nothing published yet: allowed, but never silently.
+    warning = check(signer, tmp_path)
+    assert warning is not None and "not checked" in warning
+
+    # Published key is a different key: refuse, naming both.
+    pub_path.write_text(published.public_key_hex + "\n")
+    with pytest.raises(SystemExit, match="RELEASE_KEY.pub publishes"):
+        check(signer, tmp_path)
+
+    # The published key is the signer's: no warning, no refusal.
+    pub_path.write_text(
+        "# release key\n" + signer.public_key_hex.upper() + "\n"
+    )
+    assert check(signer, tmp_path) is None
+
+    # Malformed (two key lines) and symlinked anchors refuse.
+    pub_path.write_text(
+        signer.public_key_hex + "\n" + published.public_key_hex + "\n"
+    )
+    with pytest.raises(SystemExit, match="cannot read published key"):
+        check(signer, tmp_path)
+    pub_path.unlink()
+    target = tmp_path / "elsewhere.pub"
+    target.write_text(signer.public_key_hex + "\n")
+    pub_path.symlink_to(target)
+    with pytest.raises(SystemExit, match="symlink"):
+        check(signer, tmp_path)

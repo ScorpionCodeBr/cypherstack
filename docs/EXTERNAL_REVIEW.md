@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 277 tests, all passing. **No independent security review has been
+has 278 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -91,6 +91,12 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   non-comment line is refused, never silently ignored), and
   `verify_release.py` refuses `--pubkey` and `--pubkey-file`
   together instead of silently verifying against one of them.
+  Signing checks `--key-file` against the published
+  `RELEASE_KEY.pub` before building: a signer that differs from
+  the published key (or a malformed/symlinked anchor) is refused,
+  so a release cannot ship an embedded trust anchor naming a
+  different signer than its manifest; signing with nothing
+  published yet warns that the signer was not checked.
 
 The project does **not** claim:
 
@@ -192,10 +198,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-277 figure assumes all three are present.
+278 figure assumes all three are present.
 
 ```sh
-# Full test suite (277 tests; takes about a minute)
+# Full test suite (278 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

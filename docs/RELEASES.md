@@ -67,7 +67,14 @@ python scripts/make_release.py --key-file ~/.cypherstack-release.key
 This builds the frontend, assembles `release/0.1.0/`, and signs the
 manifest. Without `--key-file` the manifest is written unsigned and
 the script warns — an unsigned release is a draft, not a release.
-Signing refuses a key file inside the repository under any name (an
+Signing checks the key against the published `RELEASE_KEY.pub`
+first: a `--key-file` whose public half differs from the published
+key (an old, test, or stray key) is refused before anything is
+built, so a release never ships an embedded trust anchor naming a
+different signer than its manifest; a malformed or symlinked
+`RELEASE_KEY.pub` refuses too, and signing before any key is
+published warns that the signer was not checked. Signing also
+refuses a key file inside the repository under any name (an
 innocent name in a walked directory would otherwise ship inside the
 signed release) and a group/world-readable key file (`chmod 600`
 it). Assembly wipes its destination first, so `--out` pointing at

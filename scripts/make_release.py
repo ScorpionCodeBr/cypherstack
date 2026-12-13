@@ -46,6 +46,7 @@ from cypherstack.release import (  # noqa: E402
     check_release_dest,
     check_release_dest_wipe_safe,
     environment_epoch,
+    read_public_key_file,
     read_version,
     sign_manifest,
 )
@@ -147,6 +148,55 @@ def load_key(path: Path, repo_root: Path | None = None) -> Identity:
         raise SystemExit(f"cannot load release key from {path}: {exc}") from exc
 
 
+def check_signer_matches_published_key(
+    identity: Identity, repo_root: Path
+) -> str | None:
+    """Refuse to sign with a key other than the published one.
+
+    The ceremony publishes ``RELEASE_KEY.pub`` (step 2) before
+    cutting a release (step 4), and that file ships inside the
+    release. Signing with a different private key — an old key, a
+    test key, the wrong file — would assemble a release whose own
+    embedded trust anchor names a different signer than the
+    manifest, and only the separate verify step would catch it.
+    A present-but-malformed or symlinked ``RELEASE_KEY.pub`` is
+    refused the same way. When no key is published yet, signing is
+    allowed but the caller must warn: the signer was not checked
+    against any published anchor.
+    """
+    pub_path = Path(repo_root) / "RELEASE_KEY.pub"
+    if pub_path.is_symlink():
+        raise SystemExit(
+            "no release was cut: RELEASE_KEY.pub is a symlink; "
+            "the published trust anchor must be a regular file "
+            "naming exactly one key (docs/INIT_KEY_CEREMONY.md step 2)"
+        )
+    if not pub_path.exists():
+        return (
+            "WARNING: no RELEASE_KEY.pub at the repo root, so the "
+            "signer was not checked against a published key. "
+            "Publish the public key first "
+            "(docs/INIT_KEY_CEREMONY.md step 2), then cut the release."
+        )
+    try:
+        published = read_public_key_file(pub_path)
+    except (ValueError, OSError) as exc:
+        raise SystemExit(
+            f"no release was cut: cannot read published key: {exc}"
+        ) from exc
+    if published != identity.public_key_hex:
+        raise SystemExit(
+            "no release was cut: --key-file signs as "
+            f"{identity.public_key_hex}, but RELEASE_KEY.pub "
+            f"publishes {published}. Either the wrong key file was "
+            "given, or the published key is stale — do not just "
+            "overwrite RELEASE_KEY.pub to match a stray key; follow "
+            "the lost/compromised-key procedure in "
+            "docs/INIT_KEY_CEREMONY.md if the key really changed."
+        )
+    return None
+
+
 def build_frontend(repo_root: Path, epoch: int) -> None:
     env = dict(os.environ)
     env["SOURCE_DATE_EPOCH"] = str(epoch)
@@ -198,6 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         raise SystemExit(f"no release was cut: {exc}") from exc
     identity = load_key(args.key_file, repo_root) if args.key_file else None
+    if identity is not None:
+        warning = check_signer_matches_published_key(identity, repo_root)
+        if warning is not None:
+            print(warning, file=sys.stderr)
 
     if not args.skip_frontend_build:
         build_frontend(repo_root, epoch)

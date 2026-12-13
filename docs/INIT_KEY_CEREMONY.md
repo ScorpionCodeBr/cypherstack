@@ -140,7 +140,15 @@ What happens:
 - `release/<version>/` is assembled from the repo (Python node,
   scripts, built frontend, docs, tests, top-level files — including
   the `RELEASE_KEY.pub` you just committed).
-- The manifest is signed with the release key. If you forget
+- The manifest is signed with the release key, and signing first
+  checks that key against the `RELEASE_KEY.pub` you published in
+  step 2: a `--key-file` whose public half differs from the
+  published key is refused before anything is built, naming both
+  keys — do not just overwrite `RELEASE_KEY.pub` to match a stray
+  key; if the key really changed, use the lost/compromised-key
+  procedure below. A malformed or symlinked `RELEASE_KEY.pub` is
+  refused the same way, and if none exists yet the script warns
+  that the signer was not checked against a published key. If you forget
   `--key-file`, the manifest is written unsigned and the script warns
   you — an unsigned release is a draft, not a release. Do not publish
   it as a release. Signing also refuses a key file inside the
