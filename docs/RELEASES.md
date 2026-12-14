@@ -111,7 +111,12 @@ Bazaar's `.bzr`), a cryptocurrency wallet/node data directory
 `.bitmonero` — their keys sit under generic inner names such
 as `wallets/default_wallet`, `id.json`, `config`,
 `geth/nodekey`, or `.cookie`) or a Monero `*.keys` wallet
-file, any symlink, or any hard
+file, a network credential file beside the `*.ovpn` profile
+(a NetworkManager `*.nmconnection` keyfile holding the Wi-Fi
+PSK and VPN secrets in plaintext, iwd's per-network `*.psk` /
+`*.8021x` files, the access-point `hostapd.conf`, or the
+Wi-Fi client `wpa_supplicant.conf` /
+`wpa_supplicant-wlan0.conf`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

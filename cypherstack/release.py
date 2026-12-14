@@ -137,6 +137,16 @@ SECRET_SUFFIXES = (
     # beside the cache file of the same stem; the suffix is the
     # only signal, and backups refuse via the mid-name check.
     ".keys",
+    # Network credential files beside the ``.ovpn`` profile
+    # above, which embeds its private key: a NetworkManager
+    # ``*.nmconnection`` keyfile holds the Wi-Fi PSK and VPN
+    # secrets in plaintext, and iwd's per-network ``*.psk`` /
+    # ``*.8021x`` files hold the passphrase / EAP password.
+    # The suffix is the only signal — the stem is just the
+    # network name — and backups refuse via the mid-name check.
+    ".nmconnection",
+    ".psk",
+    ".8021x",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -367,6 +377,15 @@ SECRET_NAMES = {
     ".solana",
     ".ipfs",
     ".bitmonero",
+    # The access-point daemon's ``hostapd.conf`` holds the
+    # ``wpa_passphrase`` in plaintext, beside the network
+    # credential suffixes above. The bare word is a topic, so
+    # ``hostapd-design.md`` still ships; only the exact config
+    # name — embedded at a boundary, and its backups — refuses.
+    # Its client counterpart is named by pattern rather than
+    # exactly (``wpa_supplicant.conf`` and the per-interface
+    # ``wpa_supplicant-wlan0.conf``), so it is a word pair below.
+    "hostapd.conf",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -465,6 +484,14 @@ SECRET_WORD_PAIRS = {
     ("backup", "code"),
     ("recovery", "code"),
     ("vault", "pass"),
+    # The Wi-Fi client config is named by pattern, not exactly:
+    # ``wpa_supplicant.conf`` and the per-interface
+    # ``wpa_supplicant-wlan0.conf`` both hold network PSKs in
+    # plaintext, beside ``hostapd.conf`` in SECRET_NAMES and
+    # the ``*.nmconnection``/``*.psk`` suffixes above. Either
+    # word alone is a topic (``wpa-design.md``,
+    # ``supplicant-design.md`` ship); the pair is the config.
+    ("wpa", "supplicant"),
 }
 # Plurals count exactly like singulars: the single words above
 # already carry both forms (credentials, secrets, passwords), but
@@ -783,7 +810,17 @@ def _looks_like_secret(name: str) -> bool:
     ``id.json``, ``config``, ``geth/nodekey``, ``.cookie``) no
     other rule sees, and a Monero ``*.keys`` wallet file.
     ``bitcoin.md``, ``electrum-design.md``, ``ipfs.md``, and
-    ``keys-design.md`` stay innocent.
+    ``keys-design.md`` stay innocent. So do the network
+    credential files beside the ``.ovpn`` profile — a
+    NetworkManager ``*.nmconnection`` keyfile (Wi-Fi PSK and
+    VPN secrets in plaintext), iwd's per-network ``*.psk`` /
+    ``*.8021x`` files, the access-point ``hostapd.conf``, and
+    the Wi-Fi client ``wpa_supplicant.conf`` /
+    ``wpa_supplicant-wlan0.conf`` — all collected and would
+    have shipped. ``wifi-design.md``, ``network-design.md``,
+    ``hostapd-design.md``, ``wpa-design.md``,
+    ``psk-design.md``, and ``nmconnection-design.md`` stay
+    innocent.
     """
     lowered = name.lower()
     if (

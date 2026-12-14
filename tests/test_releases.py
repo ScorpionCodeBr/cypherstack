@@ -3188,6 +3188,59 @@ def test_collect_refuses_crypto_wallet_directories(
             top.unlink()
 
 
+def test_collect_refuses_network_credential_files(
+    tmp_path: Path,
+) -> None:
+    """Network credential files must refuse beside ``*.ovpn``.
+
+    Regression: an ``*.ovpn`` profile refused because it embeds
+    its private key, but the other network configs a node
+    operator keeps beside it collected and would have shipped —
+    a NetworkManager ``*.nmconnection`` keyfile (Wi-Fi PSK and
+    VPN secrets in plaintext), iwd's per-network ``*.psk`` /
+    ``*.8021x`` files, the access-point ``hostapd.conf``
+    (``wpa_passphrase`` in plaintext), and the Wi-Fi client
+    ``wpa_supplicant.conf`` / per-interface
+    ``wpa_supplicant-wlan0.conf``. Innocent neighbours
+    (``wifi-design.md``, ``network-design.md``,
+    ``hostapd-design.md``, ``wpa-design.md``,
+    ``psk-design.md``, ``nmconnection-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/wifi-design.md",
+        "docs/network-design.md",
+        "docs/hostapd-design.md",
+        "docs/wpa-design.md",
+        "docs/psk-design.md",
+        "docs/nmconnection-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/home.nmconnection",
+        "docs/home.nmconnection.bak",
+        "scripts/MyWifi.psk",
+        "scripts/MyWifi.psk.bak",
+        "docs/CorpWifi.8021x",
+        "docs/hostapd.conf",
+        "docs/hostapd.conf.bak",
+        "scripts/my-hostapd.conf",
+        "docs/wpa_supplicant.conf",
+        "docs/wpa_supplicant-wlan0.conf",
+        "scripts/my-wpa_supplicant.conf",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:
