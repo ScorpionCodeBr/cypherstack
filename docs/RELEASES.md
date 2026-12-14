@@ -200,7 +200,11 @@ API key), or a CI/infrastructure-service token under its
 issuer's distinctive prefix or shape (a build-service API
 token, a forge repository access token, a package-registry
 API key, an API-platform key, a feature-flag key, or an
-infrastructure-state token), or a connection-string
+infrastructure-state token), or a model-platform token
+under its issuer's distinctive prefix (a chat-model API
+key, an inference API key, a tracing-platform secret or
+personal token, a voice-synthesis API key, or an
+embedding API key), or a connection-string
 password (a database, queue, or directory URL carrying
 its password inline under the remaining common schemes,
 or the labelled password segment of a semicolon

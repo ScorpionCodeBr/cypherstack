@@ -202,7 +202,10 @@ What happens:
   web-scraping, embedding, automation, or vector-database;
   a CI/infrastructure-service token — build-service, forge
   repository, package-registry, API-platform, feature-flag,
-  or infrastructure-state; a connection-string password
+  or infrastructure-state; a model-platform token —
+  chat-model, inference, tracing-platform,
+  voice-synthesis, or embedding; a connection-string
+  password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

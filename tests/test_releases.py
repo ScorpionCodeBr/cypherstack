@@ -4352,3 +4352,54 @@ def test_long_credentials_crossing_scan_boundary_refuse(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the credential.
         assert token not in str(exc.value)
+
+
+def test_model_platform_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Model-platform tokens refuse wherever pasted.
+
+    Regression: the content scan knew the AI/search-service
+    keys, but a chat-model API key, an inference API key, a
+    tracing-platform secret or personal token, a
+    voice-synthesis API key, or an embedding API key pasted
+    into ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release — each lets its holder
+    spend the maintainer's model quota or read the traces
+    beside it. Short prefix mentions and non-hex
+    fixed-shape bodies still ship. Tokens are built by
+    concatenation so this shipped test file does not itself
+    carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "xai-" + "short",
+        "csk-" + "short",
+        "fw_" + "short",
+        "lsv2_sk_" + "g" * 32 + "_" + "g" * 10,
+        "lsv2_pt_" + "a" * 20,
+        "sk_" + "g" * 48,
+        "sk_" + "a" * 20,
+        "pa-" + "short",
+        "model-platform design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "xai-" + "A1" * 30,
+        "csk-" + "A1" * 24,
+        "fw_" + "A1" * 20,
+        "lsv2_sk_" + "0123456789abcdef" * 2 + "_" + "0123456789",
+        "lsv2_pt_" + "0123456789abcdef" * 2 + "_" + "0123456789",
+        "sk_" + "0123456789abcdef" * 3,
+        "pa-" + "A1" * 22,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

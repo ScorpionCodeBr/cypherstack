@@ -1352,7 +1352,16 @@ def sha256_file(path: Path) -> str:
 # of a semicolon connection string or a JDBC query
 # string (an empty value and a ``<placeholder>`` /
 # ``****`` mask do not match; the passwordless and
-# user-only URL spellings do not match either).
+# user-only URL spellings do not match either) — and the
+# model-platform tokens pasted the same way under their
+# issuers' distinctive prefixes: a chat-model API key, an
+# inference API key (two issuers), a tracing-platform
+# secret or personal token in its fixed hex shape, a
+# voice-synthesis API key in its fixed hex shape, and an
+# embedding API key beside the one above (the fixed-shape
+# bodies are hex, so a non-hex body of the same length
+# does not match either; short prefix mentions do not
+# match).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1545,6 +1554,17 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"(?![0-9a-f])"
     rb"|(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\."
     rb"[A-Za-z0-9_-]{50,}"
+    # Model-platform tokens (see above). Minimum lengths sit
+    # at or just under the issuers' own, so a short prefix
+    # mention in prose does not match but a real token does;
+    # the tracing and voice bodies are fixed-length hex, so
+    # a non-hex body of the same length does not match.
+    rb"|(?<![A-Za-z0-9_])(?:xai-[A-Za-z0-9]{40,}"
+    rb"|csk-[A-Za-z0-9]{32,}"
+    rb"|fw_[A-Za-z0-9]{24,}"
+    rb"|lsv2_(?:sk|pt)_[0-9a-f]{32}_[0-9a-f]{10}"
+    rb"|sk_[0-9a-f]{48}(?![0-9a-f])"
+    rb"|pa-[A-Za-z0-9_-]{40,})"
 )
 
 
