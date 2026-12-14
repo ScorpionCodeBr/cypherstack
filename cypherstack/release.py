@@ -1210,11 +1210,17 @@ def sha256_file(path: Path) -> str:
 # plus the headerless formats whose prefix and length are
 # unambiguous on their own — an age secret key, a BIP32/SLIP-0132
 # extended private key (``xprv`` and kin, 111 base58 chars), a
-# Nostr ``nsec``, and a WireGuard config line — its private and
+# Nostr ``nsec``, a WireGuard config line — its private and
 # preshared keys are bare 44-char base64, indistinguishable from
 # any other base64 until the config label in front of them names
 # them, and a tunnel config pasted into ``docs/examples/`` as a
-# node-operator example is exactly how one would ship. Name checks
+# node-operator example is exactly how one would ship — and the
+# comment/header lines that name two more secret keys outright:
+# a signify/minisign secret key (its ``.sec`` name already refuses,
+# but the key pasted into notes carries only its untrusted-comment
+# header) and a Tor onion-service secret key (the header line of
+# ``hs_ed25519_secret_key``, whose node-operator copy is exactly
+# what a Tor guide example would paste). Name checks
 # cannot see these: a key pasted into ``docs/notes.md`` as a backup
 # note has an innocent name — and the reverse, a key named into the
 # path itself (``docs/xprv….md`` with innocent contents), ships in
@@ -1246,6 +1252,10 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|(?<![a-z0-9])nsec1" + _BECH32 + rb"{58}(?![a-z0-9])"
     rb"|(?<![A-Za-z])(?:PrivateKey|PresharedKey)[ \t]*=[ \t]*"
     rb"[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])"
+    # The alternation/concatenation keep this file from matching
+    # itself; the public-key comment/header lines do not match.
+    rb"|untrusted comment: (?:minisign|signify) secret key"
+    rb"|== ed25519v1-" + rb"secret: type0 =="
 )
 
 

@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 328 tests, all passing. **No independent security review has been
+has 329 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -174,7 +174,9 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   other recognizable private-key material (armored PEM/PKCS#8,
   OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
   key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
-  private/preshared config line) pasted into a
+  private/preshared config line; a signify/minisign or Tor
+  onion-service secret key, named only by its comment/header
+  line) pasted into a
   shipped file, or named into a shipped path itself (the manifest
   publishes paths, so innocent contents do not save it), also
   refuses the cut, signed or not, and fails
@@ -385,10 +387,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-328 figure assumes all three are present.
+329 figure assumes all three are present.
 
 ```sh
-# Full test suite (328 tests; takes about a minute)
+# Full test suite (329 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

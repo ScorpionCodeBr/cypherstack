@@ -3423,6 +3423,40 @@ def test_wireguard_config_keys_refuse_by_content(tmp_path: Path) -> None:
             build_manifest(tmp_path, "9.9.9", 0)
 
 
+def test_comment_headed_secret_keys_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Signify/minisign and Tor onion secret keys refuse by content.
+
+    Regression: a signify/minisign secret key refused by its
+    ``.sec`` name and a Tor ``hs_ed25519_secret_key`` by its name,
+    but either key pasted into ``docs/notes.md`` — a backup note, a
+    Tor guide example — collected, hashed, and would have shipped
+    inside the signed release; only their comment/header lines
+    name them. The public-key comment/header lines of the same
+    formats still ship. Headers are built by concatenation so this
+    shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "untrusted comment: minisign " + "public key\nRWSfake\n",
+        "untrusted comment: signify " + "public key\nRWSfake\n",
+        "== ed25519v1-" + "public: type0 ==\n",
+    ):
+        notes.write_text(f"# backup\n{innocent}")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "untrusted comment: minisign " + "secret key\nRWRTfake\n",
+        "untrusted comment: signify " + "secret key\nRWSfake\n",
+        "== ed25519v1-" + "secret: type0 ==\n",
+    ):
+        notes.write_text(f"# backup\n{token}")
+        with pytest.raises(ValueError, match="private-key material"):
+            build_manifest(tmp_path, "9.9.9", 0)
+
+
 def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
     """A recognizable key named into a path refuses, redacted.
 
