@@ -106,7 +106,12 @@ copy of the system `shadow` file), a version-control
 metadata directory (a nested checkout's `.git` — its `config`
 remote URLs routinely embed an access token — Mercurial's
 `.hg`, Subversion's `.svn`/`.subversion` password cache, or
-Bazaar's `.bzr`), any symlink, or any hard
+Bazaar's `.bzr`), a cryptocurrency wallet/node data directory
+(`.bitcoin`, `.electrum`, `.ethereum`, `.solana`, `.ipfs`,
+`.bitmonero` — their keys sit under generic inner names such
+as `wallets/default_wallet`, `id.json`, `config`,
+`geth/nodekey`, or `.cookie`) or a Monero `*.keys` wallet
+file, any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 324 tests, all passing. **No independent security review has been
+has 325 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -123,7 +123,13 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   metadata directory (a nested checkout's `.git`, whose
   `config` remote URLs routinely embed an access token,
   Mercurial's `.hg`, Subversion's `.svn`/`.subversion`
-  password cache, or Bazaar's `.bzr`), any symlink, or
+  password cache, or Bazaar's `.bzr`), a cryptocurrency
+  wallet/node data directory (`.bitcoin`, `.electrum`,
+  `.ethereum`, `.solana`, `.ipfs`, `.bitmonero` — their keys
+  sit under generic inner names such as
+  `wallets/default_wallet`, `id.json`, `config`,
+  `geth/nodekey`, or `.cookie`) or a Monero `*.keys` wallet
+  file, any symlink, or
   any hard link sits in a directory the release walks — a hard link
   under an innocent name *is* the file it names, so
   `docs/notes.md` hard-linked to the private release key would
@@ -375,10 +381,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-324 figure assumes all three are present.
+325 figure assumes all three are present.
 
 ```sh
-# Full test suite (324 tests; takes about a minute)
+# Full test suite (325 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

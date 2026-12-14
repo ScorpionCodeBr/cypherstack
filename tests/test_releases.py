@@ -3128,6 +3128,66 @@ def test_collect_refuses_repl_debugger_editor_histories(
         planted.unlink()
 
 
+def test_collect_refuses_crypto_wallet_directories(
+    tmp_path: Path,
+) -> None:
+    """Crypto wallet/node data directories must refuse.
+
+    Regression: the credential directories (``.ssh``, ``.aws``,
+    ``.docker``) refused, but a wallet/node data directory
+    copied into a walked directory collected and would have
+    shipped — its keys sit under generic inner names no other
+    rule sees: Electrum's ``wallets/default_wallet``, Solana's
+    ``id.json`` (a bare keypair byte array), IPFS's ``config``
+    (identity ``PrivKey`` as bare base64), geth's
+    ``geth/nodekey`` under ``.ethereum``, Bitcoin Core's
+    ``.cookie`` RPC auth under ``.bitcoin``, and Monero's
+    ``.bitmonero`` beside a ``*.keys`` wallet file holding the
+    private spend/view keys. Innocent neighbours
+    (``bitcoin.md``, ``electrum-design.md``,
+    ``ethereum-design.md``, ``solana-design.md``, ``ipfs.md``,
+    ``monero-design.md``, ``keys-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/bitcoin.md",
+        "docs/electrum-design.md",
+        "docs/ethereum-design.md",
+        "docs/solana-design.md",
+        "docs/ipfs.md",
+        "docs/monero-design.md",
+        "docs/keys-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.electrum/wallets/default_wallet",
+        "docs/.solana/id.json",
+        "scripts/.ipfs/config",
+        "docs/.ethereum/geth/nodekey",
+        "docs/.bitcoin/.cookie",
+        "scripts/.bitmonero/wallet",
+        "docs/.electrum.bak/wallets/default_wallet",
+        "docs/wallet.keys",
+        "scripts/wallet.keys.bak",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        # Remove the whole planted entry.
+        top = tmp_path / relative.split("/")[0] / relative.split("/")[1]
+        if top.is_dir():
+            shutil.rmtree(top)
+        else:
+            top.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

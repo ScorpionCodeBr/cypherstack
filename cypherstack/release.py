@@ -132,6 +132,11 @@ SECRET_SUFFIXES = (
     # session cookies in a binary container the content scan
     # cannot read, so the suffix is the only signal.
     ".binarycookies",
+    # A Monero wallet's ``<wallet>.keys`` file holds the private
+    # spend/view keys (password-encrypted, still the keys)
+    # beside the cache file of the same stem; the suffix is the
+    # only signal, and backups refuse via the mid-name check.
+    ".keys",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -344,6 +349,24 @@ SECRET_NAMES = {
     ".iex_history",
     ".lesshst",
     ".viminfo",
+    # Cryptocurrency wallet/node data directories beside the
+    # credential directories above: their keys sit under generic
+    # inner names no other rule sees — Electrum's
+    # ``wallets/default_wallet``, Solana's ``id.json`` (a bare
+    # keypair byte array), IPFS's ``config`` (its identity
+    # ``PrivKey`` as bare base64), geth's ``geth/nodekey`` under
+    # ``.ethereum``, Bitcoin Core's ``.cookie`` RPC auth under
+    # ``.bitcoin`` (``wallet.dat`` already refuses on its own),
+    # and Monero's ``.bitmonero``. The bare words are topics, so
+    # ``bitcoin.md``/``electrum-design.md``/``ipfs.md`` still
+    # ship; only the exact dotted directory names — and their
+    # backups — refuse. See the embedded-stem exclusions below.
+    ".bitcoin",
+    ".electrum",
+    ".ethereum",
+    ".solana",
+    ".ipfs",
+    ".bitmonero",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -515,6 +538,17 @@ _EMBEDDED_SECRET_NAMES = SECRET_NAMES | {
         "svn",
         "subversion",
         "bzr",
+        # The wallet/node directories follow the same rule:
+        # ``bitcoin.md``/``electrum-design.md``/
+        # ``ethereum-design.md``/``solana-design.md``/
+        # ``ipfs.md``/``monero-design.md`` are topics, so only
+        # the exact dotted names refuse.
+        "bitcoin",
+        "electrum",
+        "ethereum",
+        "solana",
+        "ipfs",
+        "bitmonero",
     }
 }
 
@@ -741,7 +775,15 @@ def _looks_like_secret(name: str) -> bool:
     ``.viminfo`` (registers and command history, whatever was
     pasted or typed) — all collected and would have shipped.
     ``history-design.md``, ``vim-design.md``, and
-    ``gdb-design.md`` stay innocent.
+    ``gdb-design.md`` stay innocent. So do the cryptocurrency
+    wallet/node data directories beside the credential
+    directories — ``.bitcoin``, ``.electrum``, ``.ethereum``,
+    ``.solana``, ``.ipfs``, ``.bitmonero`` — whose keys sit
+    under generic inner names (``wallets/default_wallet``,
+    ``id.json``, ``config``, ``geth/nodekey``, ``.cookie``) no
+    other rule sees, and a Monero ``*.keys`` wallet file.
+    ``bitcoin.md``, ``electrum-design.md``, ``ipfs.md``, and
+    ``keys-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
