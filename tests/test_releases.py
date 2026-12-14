@@ -4077,3 +4077,54 @@ def test_developer_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_communication_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Communication-service tokens refuse wherever pasted.
+
+    Regression: the content scan knew the numeric chat bot
+    token, the chat webhook URL, and the workspace token,
+    but a telephony API key, a mail-service private key, a
+    mailing-list API key, a chat bot token in its three
+    dotted segments, or a chat config token pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release — the bot token alone
+    lets its holder act as the maintainer's bot. Short
+    prefix mentions, non-hex bodies, a two-segment bot-token
+    mention, and the mail-service public key still ship.
+    Tokens are built by concatenation so this shipped test
+    file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "SK" + "g" * 32,
+        "SK" + "a" * 20,
+        "key-" + "short",
+        "pubkey-" + "a" * 32,
+        "g" * 32 + "-us14",
+        "A" * 26 + "." + "B" * 6,
+        "xoxe-" + "short",
+        "communication-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "SK" + "a" * 32,
+        "key-" + "a1" * 16,
+        "key-" + "a" * 32 + "-" + "b" * 8 + "-" + "c" * 8,
+        "a" * 32 + "-us14",
+        "A" * 26 + "." + "B" * 6 + "." + "C" * 38,
+        "xoxe.xoxp-1-" + "A" * 30,
+        "xoxe-1-" + "A" * 30,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

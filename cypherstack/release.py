@@ -1318,7 +1318,15 @@ def sha256_file(path: Path) -> str:
 # access token, a spreadsheet-service personal access token in
 # its dotted fixed shape, a notes-workspace legacy integration
 # secret beside the current one above, and an analytics
-# personal API key (its public project key does not match).
+# personal API key (its public project key does not match) —
+# and the communication-service tokens pasted the same way
+# under their issuers' distinctive shapes: a telephony API
+# key in its fixed hex shape, a mail-service private key, a
+# mailing-list API key in its datacenter-suffixed hex shape,
+# a chat bot token in its three dotted segments (beside the
+# numeric bot token and webhook URL above), and a chat
+# config token beside the workspace token above (short
+# prefix mentions and non-hex bodies do not match).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1459,6 +1467,20 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|phx_[A-Za-z0-9]{30,})"
     rb"|(?<![A-Za-z0-9])pat[A-Za-z0-9]{14}\.[0-9a-f]{64}"
     rb"(?![0-9a-f])"
+    # Communication-service tokens (see above). The telephony
+    # and mailing-list bodies are fixed-length hex, so a
+    # non-hex body of the same length does not match either;
+    # the chat bot token's three dotted segments are each
+    # long enough that a version string or a two-segment
+    # mention does not match.
+    rb"|(?<![A-Za-z0-9_])(?:SK[0-9a-f]{32}(?![0-9a-f])"
+    rb"|key-[0-9a-z]{32}(?:-[0-9a-z]{8}-[0-9a-z]{8})?"
+    rb"(?![0-9a-z-])"
+    rb"|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{20,})"
+    rb"|(?<![0-9a-f])[0-9a-f]{32}-us[0-9]{1,2}(?![0-9])"
+    rb"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{24,28}"
+    rb"\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"
+    rb"(?![A-Za-z0-9_-])"
 )
 
 

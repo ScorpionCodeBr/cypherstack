@@ -188,7 +188,12 @@ developer-service token under its issuer's distinctive prefix
 token, a code-analysis or code-search token, a
 spreadsheet-service personal access token, a notes-workspace
 legacy integration secret, an analytics personal API key —
-its public project key still ships) — pasted into an
+its public project key still ships), or a
+communication-service token under its issuer's distinctive
+shape (a telephony API key, a mail-service private key —
+its public key still ships — a mailing-list API key, a chat
+bot token in its three dotted segments, a chat config
+token) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,
