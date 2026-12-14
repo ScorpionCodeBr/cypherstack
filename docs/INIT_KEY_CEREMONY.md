@@ -233,7 +233,12 @@ What happens:
   deep-link secret, IoT, cloud access-key ID,
   marketplace seller auth, artifact-registry,
   media-review, docs-platform, fleet-telematics, or
-  cloud-cost; a connection-string password
+  cloud-cost; an identity/commerce-access token —
+  identity-verification, auth secret, geolocation
+  secret, shipment-tracking, places, web3 data, banking,
+  telephony, voice-synthesis, news, transactional-mail,
+  or a long secret key under the shared secret-key
+  prefix; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

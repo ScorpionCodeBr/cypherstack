@@ -248,7 +248,16 @@ its publishable key still ships — an IoT API key, a
 cloud access-key ID, a marketplace seller auth token, an
 artifact-registry token, a media-review token, a
 docs-platform API key, a fleet-telematics API token, or
-a cloud-cost API key), or a connection-string password (a database, queue, or
+a cloud-cost API key), or an identity/commerce-access
+token under its issuer's distinctive prefix or shape (an
+identity-verification API token, an auth secret token —
+its public project token still ships — a geolocation
+secret key — its publishable key still ships — a
+shipment-tracking API key, a places API key, a web3
+data API key, a banking API token, a telephony API
+token, a voice-synthesis API key, a news API key, a
+transactional-mail API key, or a long secret key under
+the shared secret-key prefix), or a connection-string password (a database, queue, or
 directory URL carrying its password inline under the
 remaining common schemes,
 or the labelled password segment of a semicolon

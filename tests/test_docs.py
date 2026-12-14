@@ -93,6 +93,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "payment-access token",
         "workspace/app-service token",
         "cloud/ops-access token",
+        "identity/commerce-access token",
         "connection-string password",
         "128 KiB overlap",
         "UTF-16/UTF-32",

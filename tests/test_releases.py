@@ -4379,7 +4379,7 @@ def test_model_platform_tokens_refuse_by_content(
         "fw_" + "short",
         "lsv2_sk_" + "g" * 32 + "_" + "g" * 10,
         "lsv2_pt_" + "a" * 20,
-        "sk_" + "g" * 48,
+        "sk_" + "g" * 31,
         "sk_" + "a" * 20,
         "pa-" + "short",
         "model-platform design notes\n",
@@ -4799,6 +4799,81 @@ def test_cloud_ops_access_tokens_refuse_by_content(
         "rdme_" + "a1" * 20,
         "samsara_api_" + "A1" * 20,
         "ico-" + "A1" * 16,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
+
+
+def test_identity_commerce_access_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Identity/commerce-access tokens refuse wherever pasted.
+
+    Regression: the content scan knew the cloud/ops-access
+    tokens, but an identity-verification API token, an auth
+    secret token, a geolocation secret key, a
+    shipment-tracking API key, a places API key, a web3 data
+    API key, a banking API token, a telephony API token, a
+    voice-synthesis API key, a news API key, a
+    transactional-mail API key, or a long secret key under
+    the shared secret-key prefix pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release. Short prefix
+    mentions, non-hex fixed-shape bodies, and the public
+    project/publishable counterparts still ship. Tokens are
+    built by concatenation so this shipped test file does
+    not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "api_live_" + "short",
+        "api_sandbox_" + "short",
+        "secret-token-live-" + "short",
+        "project-live-" + "A1" * 16,
+        "prj_live_sk_" + "short",
+        "prj_live_pk_" + "A1" * 16,
+        "prj_test_pk_" + "A1" * 16,
+        "asat_" + "short",
+        "fsq3" + "short",
+        "zk_dev_" + "short",
+        "mercury_production_" + "short",
+        "PT" + "g1" * 16,
+        "PT" + "short",
+        "sk_car_" + "short",
+        "pub_" + "g1" * 16,
+        "pub_" + "short",
+        "md-" + "short",
+        "sk_" + "short",
+        "identity/commerce-access design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "api_live_" + "A1" * 20,
+        "api_sandbox_" + "A1" * 20,
+        "api_test_" + "A1" * 20,
+        "secret-token-live-" + "A1" * 16,
+        "secret-token-test-" + "A1" * 16,
+        "prj_live_sk_" + "A1" * 16,
+        "prj_test_sk_" + "A1" * 16,
+        "asat_" + "a1" * 16,
+        "fsq3" + "A1" * 22,
+        "zk_dev_" + "a1" * 16,
+        "zk_prod_" + "a1" * 16,
+        "mercury_production_" + "A1" * 16,
+        "mercury_sandbox_" + "A1" * 16,
+        "PT" + "a1" * 16,
+        "sk_car_" + "A1" * 16,
+        "pub_" + "a1" * 16,
+        "md-" + "A1" * 14,
+        "sk_" + "A1" * 16,
     ):
         notes.write_text(f"# backup\n{token}\n")
         with pytest.raises(

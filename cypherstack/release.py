@@ -1429,7 +1429,23 @@ def sha256_file(path: Path) -> str:
 # token, a media-review token, a docs-platform API key, a
 # fleet-telematics API token, and a cloud-cost API key
 # (short prefix mentions and non-hex fixed-shape bodies do
-# not match either).
+# not match either) — and the identity/commerce-access
+# tokens pasted the same way under their issuers'
+# distinctive prefixes or shapes: an identity-verification
+# API token in its environment-tagged shape, an auth
+# secret token beside its public project token (which
+# does not match), a geolocation secret key beside its
+# publishable key (which does not match), a shipment
+# tracking API key, a places API key, a web3 data API
+# key in its environment-tagged shape, a banking API
+# token in its environment-tagged shape, a telephony API
+# token in its fixed hex shape beside the one above, a
+# voice-synthesis API key beside the one above, a news
+# API key in its fixed hex shape, a transactional-mail
+# API key, and a long secret key under the shared
+# secret-key prefix beside the mode-tagged ones above
+# (short prefix mentions and non-hex fixed-shape bodies
+# do not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1734,6 +1750,26 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|samsara_api_[A-Za-z0-9_-]{20,}"
     rb"|ico-[A-Za-z0-9_-]{20,})"
     rb"|(?<![A-Za-z0-9_])amzn\.mws\.[0-9a-f-]{20,}"
+    # Identity/commerce-access tokens (see above). Minimum
+    # lengths sit at or just under the issuers' own, so a
+    # short prefix mention in prose does not match but a
+    # real token does; the fixed-shape bodies are hex, so a
+    # non-hex body of the same length does not match
+    # either, and the public project/publishable
+    # counterparts do not match.
+    rb"|(?<![A-Za-z0-9_])(?:api_(?:live|sandbox|test)_"
+    rb"[A-Za-z0-9_-]{20,}"
+    rb"|secret-token-(?:live|test)-[A-Za-z0-9_-]{20,}"
+    rb"|prj_(?:live|test)_sk_[A-Za-z0-9]{20,}"
+    rb"|asat_[A-Za-z0-9]{20,}"
+    rb"|fsq3[A-Za-z0-9+/=_-]{30,}"
+    rb"|zk_(?:dev|prod)_[A-Za-z0-9_-]{20,}"
+    rb"|mercury_(?:production|sandbox)_[A-Za-z0-9_-]{20,}"
+    rb"|PT[0-9a-f]{32}(?![0-9a-f])"
+    rb"|sk_car_[A-Za-z0-9]{20,}"
+    rb"|pub_[0-9a-f]{32}(?![0-9a-f])"
+    rb"|md-[A-Za-z0-9_-]{20,}"
+    rb"|sk_[A-Za-z0-9]{32,})"
 )
 
 
