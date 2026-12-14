@@ -1055,7 +1055,7 @@ def _display_path(path: str) -> str:
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
-    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw or base64/hex-encoded,
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex-encoded or escape-encoded,
     is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
@@ -1857,11 +1857,22 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # searched, which keeps the many long identifiers and hash
 # strings in source and lockfiles from paying for a pattern
 # search each; long decodings are searched outright, so a token
-# inside a larger encoded document is still found. Honest
-# limits: an encoding split by separators (spaced or coloned hex,
-# quoted-printable, percent- or unicode-escapes) is not decoded
-# here, and neither is a bare key with no header or distinctive
-# prefix, encoded or not.
+# inside a larger encoded document is still found.
+#
+# Escape encodings refuse too: percent-encoding (a token in a
+# URL or a form dump), quoted-printable (a token in a mail
+# archive or an .eml backup), ``\uXXXX`` / ``\xXX`` escapes (a
+# token in a JSON or JS string dump), numeric HTML entities (a
+# token in a saved web page), and separator hex (spaced, coloned
+# or dashed byte pairs, the fingerprint form). Each is one
+# mechanical decode away from raw, exactly like base64, so the
+# window is also searched in its escape-decoded view — and that
+# view's base64/hex runs are decoded in turn, so an escaped
+# encoding of an encoded token refuses as well. Decoding is not
+# itself a finding: an escaped URL, mail body or web page whose
+# decoding matches nothing still ships. Honest limit: a bare key
+# with no header or distinctive prefix, encoded or not, is not
+# caught.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -1930,14 +1941,94 @@ def _encoded_candidates(window: bytes):
             continue
 
 
+_PERCENT_ESCAPE_RE = re.compile(rb"%([0-9a-fA-F]{2})")
+_QP_ESCAPE_RE = re.compile(rb"=([0-9a-fA-F]{2})")
+_QP_SOFT_BREAK_RE = re.compile(rb"=\r?\n")
+_UNICODE_ESCAPE_RE = re.compile(
+    rb"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))"
+)
+_HTML_ENTITY_RE = re.compile(
+    rb"&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));"
+)
+_SEPARATOR_HEX_RE = re.compile(
+    rb"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{2}[ :\-]){19,}"
+    rb"[0-9a-fA-F]{2}(?![0-9a-fA-F])"
+)
+
+
+def _escape_decoded_view(window: bytes) -> bytes | None:
+    """``window`` with escape encodings decoded, or ``None``.
+
+    Percent-encoding, quoted-printable (soft line breaks
+    included), ``\\uXXXX`` / ``\\UXXXXXXXX`` / ``\\xXX`` escapes
+    and numeric HTML entities, applied in one pass each so a
+    doubly-escaped form (``%3D5F`` for ``_``) also resolves.
+    Non-ASCII code points become a space: every credential
+    pattern is ASCII, and a space cannot join two halves of a
+    token the raw text kept apart. ``None`` when the window
+    carries no escape at all, so plain files pay only the
+    marker checks.
+    """
+    if not any(
+        marker in window for marker in (b"%", b"=", b"\\", b"&#")
+    ):
+        return None
+    view = _PERCENT_ESCAPE_RE.sub(
+        lambda match: bytes([int(match.group(1), 16)]), window
+    )
+    view = _QP_SOFT_BREAK_RE.sub(b"", view)
+    view = _QP_ESCAPE_RE.sub(
+        lambda match: bytes([int(match.group(1), 16)]), view
+    )
+
+    def unescape(match: re.Match[bytes]) -> bytes:
+        value = int(next(g for g in match.groups() if g), 16)
+        return bytes([value]) if value < 128 else b" "
+
+    view = _UNICODE_ESCAPE_RE.sub(unescape, view)
+
+    def unentity(match: re.Match[bytes]) -> bytes:
+        decimal, hexadecimal = match.groups()
+        value = (
+            int(decimal) if decimal else int(hexadecimal, 16)
+        )
+        return bytes([value]) if value < 128 else b" "
+
+    view = _HTML_ENTITY_RE.sub(unentity, view)
+    return view if view != window else None
+
+
+def _separator_hex_candidates(window: bytes):
+    """Decoded bytes of every spaced/coloned/dashed hex run."""
+    for match in _SEPARATOR_HEX_RE.finditer(window):
+        digits = re.sub(rb"[ :\-]", b"", match.group())
+        try:
+            yield bytes.fromhex(digits.decode("ascii"))
+        except ValueError:
+            continue
+
+
 def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     if len(data) < 192 and not _mostly_printable(data):
         return False
     if _PRIVATE_KEY_BLOCK_RE.search(data):
         return True
+    if depth >= 1 or not _mostly_printable(data):
+        return False
     # Double encoding: the decoded text is itself an encoded
-    # credential. One extra level; each level is smaller.
-    return depth < 1 and _mostly_printable(data) and any(
+    # credential. One extra level; each level is smaller. The
+    # escape-decoded view is searched the same way, so a base64
+    # value that decodes to a percent-escaped token refuses.
+    view = _escape_decoded_view(data)
+    if view is not None and (
+        _PRIVATE_KEY_BLOCK_RE.search(view)
+        or any(
+            _decoded_carries_credential(decoded, depth + 1)
+            for decoded in _encoded_candidates(view)
+        )
+    ):
+        return True
+    return any(
         _decoded_carries_credential(decoded, depth + 1)
         for decoded in _encoded_candidates(data)
     )
@@ -1947,6 +2038,65 @@ def _encoded_carries_credential(window: bytes) -> bool:
     return any(
         _decoded_carries_credential(decoded, 0)
         for decoded in _encoded_candidates(window)
+    ) or any(
+        _decoded_carries_credential(decoded, 0)
+        for decoded in _separator_hex_candidates(window)
+    )
+
+
+_ESCAPE_REGION_BYTES = 4096
+
+
+def _escape_decoded_regions(window: bytes):
+    """Escape-decoded slices of ``window`` around each escape.
+
+    Searching the whole decoded view would re-run the full
+    pattern set over every file that merely contains a ``%20``
+    or an ``=1f`` assignment — most of them. A credential the
+    escapes belong to sits around them, so only a generous
+    region either side of each escape is decoded and searched
+    (merged when escapes are dense, the whole window when they
+    cover it). Honest limit, the same shape as the scan
+    overlap: a credential whose only escape sits more than
+    4 KiB from its far end could escape; a fully or partly
+    escaped token carries escapes throughout or at its
+    structural characters, well inside that span.
+    """
+    spans = []
+    for pattern in (
+        _PERCENT_ESCAPE_RE,
+        _QP_ESCAPE_RE,
+        _QP_SOFT_BREAK_RE,
+        _UNICODE_ESCAPE_RE,
+        _HTML_ENTITY_RE,
+    ):
+        spans.extend(
+            (match.start(), match.end())
+            for match in pattern.finditer(window)
+        )
+    if not spans:
+        return
+    spans.sort()
+    regions: list[list[int]] = []
+    for start, end in spans:
+        low = max(0, start - _ESCAPE_REGION_BYTES)
+        high = min(len(window), end + _ESCAPE_REGION_BYTES)
+        if regions and low <= regions[-1][1]:
+            regions[-1][1] = max(regions[-1][1], high)
+        else:
+            regions.append([low, high])
+    for low, high in regions:
+        view = _escape_decoded_view(window[low:high])
+        if view is not None:
+            yield view
+
+
+def _escape_carries_credential(window: bytes) -> bool:
+    """True if an escape-decoded region carries a credential."""
+    return any(
+        _PRIVATE_KEY_BLOCK_RE.search(view) is not None
+        or _encoded_carries_credential(view)
+        for view in _escape_decoded_regions(window)
     )
 
 
@@ -1993,8 +2143,58 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
             return b"<redacted-private-key>"
         return match.group()
 
-    return _HEX_CANDIDATE_RE.sub(
+    redacted = _HEX_CANDIDATE_RE.sub(
         replace_hex, _B64_CANDIDATE_RE.sub(replace, data)
+    )
+    return _redact_escape_credentials(redacted)
+
+
+_ESCAPE_RUN_RE = re.compile(
+    rb"(?:%[0-9a-fA-F]{2}|=[0-9a-fA-F]{2}"
+    rb"|\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})"
+    rb"|&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});"
+    rb"|[A-Za-z0-9_-])+"
+)
+
+
+def _redact_escape_credentials(data: bytes) -> bytes:
+    """Replace escape-encoded runs that decode to a credential.
+
+    The escape counterpart of ``_redact_encoded_credentials``:
+    a path named with a percent-escaped token must not be
+    re-published in the refusal report one decode away from
+    raw. A run is a maximal stretch of escapes and token
+    characters; only a run whose decoding actually carries a
+    credential is replaced, so an innocent escaped name (a
+    ``%20`` in a file name) still prints as itself.
+    """
+
+    def replace_run(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        if not any(
+            marker in run for marker in (b"%", b"=", b"\\", b"&#")
+        ):
+            return run
+        view = _escape_decoded_view(run)
+        if view is not None and (
+            _PRIVATE_KEY_BLOCK_RE.search(view)
+            or _encoded_carries_credential(view)
+        ):
+            return b"<redacted-private-key>"
+        return run
+
+    def replace_separator_hex(match: re.Match[bytes]) -> bytes:
+        digits = re.sub(rb"[ :\-]", b"", match.group())
+        try:
+            decoded = bytes.fromhex(digits.decode("ascii"))
+        except ValueError:
+            return match.group()
+        if _decoded_carries_credential(decoded, 0):
+            return b"<redacted-private-key>"
+        return match.group()
+
+    return _SEPARATOR_HEX_RE.sub(
+        replace_separator_hex, _ESCAPE_RUN_RE.sub(replace_run, data)
     )
 
 
@@ -2036,13 +2236,18 @@ def _window_carries_credential(window: bytes) -> bool:
         return True
     if _encoded_carries_credential(window):
         return True
+    if _escape_carries_credential(window):
+        return True
     if window.count(b"\x00") < 16:
         return False
     return any(
         _PRIVATE_KEY_BLOCK_RE.search(view)
         or (
             _mostly_printable(view)
-            and _encoded_carries_credential(view)
+            and (
+                _encoded_carries_credential(view)
+                or _escape_carries_credential(view)
+            )
         )
         for stride in (2, 4)
         for start in range(stride)
@@ -2057,7 +2262,8 @@ def _carries_private_key_block(path: Path) -> bool:
     so a credential straddling a chunk boundary is still found
     and a large file is never loaded whole. UTF-16/UTF-32
     encoded text is searched in its de-interleaved views, and
-    base64/hex-encoded material in its decoded views (see
+    base64/hex-encoded material in its decoded views and
+    escape-encoded material in its escape-decoded view (see
     above). Raises ``OSError`` for an unreadable file: a file
     that cannot be read cannot be cleared.
     """
@@ -2084,6 +2290,7 @@ def _path_carries_private_key_material(path: str) -> bool:
     return (
         _PRIVATE_KEY_BLOCK_RE.search(encoded) is not None
         or _encoded_carries_credential(encoded)
+        or _escape_carries_credential(encoded)
     )
 
 
@@ -2390,8 +2597,12 @@ def private_key_leak_paths(
     optional whitespace/colon/dash/comma/dot/underscore separators
     between bytes and an optional ``0x`` per byte (the copy-paste,
     wrapped-line, and C/JS byte-array forms), base64 (standard and
-    URL-safe, padded or not, line-wrapped or not), base32, and
-    UTF-16 hex. The path itself is
+    URL-safe, padded or not, line-wrapped or not), base32,
+    UTF-16 hex, and the escape-decoded view of each window
+    (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
+    escapes, numeric HTML entities — the forms the hex takes in
+    a URL, a mail archive, a JSON dump or a saved web page). The
+    path itself is
     searched too: a file *named* with the key ships it in the
     manifest. Files are streamed with an overlap, so a match
     straddling a chunk boundary is still found and a large file
@@ -2441,14 +2652,21 @@ def private_key_leak_paths(
         lowered.upper().encode("utf-16-be"),
     }
 
-    def carries(data: bytes) -> bool:
-        return (
+    def carries(data: bytes, escaped: bool = False) -> bool:
+        if (
             hex_pattern.search(data) is not None
             or any(
                 pattern.search(data) is not None
                 for pattern in wrapped_patterns
             )
             or any(needle in data for needle in exact)
+        ):
+            return True
+        if escaped:
+            return False
+        return any(
+            carries(view, escaped=True)
+            for view in _escape_decoded_regions(data)
         )
 
     root = Path(root)

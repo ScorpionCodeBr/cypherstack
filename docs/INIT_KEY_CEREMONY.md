@@ -258,6 +258,11 @@ What happens:
   secret value, a hex dump of a key file, double-encoded
   included) refuses the same way: candidate encoded runs are
   decoded and searched with the same patterns. The same
+  material escape-encoded (percent-encoding, quoted-printable,
+  `\uXXXX` / `\xXX` escapes, numeric HTML entities, separator
+  hex) refuses the same way: each window is also searched in
+  escape-decoded regions around each escape, with the escaped
+  run redacted in reports; innocent escapes still ship. The same
   material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

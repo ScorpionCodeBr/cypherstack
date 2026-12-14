@@ -294,8 +294,16 @@ candidate base64/base64url (contiguous or line-wrapped) and
 hex runs are decoded and searched with the same patterns, in
 contents and in paths, and reports redact the encoded run.
 Encoded public material still ships; decoding is not itself
-a finding. An encoding split by separators (spaced or
-coloned hex, percent- or unicode-escapes) is not decoded.
+a finding. The same material escape-encoded — percent-encoding
+(a token in a URL or form dump), quoted-printable (a mail
+archive), `\uXXXX` / `\xXX` escapes (a JSON or JS string
+dump), numeric HTML entities (a saved web page), separator
+hex (spaced, coloned or dashed byte pairs) — refuses the same
+way: each window is also searched in escape-decoded regions
+around each escape, whose base64/hex runs decode in turn, in
+contents and in paths, with the escaped run redacted in
+reports. Innocent
+escapes still ship.
 The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
