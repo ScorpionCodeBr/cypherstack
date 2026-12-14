@@ -3307,7 +3307,7 @@ def test_verify_refuses_listed_secret_looking_files(
     """A listed secret-looking name must fail verification.
 
     Regression: collection refuses secret-looking names, but
-    verification only flagged recognizable private-key material,
+    verification only flagged recognizable private-key/credential material,
     so a tree cut any other way listing ``docs/.env`` or
     ``docs/id_rsa`` in its manifest — hashes matching, contents
     carrying no key block — verified clean, blessing exactly the
@@ -3391,10 +3391,10 @@ def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
         "PGP PRIVATE KEY BLOCK",
     ):
         notes.write_text(f"# backup\n{begin}{header}-----\nZmFrZQ==\n")
-        with pytest.raises(ValueError, match="private-key material"):
+        with pytest.raises(ValueError, match="private-key/credential material"):
             build_manifest(tmp_path, "9.9.9", 0)
     notes.write_text("PuTTY-User-Key" + "-File-2: ssh-ed25519\n")
-    with pytest.raises(ValueError, match="private-key material"):
+    with pytest.raises(ValueError, match="private-key/credential material"):
         build_manifest(tmp_path, "9.9.9", 0)
 
     # Verify side: a hand-built manifest whose hash matches the
@@ -3416,9 +3416,9 @@ def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
         "version": "9.9.9",
     }
     errors = verify_release_tree(tmp_path, manifest)
-    assert any("private-key material" in error for error in errors)
+    assert any("private-key/credential material" in error for error in errors)
     dest = tmp_path / "out"
-    with pytest.raises(ValueError, match="private-key material"):
+    with pytest.raises(ValueError, match="private-key/credential material"):
         assemble_release_tree(tmp_path, dest, manifest)
     assert not dest.exists()
 
@@ -3455,7 +3455,7 @@ def test_headerless_private_keys_refuse_by_content(tmp_path: Path) -> None:
         "---- BEGIN SSH2 " + "PRIVATE KEY ----",
     ):
         notes.write_text(f"# backup\n{token}\n")
-        with pytest.raises(ValueError, match="private-key material"):
+        with pytest.raises(ValueError, match="private-key/credential material"):
             build_manifest(tmp_path, "9.9.9", 0)
 
 
@@ -3479,7 +3479,7 @@ def test_wireguard_config_keys_refuse_by_content(tmp_path: Path) -> None:
 
     for label in ("Private", "Preshared"):
         notes.write_text("[Interface]\n" + label + f"Key = {key}\n")
-        with pytest.raises(ValueError, match="private-key material"):
+        with pytest.raises(ValueError, match="private-key/credential material"):
             build_manifest(tmp_path, "9.9.9", 0)
 
 
@@ -3513,8 +3513,56 @@ def test_comment_headed_secret_keys_refuse_by_content(
         "== ed25519v1-" + "secret: type0 ==\n",
     ):
         notes.write_text(f"# backup\n{token}")
-        with pytest.raises(ValueError, match="private-key material"):
+        with pytest.raises(ValueError, match="private-key/credential material"):
             build_manifest(tmp_path, "9.9.9", 0)
+
+
+def test_credential_tokens_refuse_by_content(tmp_path: Path) -> None:
+    """Prefixed credential tokens refuse wherever pasted.
+
+    Regression: name checks refuse a ``github_token`` file and
+    the content scan knew private keys, but a forge/registry/
+    chat/cloud/payment token pasted into ``docs/notes.md``
+    collected, hashed, and would have shipped inside the signed
+    release. Publishable and short mentions still ship. Tokens
+    are built by concatenation so this shipped test file does
+    not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "pk_" + "live_" + "A" * 24,
+        "ghp_" + "short",
+        "npm_" + "short",
+        "AKIA" + "SHORT",
+        "token-design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "ghp_" + "A" * 36,
+        "gho_" + "A" * 36,
+        "github_" + "pat_" + "A" * 82,
+        "glpat-" + "A" * 20,
+        "npm_" + "A" * 36,
+        "pypi-" + "A" * 60,
+        "xoxb-" + "1" * 12,
+        "AKIA" + "A" * 16,
+        "ASIA" + "A" * 16,
+        "AIza" + "A" * 35,
+        "sk_" + "live_" + "A" * 24,
+        "rk_" + "live_" + "A" * 24,
+        "tskey-" + "api-" + "A" * 20,
+        "tskey-" + "auth-" + "A" * 20,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
 
 
 def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
@@ -3547,7 +3595,7 @@ def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
         # The age name also trips the secret-name check first;
         # either refusal is loud and redacted.
         with pytest.raises(
-            ValueError, match="private-key material|looks like a secret"
+            ValueError, match="private-key/credential material|looks like a secret"
         ) as exc:
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the key.
@@ -3573,11 +3621,11 @@ def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
             "version": "9.9.9",
         }
         errors = verify_release_tree(tmp_path, manifest)
-        assert any("private-key material" in error for error in errors)
+        assert any("private-key/credential material" in error for error in errors)
         assert all("9" * 40 not in error for error in errors)
         assert all("q" * 40 not in error for error in errors)
         dest = tmp_path / "out"
-        with pytest.raises(ValueError, match="private-key material") as exc:
+        with pytest.raises(ValueError, match="private-key/credential material") as exc:
             assemble_release_tree(tmp_path, dest, manifest)
         assert "9" * 40 not in str(exc.value)
         assert not dest.exists()

@@ -1053,7 +1053,7 @@ def _display_path(path: str) -> str:
     be able to rewrite the verifier's output when it is reported,
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
-    path that itself carries recognizable private-key material
+    path that itself carries recognizable private-key/credential material
     (see ``_PRIVATE_KEY_BLOCK_RE`` below) is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
@@ -1255,7 +1255,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-# Recognizable private-key material: armored block headers
+# Recognizable private-key/credential material: armored block headers
 # (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP ``... PRIVATE KEY BLOCK``,
 # the PuTTY key-file header, and the SSH2/Tectia four-dash header),
 # plus the headerless formats whose prefix and length are
@@ -1271,7 +1271,16 @@ def sha256_file(path: Path) -> str:
 # but the key pasted into notes carries only its untrusted-comment
 # header) and a Tor onion-service secret key (the header line of
 # ``hs_ed25519_secret_key``, whose node-operator copy is exactly
-# what a Tor guide example would paste). Name checks
+# what a Tor guide example would paste) — and the prefixed
+# credential tokens a maintainer pastes beside them: forge and
+# registry tokens (GitHub classic/fine-grained, GitLab, npm,
+# PyPI), a Slack token, an AWS access-key ID, a Google API key, a
+# live payment secret/restricted key, and a Tailscale auth/API
+# key. Their name checks (``github_token``, ``npm_token``, ...)
+# refuse the file a token is saved in, but a token pasted into
+# notes carries only its prefix. Publishable/test counterparts
+# (a payment ``pk_live`` key, a short ``ghp_`` mention) do not
+# match. Name checks
 # cannot see these: a key pasted into ``docs/notes.md`` as a backup
 # note has an innocent name — and the reverse, a key named into the
 # path itself (``docs/xprv….md`` with innocent contents), ships in
@@ -1307,11 +1316,26 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     # itself; the public-key comment/header lines do not match.
     rb"|untrusted comment: (?:minisign|signify) secret key"
     rb"|== ed25519v1-" + rb"secret: type0 =="
+    # Prefixed credential tokens (see above). Minimum lengths
+    # are the issuers' own; longer spellings match whole, so a
+    # path report redacts the entire token, never a prefix of it.
+    rb"|(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}"
+    rb"|github_pat_[A-Za-z0-9_]{82,}"
+    rb"|glpat-[A-Za-z0-9_-]{20,}"
+    rb"|npm_[A-Za-z0-9]{36,}"
+    rb"|pypi-[A-Za-z0-9_-]{50,}"
+    rb"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    rb"|[sr]k_live_[A-Za-z0-9]{16,}"
+    rb"|tskey-(?:api|auth|client)-[A-Za-z0-9-]{10,})"
+    rb"|(?<![A-Z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}"
+    rb"(?![A-Z0-9])"
+    rb"|(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}"
+    rb"(?![A-Za-z0-9_-])"
 )
 
 
 def _carries_private_key_block(path: Path) -> bool:
-    """True if ``path`` contains recognizable private-key material.
+    """True if ``path`` contains recognizable private-key/credential material.
 
     Streamed with an overlap tail, so a header straddling a chunk
     boundary is still found and a large file is never loaded whole.
@@ -1324,7 +1348,10 @@ def _carries_private_key_block(path: Path) -> bool:
             window = tail + chunk
             if _PRIVATE_KEY_BLOCK_RE.search(window):
                 return True
-            tail = window[-128:]
+            # Overlap covers the longest fixed-shape token
+            # (a fine-grained forge token, a long registry
+            # token) straddling the chunk boundary.
+            tail = window[-512:]
     return False
 
 
@@ -1558,7 +1585,7 @@ def build_manifest(
             size = full.stat().st_size
             digest = sha256_file(full)
             # Contents, not just names: recognizable
-            # private-key material pasted into an innocent file must refuse the
+            # private-key/credential material pasted into an innocent file must refuse the
             # cut here, signed or not — the signing-side scan
             # knows only the release key, so another key would
             # otherwise ship inside the signed release.
@@ -1589,7 +1616,7 @@ def build_manifest(
     if key_blocks:
         raise ValueError(
             "refusing to assemble a release containing "
-            "recognizable private-key material in: "
+            "recognizable private-key/credential material in: "
             + ", ".join(sorted(key_blocks))
             + ". A private key pasted into a shipped file or "
             "named into its path is "
@@ -2114,9 +2141,9 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             # into a path must not verify clean. Reported
             # redacted, so the report does not re-publish it.
             errors.append(
-                "private-key material in release tree: "
+                "private-key/credential material in release tree: "
                 f"{_display_path(path)} carries recognizable "
-                "private-key material in its path; treat that key "
+                "private-key/credential material in its path; treat that key "
                 "as exposed and rotate it"
             )
         if full.is_symlink() or not full.is_file():
@@ -2155,15 +2182,15 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
             errors.append(f"hash mismatch: {_display_path(path)}")
         elif key_block:
             # A tree cut any other way must not verify clean while
-            # carrying recognizable private-key material: whoever cut
+            # carrying recognizable private-key/credential material: whoever cut
             # it has published that key, and blessing the tree
             # would hide exactly that. Scanned only at the
             # manifest's size, like hashing, so a planted huge
             # file is not read for a tree already rejected.
             errors.append(
-                "private-key material in release tree: "
+                "private-key/credential material in release tree: "
                 f"{_display_path(path)} carries recognizable "
-                "private-key material; treat that key as exposed and "
+                "private-key/credential material; treat that key as exposed and "
                 "rotate it"
             )
     # Every file in the tree must be listed, not just files matching
@@ -2547,7 +2574,7 @@ def assemble_release_tree(
             # key in the destination tree and its manifest even
             # with innocent contents.
             problems.append(
-                "private-key material in source path: "
+                "private-key/credential material in source path: "
                 f"{_display_path(path)}"
             )
         if full.is_symlink() or not full.is_file():
@@ -2586,11 +2613,11 @@ def assemble_release_tree(
             problems.append(f"hash mismatch: {_display_path(path)}")
         elif key_block:
             # Preflight, like the rest: a hand-built manifest over
-            # a tree carrying recognizable private-key material refuses
+            # a tree carrying recognizable private-key/credential material refuses
             # here, with the previous release untouched, instead
             # of after the wipe.
             problems.append(
-                "private-key material in source file: "
+                "private-key/credential material in source file: "
                 f"{_display_path(path)}"
             )
     if any(entry["path"] == "RELEASE_KEY.pub" for entry in entries):

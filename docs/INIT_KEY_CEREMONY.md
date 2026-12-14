@@ -184,10 +184,13 @@ What happens:
   Treat that key as exposed
   too; deleting the note and re-cutting with the same key is not
   enough if it was ever committed or shipped. Recognizable
-  private-key material of any other key (armored PEM/PKCS#8,
-  OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2 blocks; an age secret
-  key; a BIP32 extended private key; a Nostr `nsec`; a WireGuard
-  private/preshared config line) in a shipped
+  private-key/credential material of any other key or account
+  (armored PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2
+  blocks; an age secret key; a BIP32 extended private key; a
+  Nostr `nsec`; a WireGuard private/preshared config line; a
+  signify/minisign or Tor onion-service secret key; a prefixed
+  credential token — GitHub, GitLab, npm, PyPI, Slack, AWS,
+  Google, live payment, Tailscale) in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —

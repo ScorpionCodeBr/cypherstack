@@ -156,13 +156,16 @@ a file under `docs/.ssh/`) fails verification even when every hash
 matches and the contents carry no recognizable key block — the
 manifest naming it is already the leak, present or not. Treat
 anything such a file held as exposed and rotate it.
-Contents count too, not just names: recognizable private-key
-material — an armored block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP,
-PuTTY, or SSH2), an age secret key, a BIP32 extended private key
-(`xprv` and kin), a Nostr `nsec`, a WireGuard private/preshared
-config line (bare base64, named only by its label), or a
-signify/minisign or Tor onion-service secret key (named only by
-its comment/header line) — pasted into an
+Contents count too, not just names: recognizable
+private-key/credential material — an armored block (PEM/PKCS#8,
+OpenSSH, EC/RSA/DSA, PGP, PuTTY, or SSH2), an age secret key, a
+BIP32 extended private key (`xprv` and kin), a Nostr `nsec`, a
+WireGuard private/preshared config line (bare base64, named only
+by its label), a signify/minisign or Tor onion-service secret key
+(named only by its comment/header line), or a prefixed credential
+token (GitHub classic/fine-grained, GitLab, npm, PyPI, Slack, an
+AWS access-key ID, a Google API key, a live payment
+secret/restricted key, a Tailscale auth/API key) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,
