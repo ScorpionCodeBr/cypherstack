@@ -2938,6 +2938,44 @@ def test_collect_refuses_session_cookies_and_password_hashes(
         planted.unlink()
 
 
+def test_collect_refuses_recovery_codes(tmp_path: Path) -> None:
+    """Recovery codes must refuse beside backup codes.
+
+    Regression: ``backup_codes`` and ``recovery_phrase``
+    refused, but ``recovery_codes`` — the same one-time
+    second-factor codes under the other name services give
+    them — collected in delimited, plural, concatenated, and
+    camelCase spellings and would have shipped. Innocent
+    neighbours (``recovery-design.md``, ``recovery.md``,
+    ``code-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/recovery-design.md",
+        "docs/recovery.md",
+        "docs/code-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/recovery_codes.txt",
+        "scripts/recovery-code.txt",
+        "docs/recoveryCodes.json",
+        "scripts/recoverycodes.txt",
+        "docs/my-recovery_codes.bak",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

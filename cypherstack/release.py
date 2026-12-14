@@ -370,7 +370,9 @@ SECRET_WORD_PAIRS = {
     # a bearer credential saved under the service it unlocks.
     # ``backup_codes`` are the one-time codes that bypass a
     # second factor, and ``vault_pass`` is the Ansible vault
-    # password file by convention.
+    # password file by convention. ``recovery_codes`` are the
+    # same one-time codes under the other name services give
+    # them, beside ``recovery_phrase`` above.
     ("deploy", "key"),
     ("encryption", "key"),
     ("hmac", "key"),
@@ -382,6 +384,7 @@ SECRET_WORD_PAIRS = {
     ("pypi", "token"),
     ("bot", "token"),
     ("backup", "code"),
+    ("recovery", "code"),
     ("vault", "pass"),
 }
 # Plurals count exactly like singulars: the single words above
@@ -640,7 +643,13 @@ def _looks_like_secret(name: str) -> bool:
     ``.ICEauthority``, Apache's ``.htdigest``, and a copy of
     the system ``shadow`` file — all collected and would have
     shipped. ``shadow-design.md``, ``x11-design.md``, and
-    ``git-design.md`` stay innocent.
+    ``git-design.md`` stay innocent. So do ``recovery_codes``
+    — the same one-time second-factor codes as
+    ``backup_codes``, under the other name services give them,
+    beside ``recovery_phrase``; delimited, plural,
+    concatenated, and camelCase spellings all collected while
+    ``backup_codes.txt`` refused. ``recovery-design.md``,
+    ``recovery.md``, and ``code-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
