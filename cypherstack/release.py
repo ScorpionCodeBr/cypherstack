@@ -1275,8 +1275,9 @@ def sha256_file(path: Path) -> str:
 # credential tokens a maintainer pastes beside them: forge and
 # registry tokens (GitHub classic/fine-grained, GitLab, npm,
 # PyPI), a Slack token, an AWS access-key ID, a Google API key, a
-# live payment secret/restricted key, and a Tailscale auth/API
-# key — and the service credentials pasted the same way: a chat
+# live or test payment secret/restricted key, and a Tailscale
+# auth/API key — and the service credentials pasted the same
+# way: a chat
 # bot token (numeric bot id, colon, fixed-length body), a mail
 # API key in its dotted three-part shape, an AI API key under
 # its ``sk-`` prefixes, a cloud API token under its ``dop_v1_``
@@ -1382,7 +1383,20 @@ def sha256_file(path: Path) -> str:
 # access token, a push-notification server key, and a team
 # or group chat webhook URL beside the chat webhook URLs
 # above (short prefix mentions and the credential-free
-# spellings do not match).
+# spellings do not match) — and the payment-access tokens
+# pasted the same way under their issuers' distinctive
+# prefixes or shapes: a wallet OAuth access token, a
+# point-of-sale personal access token beside the access
+# token and application secret above, a gateway secret or
+# encryption key beside its public key (which does not
+# match), a profile API key or organization access token
+# whose prefix alone names its mode, a marketplace access
+# token in its segmented shape, a billing API key under
+# its dollar-prefixed environment tag, a legacy gateway
+# API key beside its client encryption key (which does
+# not match), a checkout secret key beside its public key
+# (which does not match), and a checkout session secret
+# (short prefix mentions do not match).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1433,7 +1447,7 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|npm_[A-Za-z0-9]{36,}"
     rb"|pypi-[A-Za-z0-9_-]{50,}"
     rb"|xox[baprs]-[A-Za-z0-9-]{10,}"
-    rb"|[sr]k_live_[A-Za-z0-9]{16,}"
+    rb"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"
     rb"|tskey-(?:api|auth|client)-[A-Za-z0-9-]{10,})"
     rb"|(?<![A-Z0-9])(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}"
     rb"(?![A-Z0-9])"
@@ -1512,7 +1526,7 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     # the shop consumer pair is fixed-length hex, so a non-hex
     # body of the same length does not match either.
     rb"|(?<![A-Za-z0-9_])(?:whsec_[A-Za-z0-9]{24,}"
-    rb"|sq0(?:atp|csp)-[A-Za-z0-9_-]{20,}"
+    rb"|sq0(?:atp|csp|idp)-[A-Za-z0-9_-]{20,}"
     rb"|c[ks]_[0-9a-f]{40}(?![0-9a-f])"
     rb"|pdl_(?:live|sdbx)_apikey_[A-Za-z0-9_-]{20,})"
     rb"|access_token\$(?:production|sandbox)\$"
@@ -1624,6 +1638,21 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|https://chat\.googleapis\.com/v1/spaces/"
     rb"[A-Za-z0-9_-]+/messages\?key=[A-Za-z0-9_-]{10,}"
     rb"&token=[A-Za-z0-9_-]{10,}"
+    # Payment-access tokens (see above). Minimum lengths sit
+    # at or just under the issuers' own, so a short prefix
+    # mention in prose does not match but a real token does;
+    # the public/encryption counterparts do not match either.
+    rb"|(?<![A-Za-z0-9_])(?:A21AA[A-Za-z0-9_-]{50,}"
+    rb"|FLWSECK(?:_TEST)?-[A-Za-z0-9]{20,}(?:-[A-Za-z0-9])?"
+    rb"|FLWSECK_TEST[0-9a-fA-F]{12}(?![0-9a-fA-F])"
+    rb"|(?:live|test)_[A-Za-z0-9]{30,}"
+    rb"|access_[A-Za-z0-9]{40,}"
+    rb"|ak_(?:live|test)_[A-Za-z0-9]{14,}"
+    rb"|sk_(?:sbox_)?[A-Za-z0-9]{26}(?![A-Za-z0-9])"
+    rb"|sek_[A-Za-z0-9+/=_-]{20,})"
+    rb"|(?:APP_USR|TEST)-[0-9]{6,}-[0-9]{6}"
+    rb"-[A-Za-z0-9]{16,}-[0-9]+"
+    rb"|\$aact_(?:prod|hmlg)_[A-Za-z0-9_-]{16,}"
 )
 
 

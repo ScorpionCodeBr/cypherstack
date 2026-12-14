@@ -217,9 +217,18 @@ access token, a realtime-messaging secret key — its
 publish/subscribe counterparts still ship — a file-sync
 access token, a content-platform personal access token, a
 social access token, a push-notification server key, or a
-team or group chat webhook URL), or a connection-string
-password (a database, queue, or directory URL carrying
-its password inline under the remaining common schemes,
+team or group chat webhook URL), or a payment-access token
+under its issuer's distinctive prefix or shape (a test-mode
+payment secret or restricted key beside the live one, a
+wallet OAuth access token, a point-of-sale personal access
+token, a gateway secret or encryption key — its public key
+still ships — a profile API key or organization access
+token, a marketplace access token, a billing API key, a
+legacy gateway API key, a checkout secret key — its public
+key still ships — or a checkout session secret), or a
+connection-string password (a database, queue, or
+directory URL carrying its password inline under the
+remaining common schemes,
 or the labelled password segment of a semicolon
 connection string or a JDBC query string — passwordless
 URLs and empty or masked values still ship) — pasted into an

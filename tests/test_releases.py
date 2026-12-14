@@ -4530,3 +4530,76 @@ def test_operator_messaging_credentials_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_payment_access_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Payment-access tokens refuse wherever pasted.
+
+    Regression: the content scan knew the operator/messaging
+    credentials, but a test-mode payment secret/restricted
+    key beside the live one, a wallet OAuth access token, a
+    point-of-sale personal access token, a gateway secret or
+    encryption key, a profile API key or organization access
+    token, a marketplace access token, a billing API key, a
+    legacy gateway API key, a checkout secret key, or a
+    checkout session secret pasted into ``docs/notes.md``
+    collected, hashed, and would have shipped inside the
+    signed release. Short prefix mentions and the
+    public/encryption counterparts still ship. Tokens are
+    built by concatenation so this shipped test file does
+    not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "pk_live_" + "A1" * 16,
+        "pk_test_" + "A1" * 16,
+        "pk_sbox_" + "A1" * 16,
+        "FLWPUBK-" + "A1" * 16 + "-X",
+        "FLWPUBK_TEST-" + "a1" * 16 + "-X",
+        "ek_test_" + "a1" * 10,
+        "APP_USR-" + "short",
+        "$aact_prod_" + "short",
+        "live_" + "short",
+        "test_" + "short",
+        "access_" + "short",
+        "A21AA" + "short",
+        "sq0idp-" + "short",
+        "sk_sbox_" + "short",
+        "sek_" + "short",
+        "ak_test_" + "short",
+        "payment-access design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "sk_test_" + "A1" * 16,
+        "rk_test_" + "A1" * 16,
+        "A21AA" + "A1" * 40,
+        "sq0idp-" + "A1" * 16,
+        "FLWSECK-" + "A1" * 16 + "-X",
+        "FLWSECK_TEST-" + "a1" * 16 + "-X",
+        "FLWSECK_TEST" + "a1b2c3d4e5f6",
+        "live_" + "A1" * 15,
+        "test_" + "A1" * 15,
+        "access_" + "A1" * 20,
+        "APP_USR-1585551492-030918-" + "a1" * 16 + "-2880736",
+        "TEST-1585551492-030918-" + "a1" * 16 + "-2880736",
+        "$aact_prod_" + "A1" * 20,
+        "$aact_hmlg_" + "A1" * 20,
+        "ak_live_" + "a1" * 10,
+        "ak_test_" + "a1" * 10,
+        "sk_" + "A1" * 13,
+        "sk_sbox_" + "A1" * 13,
+        "sek_" + "A1" * 20,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

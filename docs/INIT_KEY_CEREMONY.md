@@ -213,7 +213,14 @@ What happens:
   secret key, a file-sync access token, a
   content-platform personal access token, a social
   access token, a push-notification server key, or a
-  team/group chat webhook URL; a connection-string password
+  team/group chat webhook URL; a payment-access token
+  — a test-mode payment secret/restricted key, a wallet
+  OAuth access token, a point-of-sale personal access
+  token, a gateway secret/encryption key, a profile API
+  key or organization access token, a marketplace access
+  token, a billing API key, a legacy gateway API key, a
+  checkout secret key, or a checkout session secret; a
+  connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped
