@@ -4018,3 +4018,62 @@ def test_payment_commerce_secrets_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the secret.
         assert token not in str(exc.value)
+
+
+def test_developer_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Developer-service prefixed tokens refuse wherever pasted.
+
+    Regression: the content scan knew the SaaS, platform, and
+    payment tokens, but a model-hosting or mail-service API
+    key, a database-platform token, a code-analysis or
+    code-search token, a spreadsheet-service personal access
+    token, a notes-workspace legacy integration secret, or an
+    analytics personal API key pasted into ``docs/notes.md``
+    collected, hashed, and would have shipped inside the
+    signed release — the database password alone hands its
+    holder the maintainer's database. Short prefix mentions,
+    a non-hex code-analysis body, and the analytics public
+    project key still ship. Tokens are built by concatenation
+    so this shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "r8_" + "short",
+        "re_" + "short",
+        "pscale_tkn_" + "short",
+        "pscale_pw_" + "short",
+        "squ_" + "g" * 40,
+        "sgp_" + "short",
+        "pat" + "A" * 14 + "." + "g" * 64,
+        "secret_" + "short",
+        "phc_" + "A" * 43,
+        "developer-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "r8_" + "A" * 37,
+        "re_" + "A" * 32,
+        "pscale_tkn_" + "A" * 30,
+        "pscale_pw_" + "A" * 30,
+        "pscale_oauth_" + "A" * 30,
+        "squ_" + "a" * 40,
+        "sqa_" + "a" * 40,
+        "sqp_" + "a" * 40,
+        "sgp_" + "a" * 40,
+        "sgp_local_" + "a" * 40,
+        "pat" + "A" * 14 + "." + "a" * 64,
+        "secret_" + "A" * 43,
+        "phx_" + "A" * 43,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

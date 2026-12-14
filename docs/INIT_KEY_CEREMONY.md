@@ -192,7 +192,10 @@ What happens:
   credential token — GitHub, GitLab, npm, PyPI, Slack, AWS,
   Google, live payment, Tailscale; a payment/commerce secret
   — webhook signing, point-of-sale, shop consumer,
-  billing-platform, or gateway) in a shipped
+  billing-platform, or gateway; a developer-service token —
+  model-hosting, mail-service, database-platform,
+  code-analysis, code-search, spreadsheet-service,
+  notes-workspace legacy, or analytics personal) in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —

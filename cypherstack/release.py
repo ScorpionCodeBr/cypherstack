@@ -1310,7 +1310,16 @@ def sha256_file(path: Path) -> str:
 # beside the live payment key above, a point-of-sale access
 # token or application secret, a shop consumer key or secret
 # in its fixed hex shape, a billing-platform API key, and a
-# gateway access token in its dollar-delimited shape. Their name checks
+# gateway access token in its dollar-delimited shape — and the
+# developer-service tokens pasted the same way under their
+# issuers' distinctive prefixes: a model-hosting or mail-service
+# API key, a database-platform token/password/OAuth token, a
+# code-analysis token in its fixed hex shape, a code-search
+# access token, a spreadsheet-service personal access token in
+# its dotted fixed shape, a notes-workspace legacy integration
+# secret beside the current one above, and an analytics
+# personal API key (its public project key does not match).
+# Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
@@ -1435,6 +1444,21 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|pdl_(?:live|sdbx)_apikey_[A-Za-z0-9_-]{20,})"
     rb"|access_token\$(?:production|sandbox)\$"
     rb"[A-Za-z0-9]{8,}\$[A-Za-z0-9]{16,}"
+    # Developer-service tokens (see above). Minimum lengths sit
+    # at or just under the issuers' own, so a short prefix
+    # mention in prose does not match but a real token does;
+    # the code-analysis body and the spreadsheet token's dotted
+    # suffix are fixed-length hex, so a non-hex body of the
+    # same length does not match either.
+    rb"|(?<![A-Za-z0-9_])(?:r8_[A-Za-z0-9]{30,}"
+    rb"|re_[A-Za-z0-9]{24,}"
+    rb"|pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_-]{20,}"
+    rb"|sq[apu]_[0-9a-f]{32,}"
+    rb"|sgp_(?:local_)?[0-9a-f]{16,}(?:_[0-9a-f]{16,})?"
+    rb"|secret_[A-Za-z0-9]{40,}"
+    rb"|phx_[A-Za-z0-9]{30,})"
+    rb"|(?<![A-Za-z0-9])pat[A-Za-z0-9]{14}\.[0-9a-f]{64}"
+    rb"(?![0-9a-f])"
 )
 
 

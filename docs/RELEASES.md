@@ -182,7 +182,13 @@ service, forge runner/deploy, or notes-workspace token), or a
 payment/commerce secret under its issuer's distinctive prefix
 (a webhook signing secret, a point-of-sale access token or
 application secret, a shop consumer key or secret, a
-billing-platform API key, a gateway access token) — pasted into an
+billing-platform API key, a gateway access token), or a
+developer-service token under its issuer's distinctive prefix
+(a model-hosting or mail-service API key, a database-platform
+token, a code-analysis or code-search token, a
+spreadsheet-service personal access token, a notes-workspace
+legacy integration secret, an analytics personal API key —
+its public project key still ships) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,
