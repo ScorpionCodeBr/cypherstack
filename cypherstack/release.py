@@ -110,6 +110,9 @@ SECRET_SUFFIXES = (
     ".keytab",
     ".jwk",
     ".pkcs12",
+    ".1pux",
+    ".agilekeychain",
+    ".opvault",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -147,6 +150,36 @@ SECRET_NAMES = {
     "pg_service.conf",
     ".s3cfg",
     "rclone.conf",
+    # Shell/REPL/database histories (commands as typed, tokens and
+    # passwords included), the client configs that carry basic-auth
+    # credentials by design, and the browser credential stores
+    # (saved logins, session cookies, autofill) other tooling
+    # writes under exact names.
+    ".bash_history",
+    ".zsh_history",
+    ".sh_history",
+    ".ash_history",
+    ".ksh_history",
+    ".fish_history",
+    "fish_history",
+    ".python_history",
+    ".node_repl_history",
+    ".irb_history",
+    ".pry_history",
+    ".psql_history",
+    ".mysql_history",
+    ".rediscli_history",
+    ".mongosh_history",
+    ".sqlite_history",
+    ".curlrc",
+    ".wgetrc",
+    ".dockercfg",
+    "key4.db",
+    "logins.json",
+    "signons.sqlite",
+    "cookies.sqlite",
+    "login data",
+    "web data",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -193,6 +226,12 @@ SECRET_WORD_PAIRS = {
     ("service", "account"),
     ("bearer", "token"),
     ("session", "token"),
+    # Password-manager exports are the whole vault in one file,
+    # usually plaintext CSV/JSON under exactly these names.
+    ("bitwarden", "export"),
+    ("lastpass", "export"),
+    ("keepass", "export"),
+    ("1password", "export"),
 }
 # Plurals count exactly like singulars: the single words above
 # already carry both forms (credentials, secrets, passwords), but
@@ -337,7 +376,22 @@ def _looks_like_secret(name: str) -> bool:
     the dotless spellings ``pgpass.conf``, ``vault-token.txt``,
     ``mylogin.cnf``, ``s3cfg.ini``, and ``prod.npmrc``.
     ``dummy.cnf``, ``oauth.json``, ``ssh-design.md``, and
-    ``docker-design.md`` stay innocent.
+    ``docker-design.md`` stay innocent. So do the credential
+    stores that are not key files at all: shell/REPL/database
+    histories (``.bash_history``, ``.zsh_history``,
+    ``.python_history``, ``.psql_history`` — commands as typed,
+    tokens and passwords included), the client configs carrying
+    basic-auth credentials by design (``.curlrc``, ``.wgetrc``,
+    ``.dockercfg``), browser credential stores (``key4.db`` +
+    ``logins.json``, ``cookies.sqlite``, Chrome's ``Login Data``
+    / ``Web Data``), and password-manager exports — the whole
+    vault in one usually-plaintext file (``bitwarden_export`` /
+    ``lastpass-export`` / ``keepass_export`` /
+    ``1password_export``, and the ``.1pux`` / ``.agilekeychain``
+    / ``.opvault`` containers) — all collected and would have
+    shipped. ``history-design.md``, ``browser-history.md``,
+    ``export-guide.md``, ``login-design.md``, ``curl-design.md``,
+    and ``bitwarden-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (

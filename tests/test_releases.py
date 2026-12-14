@@ -2456,6 +2456,73 @@ def test_collect_refuses_cloud_credential_directories(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_histories_and_credential_stores(
+    tmp_path: Path,
+) -> None:
+    """Histories, browser stores, and vault exports must refuse.
+
+    Regression: key files and credential configs refused, but the
+    credential stores that are not key files collected and would
+    have shipped — shell/REPL/database histories (commands as
+    typed, tokens included), ``.curlrc``/``.wgetrc``/``.dockercfg``
+    basic-auth configs, browser credential stores (``key4.db``,
+    ``logins.json``, ``cookies.sqlite``, ``Login Data``), and
+    password-manager exports, the whole vault in one
+    usually-plaintext file. Innocent neighbours
+    (``history-design.md``, ``browser-history.md``,
+    ``export-guide.md``, ``login-design.md``, ``curl-design.md``,
+    ``bitwarden-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/history-design.md",
+        "docs/browser-history.md",
+        "docs/export-guide.md",
+        "docs/login-design.md",
+        "docs/curl-design.md",
+        "docs/bitwarden-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/history-design.md",
+        "docs/browser-history.md",
+        "docs/export-guide.md",
+        "docs/login-design.md",
+        "docs/curl-design.md",
+        "docs/bitwarden-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/.bash_history",
+        "docs/.zsh_history",
+        "scripts/.python_history",
+        "docs/.psql_history",
+        "scripts/my_bash_history_backup",
+        "docs/.curlrc",
+        "scripts/.wgetrc",
+        "docs/.dockercfg",
+        "docs/key4.db",
+        "scripts/logins.json",
+        "docs/cookies.sqlite",
+        "scripts/Login Data",
+        "docs/bitwarden_export_2026.json",
+        "scripts/lastpass-export.csv",
+        "docs/keepass_export.xml",
+        "scripts/1password_export.csv",
+        "docs/vault.1pux",
+        "scripts/vault.agilekeychain",
+        "docs/vault.opvault",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
     """An armored private-key block refuses wherever it is pasted.
 
