@@ -89,7 +89,14 @@ credential store (`.gemrc`, `.yarnrc`, `clouds.yaml`,
 `*.keyring`), a binary key/wallet container (`*.pk8`/
 `*.pkcs8` PKCS#8 private keys, `*.jceks`/`*.bks` keystores,
 a KDE `*.kwl` wallet — binary, so no content scan can see
-them), any symlink, or any hard
+them), an account rc file that holds passwords or tokens by
+design (the mail clients `.fetchmailrc`, `.msmtprc`,
+`.mbsyncrc`, `.offlineimaprc`, `.esmtprc`, `.muttrc`,
+Alpine's `.pine-passfile`, `.mcabberrc`, `.megarc`, and the
+token rc files `.databrickscfg`, `.sentryclirc`,
+`.coveralls.yml`) or a chat-client directory whose generic
+inner names hold server passwords (`.irssi`, `.weechat`,
+`.hexchat`, `.purple`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

@@ -241,6 +241,38 @@ SECRET_NAMES = {
     ".jfrog",
     ".glab-cli",
     ".m2",
+    # Account rc files that hold passwords or tokens by design,
+    # beside ``.curlrc``/``.wgetrc``/``.gemrc`` above: the mail
+    # clients fetchmail (``.fetchmailrc`` server passwords),
+    # msmtp (``.msmtprc``), mbsync (``.mbsyncrc`` ``Pass``),
+    # OfflineIMAP (``.offlineimaprc``), esmtp (``.esmtprc``),
+    # and mutt (``.muttrc`` ``imap_pass``/``smtp_pass``),
+    # Alpine's saved-password ``.pine-passfile``, the XMPP
+    # client mcabber (``.mcabberrc`` account password),
+    # megatools (``.megarc`` account password), and the token
+    # rc files Databricks (``.databrickscfg``), Sentry
+    # (``.sentryclirc``), and Coveralls (``.coveralls.yml``
+    # ``repo_token``). The chat-client directories beside them
+    # hold the same material under generic inner names:
+    # ``.irssi``/``.weechat``/``.hexchat`` (server and SASL
+    # passwords) and Pidgin's ``.purple`` (``accounts.xml``
+    # passwords in plaintext).
+    ".fetchmailrc",
+    ".msmtprc",
+    ".mbsyncrc",
+    ".offlineimaprc",
+    ".esmtprc",
+    ".muttrc",
+    ".pine-passfile",
+    ".mcabberrc",
+    ".megarc",
+    ".databrickscfg",
+    ".sentryclirc",
+    ".coveralls.yml",
+    ".irssi",
+    ".weechat",
+    ".hexchat",
+    ".purple",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -368,7 +400,11 @@ SECRET_WORDS |= {
 # ship, so ``ssh``/``aws``/``azure``/``docker``/``kube``/
 # ``boto``/``dbt``/``fly``/``railway``/``jfrog``/``glab-cli``/
 # ``m2`` are not embedded stems — only the exact dotted
-# directory names (and their backups) refuse. The boundary rule keeps
+# directory names (and their backups) refuse. The chat-client
+# directories follow the same rule: ``irssi.md``/
+# ``weechat.md``/``hexchat.md``/``purple.md`` are topics, so
+# ``irssi``/``weechat``/``hexchat``/``purple`` are not
+# embedded stems either. The boundary rule keeps
 # ``dummy.cnf`` (``my.cnf`` preceded by a letter) and
 # ``oauth.json`` (``auth.json`` preceded by a letter) innocent.
 # A bare word stem (``npmrc``, ``pgpass``) counts only at the
@@ -393,6 +429,10 @@ _EMBEDDED_SECRET_NAMES = SECRET_NAMES | {
         "jfrog",
         "glab-cli",
         "m2",
+        "irssi",
+        "weechat",
+        "hexchat",
+        "purple",
     }
 }
 
@@ -563,7 +603,22 @@ def _looks_like_secret(name: str) -> bool:
     Java/BouncyCastle keystores ``*.jceks``/``*.bks``, and a
     KDE KWallet ``*.kwl`` — whose binary contents the
     armored-block scan cannot see. ``pk8-design.md`` stays
-    innocent.
+    innocent. So do the account rc files that hold passwords
+    or tokens by design beside ``.curlrc``/``.wgetrc``/
+    ``.gemrc`` — the mail clients ``.fetchmailrc``,
+    ``.msmtprc``, ``.mbsyncrc``, ``.offlineimaprc``,
+    ``.esmtprc``, and ``.muttrc``, Alpine's
+    ``.pine-passfile``, the XMPP client ``.mcabberrc``,
+    megatools' ``.megarc``, and the token rc files
+    ``.databrickscfg``, ``.sentryclirc``, and
+    ``.coveralls.yml`` — and the chat-client directories
+    ``.irssi``/``.weechat``/``.hexchat``/``.purple``, whose
+    generic inner names hold server passwords; all collected
+    and would have shipped. ``fetchmail-design.md``,
+    ``mutt-design.md``, ``irssi.md``, ``weechat.md``,
+    ``purple.md``, ``sentry-design.md``,
+    ``databricks-design.md``, and ``coveralls-design.md``
+    stay innocent.
     """
     lowered = name.lower()
     if (

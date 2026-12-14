@@ -2826,6 +2826,73 @@ def test_collect_refuses_binary_key_containers(
         planted.unlink()
 
 
+def test_collect_refuses_account_rc_files_and_chat_dirs(
+    tmp_path: Path,
+) -> None:
+    """Account rc files and chat-client dirs must refuse.
+
+    Regression: ``.curlrc``/``.wgetrc``/``.gemrc`` refused,
+    but the account rc files beside them collected and would
+    have shipped — the mail clients ``.fetchmailrc``,
+    ``.msmtprc``, ``.mbsyncrc``, ``.offlineimaprc``,
+    ``.esmtprc``, and ``.muttrc`` (server passwords by
+    design), Alpine's ``.pine-passfile``, the XMPP client
+    ``.mcabberrc``, megatools' ``.megarc``, and the token rc
+    files ``.databrickscfg``, ``.sentryclirc``, and
+    ``.coveralls.yml`` — as did the chat-client directories
+    ``.irssi``/``.weechat``/``.hexchat``/``.purple``, whose
+    generic inner names hold server passwords. Innocent
+    neighbours (``fetchmail-design.md``, ``mutt-design.md``,
+    ``irssi.md``, ``weechat.md``, ``purple.md``,
+    ``sentry-design.md``, ``databricks-design.md``,
+    ``coveralls-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/fetchmail-design.md",
+        "docs/mutt-design.md",
+        "docs/irssi.md",
+        "docs/weechat.md",
+        "docs/purple.md",
+        "docs/sentry-design.md",
+        "docs/databricks-design.md",
+        "docs/coveralls-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.fetchmailrc",
+        "scripts/my-fetchmailrc",
+        "docs/.msmtprc",
+        "docs/.mbsyncrc",
+        "scripts/.offlineimaprc",
+        "docs/.esmtprc",
+        "docs/.muttrc",
+        "scripts/.pine-passfile",
+        "docs/.mcabberrc",
+        "docs/.megarc",
+        "scripts/.databrickscfg",
+        "docs/.sentryclirc",
+        "docs/.coveralls.yml",
+        "docs/.irssi/config",
+        "scripts/.weechat/sec.conf",
+        "docs/.hexchat/servlist.conf",
+        "scripts/.purple/accounts.xml",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name.startswith("."):
+            planted.parent.rmdir()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:
