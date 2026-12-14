@@ -86,7 +86,10 @@ credential store (`.gemrc`, `.yarnrc`, `clouds.yaml`,
 `.ovh.conf`, `.linode-cli`, `firebase-tools.json`,
 `settings-security.xml`, a `.dbt`/`.fly`/`.railway`/
 `.jfrog`/`.glab-cli`/`.m2` directory, or a GNOME
-`*.keyring`), any symlink, or any hard
+`*.keyring`), a binary key/wallet container (`*.pk8`/
+`*.pkcs8` PKCS#8 private keys, `*.jceks`/`*.bks` keystores,
+a KDE `*.kwl` wallet — binary, so no content scan can see
+them), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

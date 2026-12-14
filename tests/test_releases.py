@@ -2782,6 +2782,50 @@ def test_collect_refuses_plural_secret_words(
             planted.parent.rmdir()
 
 
+
+def test_collect_refuses_binary_key_containers(
+    tmp_path: Path,
+) -> None:
+    """Binary key/wallet containers must refuse by suffix.
+
+    Regression: ``*.p8``, ``*.jks``/``*.keystore``, and a GNOME
+    ``*.keyring`` refused, but the binary containers beside them
+    collected and would have shipped — a PKCS#8 private key
+    (``platform.pk8``, the Android platform signing key, and
+    ``*.pkcs8``), the Java/BouncyCastle keystores ``*.jceks``
+    and ``*.bks``, and a KDE KWallet ``*.kwl``, backups
+    included. Their contents are binary, so the armored-block
+    content scan cannot see them; the suffix is the only
+    signal. Innocent neighbours (``pk8-design.md``,
+    ``bks-guide.md``, ``kwl-notes.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/pk8-design.md",
+        "docs/bks-guide.md",
+        "docs/kwl-notes.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/platform.pk8",
+        "scripts/signing.pkcs8",
+        "docs/store.jceks",
+        "scripts/store.bks",
+        "docs/kdewallet.kwl",
+        "scripts/platform.pk8.bak",
+    ):
+        planted = tmp_path / relative
+        planted.write_bytes(b"\x00binary\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

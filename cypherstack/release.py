@@ -114,6 +114,19 @@ SECRET_SUFFIXES = (
     ".agilekeychain",
     ".opvault",
     ".keyring",
+    # Binary key/wallet containers beside the ones above: a
+    # PKCS#8 private key (``.pk8`` — the Android platform signing
+    # key — and ``.pkcs8``) beside Apple's ``.p8``, the Java and
+    # BouncyCastle keystores ``.jceks``/``.bks`` beside
+    # ``.jks``/``.keystore``, and a KDE KWallet ``.kwl`` beside
+    # the GNOME ``.keyring``. Their contents are binary, so the
+    # armored-block content scan cannot see them; the suffix is
+    # the only signal, and backups refuse via the mid-name check.
+    ".pk8",
+    ".pkcs8",
+    ".jceks",
+    ".bks",
+    ".kwl",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -544,7 +557,13 @@ def _looks_like_secret(name: str) -> bool:
     ``kubeconfigs``, ``netrcs``, ``gnupgs``, and the GNOME
     ``keyrings`` directory — which collected while their
     singulars refused, because only some plurals were listed by
-    hand. ``keyring-design.md`` stays innocent.
+    hand. ``keyring-design.md`` stays innocent. So do the
+    binary key/wallet containers beside the listed ones — a
+    PKCS#8 private key (``platform.pk8`` / ``*.pkcs8``), the
+    Java/BouncyCastle keystores ``*.jceks``/``*.bks``, and a
+    KDE KWallet ``*.kwl`` — whose binary contents the
+    armored-block scan cannot see. ``pk8-design.md`` stays
+    innocent.
     """
     lowered = name.lower()
     if (
