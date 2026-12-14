@@ -2658,6 +2658,72 @@ def test_collect_refuses_cli_credential_stores(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_job_named_keys_tokens_and_backup_codes(
+    tmp_path: Path,
+) -> None:
+    """Keys/tokens named for their job must refuse.
+
+    Regression: ``private_key.txt`` and ``access_token.txt``
+    refused, but the same secrets named for their job collected
+    and would have shipped — a ``deploy_key`` (an SSH private
+    key), ``encryption_key``/``hmac_key``/``master_key``, a
+    ``github_token``/``gitlab_token``/``ci_token``/
+    ``npm_token``/``pypi_token``/``bot_token`` saved under the
+    service it unlocks, ``backup_codes`` (the one-time codes
+    that bypass a second factor), and ``vault_pass`` (the
+    Ansible vault password file), in delimited, camelCase, and
+    concatenated spellings. Innocent neighbours
+    (``deploy-design.md``, ``encryption-design.md``,
+    ``master-design.md``, ``github-design.md``,
+    ``backup-design.md``, ``vault-design.md``,
+    ``token-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/deploy-design.md",
+        "docs/encryption-design.md",
+        "docs/master-design.md",
+        "docs/github-design.md",
+        "docs/backup-design.md",
+        "docs/vault-design.md",
+        "docs/token-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/deploy_key",
+        "scripts/deploy-key.txt",
+        "docs/deployKey.txt",
+        "docs/encryption-key.txt",
+        "scripts/hmac_key.txt",
+        "docs/master-key.txt",
+        "docs/github-token.txt",
+        "scripts/gitlab_token.txt",
+        "docs/ci-token.txt",
+        "scripts/npm-token.txt",
+        "docs/pypi-token.txt",
+        "scripts/bot_token.txt",
+        "docs/backup-codes.txt",
+        "scripts/backup_codes.txt",
+        "docs/backupCodes.txt",
+        "scripts/vault_pass.txt",
+        "docs/vaultpass.txt",
+        "docs/deploy_keys/config",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name == "deploy_keys":
+            planted.parent.rmdir()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

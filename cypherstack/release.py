@@ -286,6 +286,27 @@ SECRET_WORD_PAIRS = {
     # cached bearer tokens by name.
     ("firebase", "adminsdk"),
     ("token", "cache"),
+    # Keys and tokens named for their job rather than their kind:
+    # a ``deploy_key`` is an SSH private key, an
+    # ``encryption_key``/``hmac_key``/``master_key`` is the
+    # secret itself, and a ``github_token``/``gitlab_token``/
+    # ``ci_token``/``npm_token``/``pypi_token``/``bot_token`` is
+    # a bearer credential saved under the service it unlocks.
+    # ``backup_codes`` are the one-time codes that bypass a
+    # second factor, and ``vault_pass`` is the Ansible vault
+    # password file by convention.
+    ("deploy", "key"),
+    ("encryption", "key"),
+    ("hmac", "key"),
+    ("master", "key"),
+    ("github", "token"),
+    ("gitlab", "token"),
+    ("ci", "token"),
+    ("npm", "token"),
+    ("pypi", "token"),
+    ("bot", "token"),
+    ("backup", "code"),
+    ("vault", "pass"),
 }
 # Plurals count exactly like singulars: the single words above
 # already carry both forms (credentials, secrets, passwords), but
@@ -489,7 +510,19 @@ def _looks_like_secret(name: str) -> bool:
     ``railway.md``, ``fly-design.md``, ``dbt-design.md``,
     ``m2-design.md``, ``keyring-design.md``,
     ``settings-design.md``, ``linode-design.md``, and
-    ``ovh-design.md`` stay innocent.
+    ``ovh-design.md`` stay innocent. So do keys and tokens named
+    for their job rather than their kind — a ``deploy_key`` (an
+    SSH private key), ``encryption_key``/``hmac_key``/
+    ``master_key``, a ``github_token``/``gitlab_token``/
+    ``ci_token``/``npm_token``/``pypi_token``/``bot_token``
+    saved under the service it unlocks, ``backup_codes`` (the
+    one-time codes that bypass a second factor), and
+    ``vault_pass`` (the Ansible vault password file) — all
+    collected and would have shipped while ``private_key.txt``
+    and ``access_token.txt`` refused. ``deploy-design.md``,
+    ``encryption-design.md``, ``master-design.md``,
+    ``github-design.md``, ``backup-design.md``, and
+    ``vault-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
