@@ -165,7 +165,12 @@ by its label), a signify/minisign or Tor onion-service secret key
 (named only by its comment/header line), or a prefixed credential
 token (GitHub classic/fine-grained, GitLab, npm, PyPI, Slack, an
 AWS access-key ID, a Google API key, a live payment
-secret/restricted key, a Tailscale auth/API key) — pasted into an
+secret/restricted key, a Tailscale auth/API key), a service
+credential (a chat bot token, a mail API key, an AI `sk-` key, a
+`dop_v1_` cloud token, a labelled storage/shared-access key, a
+database URL with its password inline), or a bearer credential
+(a Discord/Slack webhook URL, an Authorization Bearer/Basic
+header, a JSON Web Token) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,

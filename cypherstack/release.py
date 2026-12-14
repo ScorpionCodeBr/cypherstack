@@ -1284,7 +1284,14 @@ def sha256_file(path: Path) -> str:
 # connection-string line (bare base64 until the label names it,
 # like the WireGuard line), and a database connection URL
 # carrying its password inline (the passwordless and user-only
-# spellings do not match). Their name checks
+# spellings do not match) — and the bearer credentials pasted
+# the same way: a chat webhook URL (its path token is the whole
+# credential; anyone holding the URL can post as the webhook),
+# an ``Authorization`` header carrying a Bearer or Basic
+# credential (a placeholder such as ``<token>`` does not match),
+# and a JSON Web Token in its three dotted segments (the first
+# two are JSON objects, so both start with the same base64url
+# prefix; a single segment does not match). Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
@@ -1355,6 +1362,17 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])"
     rb"|(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb"
     rb"|rediss?|amqps?)://[^\s/:@]+:[^\s/@]+@"
+    # Bearer credentials (see above). The webhook token and the
+    # header credential are the secret; the JWT shape is fixed
+    # by its JSON header/payload prefixes and signature segment.
+    rb"|https://(?:canary\.|ptb\.)?discord(?:app)?\.com"
+    rb"/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,}"
+    rb"|https://hooks\.slack\.com/services/"
+    rb"T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{24}"
+    rb"|(?i:Authorization[ \t]*:[ \t]*(?:Bearer|Basic))"
+    rb"[ \t]+[A-Za-z0-9._~+/=-]{20,}"
+    rb"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}"
+    rb"\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}"
 )
 
 

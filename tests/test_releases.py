@@ -3615,6 +3615,63 @@ def test_service_credentials_refuse_by_content(tmp_path: Path) -> None:
         assert token not in str(exc.value)
 
 
+def test_bearer_credentials_refuse_by_content(tmp_path: Path) -> None:
+    """Webhook URLs, Authorization headers, and JWTs refuse.
+
+    Regression: the content scan knew prefixed tokens and
+    passworded database URLs, but a chat webhook URL (whose
+    path token is the whole credential), an ``Authorization``
+    Bearer/Basic header, or a JSON Web Token pasted into
+    ``docs/notes.md`` collected, hashed, and would have shipped
+    inside the signed release. Placeholders, short mentions,
+    and a single JWT segment still ship. Tokens are built by
+    concatenation so this shipped test file does not itself
+    carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "https://discord.com/api/webhooks/" + "<id>/<token>",
+        "https://hooks.slack.com/services/" + "T000/B000/short",
+        "Authorization: Bearer " + "<token>",
+        "Authorization: Basic " + "short",
+        "eyJ" + "a" * 20,
+        "webhook-design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "https://discord.com/api/webhooks/"
+        + "123456789012345678"
+        + "/"
+        + "A" * 68,
+        "https://canary.discordapp.com/api/webhooks/"
+        + "123456789012345678"
+        + "/"
+        + "A" * 68,
+        "https://hooks.slack.com/services/"
+        + "T"
+        + "A" * 8
+        + "/B"
+        + "B" * 8
+        + "/"
+        + "C" * 24,
+        "Authorization: Bearer " + "A" * 40,
+        "authorization: basic " + "QWxhZGRpbjpvcGVuIHNlc2FtZQ==".replace(
+            " ", ""
+        ),
+        "eyJ" + "a" * 20 + ".eyJ" + "b" * 20 + "." + "c" * 43,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
+
+
 def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
     """A recognizable key named into a path refuses, redacted.
 
