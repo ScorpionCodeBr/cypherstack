@@ -3490,3 +3490,50 @@ def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
         planted.unlink()
         if planted.parent.name.startswith(("nsec1",)):
             planted.parent.rmdir()
+
+
+def test_collect_refuses_other_ecosystem_signing_keys(
+    tmp_path: Path,
+) -> None:
+    """Other ecosystems' signing keys must refuse beside ``*.ppk``.
+
+    Regression: a PuTTY ``*.ppk`` and an Apple ``*.p8`` refused,
+    but the signing keys a maintainer of a signed release keeps
+    beside them collected and would have shipped — a
+    signify/minisign secret key ``<name>.sec`` beside its
+    ``<name>.pub``, a GPG revocation certificate
+    ``<fingerprint>.rev`` (whoever holds one can revoke the
+    release key), and the Android/Flutter ``key.properties``
+    holding the keystore passwords in plaintext. Innocent
+    neighbours (``sec-design.md``, ``rev-design.md``,
+    ``key-properties-guide.md``, ``properties-design.md``)
+    still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/sec-design.md",
+        "docs/rev-design.md",
+        "docs/key-properties-guide.md",
+        "docs/properties-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/release.sec",
+        "docs/release.sec.bak",
+        "scripts/minisign.sec",
+        "docs/revoke.rev",
+        "docs/release-key.rev.bak",
+        "docs/key.properties",
+        "docs/key.properties.bak",
+        "scripts/my-key.properties",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()

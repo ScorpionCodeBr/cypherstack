@@ -147,6 +147,18 @@ SECRET_SUFFIXES = (
     ".nmconnection",
     ".psk",
     ".8021x",
+    # Signing keys of other ecosystems beside the ``.ppk``/``.p8``
+    # above: a signify/minisign secret key is ``<name>.sec``
+    # beside its ``<name>.pub``, and a GPG revocation certificate
+    # is ``<fingerprint>.rev`` (in ``openpgp-revocs.d``) — whoever
+    # holds one can revoke the release key, so it is key material
+    # even though it cannot sign. Both are short text files whose
+    # contents carry no armored header the content scan knows, so
+    # the suffix is the only signal, and backups refuse via the
+    # mid-name check. The bare words are topics, so
+    # ``sec-design.md``/``rev-design.md`` still ship.
+    ".sec",
+    ".rev",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -386,6 +398,15 @@ SECRET_NAMES = {
     # exactly (``wpa_supplicant.conf`` and the per-interface
     # ``wpa_supplicant-wlan0.conf``), so it is a word pair below.
     "hostapd.conf",
+    # The Android/Flutter signing-properties file beside the
+    # ``*.jks``/``*.keystore`` suffixes above: ``key.properties``
+    # (in ``android/``) holds ``storePassword``/``keyPassword`` in
+    # plaintext by the platform's own documented convention, under
+    # a name no word rule sees (``key`` alone is a topic). Only
+    # the exact name — embedded at a boundary, and its backups —
+    # refuses, so ``key-properties-guide.md`` and
+    # ``properties-design.md`` still ship.
+    "key.properties",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -820,7 +841,15 @@ def _looks_like_secret(name: str) -> bool:
     have shipped. ``wifi-design.md``, ``network-design.md``,
     ``hostapd-design.md``, ``wpa-design.md``,
     ``psk-design.md``, and ``nmconnection-design.md`` stay
-    innocent.
+    innocent. So do the signing keys of other ecosystems beside
+    the ``.ppk``/``.p8`` containers — a signify/minisign secret
+    key ``<name>.sec``, a GPG revocation certificate
+    ``<fingerprint>.rev`` (whoever holds one can revoke the
+    release key), and the Android/Flutter ``key.properties``
+    holding the keystore passwords in plaintext — all collected
+    and would have shipped. ``sec-design.md``, ``rev-design.md``,
+    ``key-properties-guide.md``, and ``properties-design.md``
+    stay innocent.
     """
     lowered = name.lower()
     if (
