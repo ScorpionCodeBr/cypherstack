@@ -3672,6 +3672,58 @@ def test_bearer_credentials_refuse_by_content(tmp_path: Path) -> None:
         assert token not in str(exc.value)
 
 
+def test_saas_oauth_tokens_refuse_by_content(tmp_path: Path) -> None:
+    """SaaS/OAuth prefixed tokens refuse wherever pasted.
+
+    Regression: the content scan knew forge/registry/service/
+    bearer credentials, but a model-hub, issue-tracker,
+    storefront, design-tool, backend, AI-inference,
+    container-registry, or mail-service API token, or an OAuth
+    access token, client secret, or refresh token pasted into
+    ``docs/notes.md`` collected, hashed, and would have shipped
+    inside the signed release. Short prefix mentions still
+    ship. Tokens are built by concatenation so this shipped
+    test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "hf_" + "short",
+        "lin_api_" + "short",
+        "shpat_" + "short",
+        "ya29." + "short",
+        "GOCSPX-" + "short",
+        "1//0" + "short",
+        "oauth-design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "hf_" + "A" * 34,
+        "lin_api_" + "A" * 40,
+        "shpat_" + "a" * 32,
+        "shpca_" + "a" * 32,
+        "shppa_" + "a" * 32,
+        "shpss_" + "a" * 32,
+        "figd_" + "A" * 40,
+        "sbp_" + "a" * 40,
+        "gsk_" + "A" * 52,
+        "dckr_pat_" + "A" * 27,
+        "xkeysib-" + "a" * 64,
+        "ya29." + "A" * 40,
+        "GOCSPX-" + "A" * 28,
+        "1//0" + "A" * 40,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
+
+
 def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
     """A recognizable key named into a path refuses, redacted.
 

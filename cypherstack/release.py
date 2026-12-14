@@ -1291,7 +1291,12 @@ def sha256_file(path: Path) -> str:
 # credential (a placeholder such as ``<token>`` does not match),
 # and a JSON Web Token in its three dotted segments (the first
 # two are JSON objects, so both start with the same base64url
-# prefix; a single segment does not match). Their name checks
+# prefix; a single segment does not match) — and the SaaS/OAuth
+# tokens pasted the same way under their issuers' distinctive
+# prefixes: a model-hub, issue-tracker, storefront, design-tool,
+# backend, AI-inference, container-registry, or mail-service API
+# token, and an OAuth access token, client secret, or refresh
+# token (short prefix mentions do not match). Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
@@ -1373,6 +1378,20 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"[ \t]+[A-Za-z0-9._~+/=-]{20,}"
     rb"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}"
     rb"\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}"
+    # SaaS/OAuth tokens (see above). Minimum lengths sit at or
+    # just under the issuers' own, so a short prefix mention in
+    # prose does not match but a real token always does.
+    rb"|(?<![A-Za-z0-9_])(?:hf_[A-Za-z0-9]{34,}"
+    rb"|lin_api_[A-Za-z0-9]{40,}"
+    rb"|shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32,}"
+    rb"|figd_[A-Za-z0-9_-]{30,}"
+    rb"|sbp_[0-9a-f]{36,}"
+    rb"|gsk_[A-Za-z0-9]{48,}"
+    rb"|dckr_pat_[A-Za-z0-9_-]{20,}"
+    rb"|xkeysib-[A-Za-z0-9-]{40,}"
+    rb"|ya29\.[A-Za-z0-9_-]{20,}"
+    rb"|GOCSPX-[A-Za-z0-9_-]{20,})"
+    rb"|(?<![0-9/])1//0[A-Za-z0-9_-]{20,}"
 )
 
 
