@@ -4303,3 +4303,52 @@ def test_connection_string_passwords_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the password.
         assert secret not in str(exc.value)
+
+
+def test_long_credentials_crossing_scan_boundary_refuse(
+    tmp_path: Path,
+) -> None:
+    """Long credentials crossing the scan chunk boundary refuse.
+
+    Regression: the content scan streamed files in 1 MiB
+    chunks with a 512-byte overlap tail. Most patterns match
+    at their minimum length, but a JSON Web Token completes
+    only at its signature segment and a database URL only at
+    the ``@`` after the password, so either one with a
+    kilobyte-scale payload/password positioned across the
+    boundary matched in neither window — the first held no
+    complete structure and the tail had dropped the start —
+    and shipped inside the signed release. Innocent long
+    strings crossing the same boundary (a single JWT segment,
+    a passwordless URL with a long user name) still ship.
+    Strings are built by concatenation so this shipped test
+    file does not itself carry a credential.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    chunk = 1024 * 1024
+
+    def crossing(token: str) -> bytes:
+        # The token starts 1,000 bytes before the boundary, so
+        # its completing structure lands in the next chunk.
+        prefix = (b"word " * (chunk // 5))[: chunk - 1001]
+        return prefix + b"\n" + token.encode() + b"\n"
+
+    for innocent in (
+        "eyJ" + "b" * 2000,
+        "postgres://" + "a" * 2000 + "@db.example/app",
+    ):
+        notes.write_bytes(crossing(innocent))
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "eyJ" + "a" * 20 + ".eyJ" + "b" * 2000 + "." + "c" * 43,
+        "postgres://app:" + "s" * 2000 + "@db.example/app",
+    ):
+        notes.write_bytes(crossing(token))
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential.
+        assert token not in str(exc.value)

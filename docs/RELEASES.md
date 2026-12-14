@@ -215,7 +215,13 @@ so refusing does not re-publish it — the signing-side scan knows only
 the release key itself, so any other key would otherwise ship
 inside the signed release. Public counterparts still ship; a bare
 base64/DER/hex key with no header or distinctive prefix is not
-caught, and this is not a general secret scanner.
+caught, and this is not a general secret scanner. The content
+scan streams files with a 128 KiB overlap, so a long credential
+— a many-claim JSON Web Token, a long database-URL password —
+crossing a read boundary is still whole in one window; a single
+credential whose structure completes only more than 128 KiB
+after it starts could still escape if it crosses a boundary in
+that span.
 Treat a key found this way as exposed and rotate it.
 
 It writes `manifest.json` into the release directory: the version,

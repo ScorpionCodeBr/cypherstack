@@ -1548,24 +1548,42 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 )
 
 
+# The content scan reads in chunks and carries an overlap tail
+# into the next window. Most patterns match as soon as their
+# minimum length is present, so a long token starting well
+# before a boundary already matches in the first window; the
+# exceptions are the patterns whose structure completes only
+# after a long variable segment — a JSON Web Token (the
+# signature segment follows a payload that can run to
+# kilobytes of claims) and a database URL (the ``@`` follows
+# the password). With a 512-byte tail both escaped when that
+# segment crossed the boundary: the first window held no
+# complete match and the tail had already dropped the start.
+# A 128 KiB overlap keeps any credential up to that length
+# whole in one window. Honest limit: a single credential
+# whose structure completes only more than 128 KiB after it
+# starts could still escape if it crosses a boundary in that
+# span; no issuer mints one anywhere near that size.
+_SCAN_CHUNK_BYTES = 1024 * 1024
+_SCAN_OVERLAP_BYTES = 128 * 1024
+
+
 def _carries_private_key_block(path: Path) -> bool:
     """True if ``path`` contains recognizable private-key/credential material.
 
-    Streamed with an overlap tail, so a header straddling a chunk
-    boundary is still found and a large file is never loaded whole.
-    Raises ``OSError`` for an unreadable file: a file that cannot
-    be read cannot be cleared.
+    Streamed with an overlap tail (see ``_SCAN_OVERLAP_BYTES``),
+    so a credential straddling a chunk boundary is still found
+    and a large file is never loaded whole. Raises ``OSError``
+    for an unreadable file: a file that cannot be read cannot
+    be cleared.
     """
     tail = b""
     with open(path, "rb") as handle:
-        while chunk := handle.read(1024 * 1024):
+        while chunk := handle.read(_SCAN_CHUNK_BYTES):
             window = tail + chunk
             if _PRIVATE_KEY_BLOCK_RE.search(window):
                 return True
-            # Overlap covers the longest fixed-shape token
-            # (a fine-grained forge token, a long registry
-            # token) straddling the chunk boundary.
-            tail = window[-512:]
+            tail = window[-_SCAN_OVERLAP_BYTES:]
     return False
 
 

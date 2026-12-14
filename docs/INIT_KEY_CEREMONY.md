@@ -210,7 +210,9 @@ What happens:
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —
   rotate that key too. Public counterparts still
-  ship.
+  ship. The content scan streams files with a 128 KiB
+  overlap, so a long credential crossing a read boundary is
+  still caught.
 - Assembly refuses an incomplete tree (for example a missing
   `frontend/dist/` or `LICENSE`), a tree with names that would
   collide or be renamed on another filesystem (`docs/Readme.md`
