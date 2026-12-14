@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 313 tests, all passing. **No independent security review has been
+has 314 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -99,7 +99,12 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   `talosconfig`, `pip.conf`, `.yarnrc.yml`, `.condarc`,
   `nuget.config`), a pattern-named
   `<project>-firebase-adminsdk-<id>.json` service-account key
-  or an OAuth `token_cache`, any symlink, or
+  or an OAuth `token_cache`, a home-directory CLI
+  credential store (`.gemrc`, `.yarnrc`, `clouds.yaml`,
+  `.ovh.conf`, `.linode-cli`, `firebase-tools.json`,
+  `settings-security.xml`, a `.dbt`/`.fly`/`.railway`/
+  `.jfrog`/`.glab-cli`/`.m2` directory, or a GNOME
+  `*.keyring`), any symlink, or
   any hard link sits in a directory the release walks — a hard link
   under an innocent name *is* the file it names, so
   `docs/notes.md` hard-linked to the private release key would
@@ -348,10 +353,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-313 figure assumes all three are present.
+314 figure assumes all three are present.
 
 ```sh
-# Full test suite (313 tests; takes about a minute)
+# Full test suite (314 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

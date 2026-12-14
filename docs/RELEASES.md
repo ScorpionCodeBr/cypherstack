@@ -81,7 +81,12 @@ by design (`wp-config.php`, `.terraformrc`, `.authinfo`,
 `talosconfig`, `pip.conf`, `.yarnrc.yml`, `.condarc`,
 `nuget.config`), a pattern-named
 `<project>-firebase-adminsdk-<id>.json` service-account key
-or an OAuth `token_cache`, any symlink, or any hard
+or an OAuth `token_cache`, a home-directory CLI
+credential store (`.gemrc`, `.yarnrc`, `clouds.yaml`,
+`.ovh.conf`, `.linode-cli`, `firebase-tools.json`,
+`settings-security.xml`, a `.dbt`/`.fly`/`.railway`/
+`.jfrog`/`.glab-cli`/`.m2` directory, or a GNOME
+`*.keyring`), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

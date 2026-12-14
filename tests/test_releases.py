@@ -2588,6 +2588,76 @@ def test_collect_refuses_application_credential_configs(
         planted.unlink()
 
 
+def test_collect_refuses_cli_credential_stores(
+    tmp_path: Path,
+) -> None:
+    """Home-directory CLI credential stores must refuse.
+
+    Regression: application credential configs refused, but the
+    remaining CLI stores other tooling keeps under exact names
+    collected and would have shipped — RubyGems ``.gemrc``
+    (API key), classic Yarn ``.yarnrc``, OpenStack
+    ``clouds.yaml`` (cloud passwords), OVH ``.ovh.conf``,
+    Linode ``.linode-cli``, Firebase CLI
+    ``firebase-tools.json`` (OAuth tokens), Maven
+    ``settings-security.xml`` (master password), the
+    ``.dbt``/``.fly``/``.railway``/``.jfrog``/``.glab-cli``/
+    ``.m2`` credential directories beside ``.ssh``/``.aws``,
+    and a GNOME ``login.keyring``. Innocent neighbours
+    (``gemrc-guide.md``, ``cloud-design.md``, ``railway.md``,
+    ``fly-design.md``, ``dbt-design.md``, ``m2-design.md``,
+    ``keyring-design.md``, ``settings-design.md``,
+    ``linode-design.md``, ``ovh-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/gemrc-guide.md",
+        "docs/cloud-design.md",
+        "docs/railway.md",
+        "docs/fly-design.md",
+        "docs/dbt-design.md",
+        "docs/m2-design.md",
+        "docs/keyring-design.md",
+        "docs/settings-design.md",
+        "docs/linode-design.md",
+        "docs/ovh-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.gemrc",
+        "scripts/my-gemrc",
+        "docs/.yarnrc",
+        "docs/clouds.yaml",
+        "scripts/prod-clouds.yaml",
+        "docs/clouds.yaml.bak",
+        "docs/.ovh.conf",
+        "scripts/.linode-cli",
+        "docs/firebase-tools.json",
+        "scripts/settings-security.xml",
+        "docs/.dbt/profiles.yml",
+        "docs/.fly/config.yml",
+        "scripts/.railway/config.json",
+        "docs/.jfrog/config",
+        "scripts/.glab-cli/config.yml",
+        "docs/.m2/settings.xml",
+        "docs/login.keyring",
+        "scripts/default.keyring.bak",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name.startswith("."):
+            planted.parent.rmdir()
+
+
 def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
     """An armored private-key block refuses wherever it is pasted.
 

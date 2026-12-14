@@ -113,6 +113,7 @@ SECRET_SUFFIXES = (
     ".1pux",
     ".agilekeychain",
     ".opvault",
+    ".keyring",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -201,6 +202,32 @@ SECRET_NAMES = {
     ".condarc",
     "nuget.config",
     "msal_token_cache.json",
+    # Home-directory CLI credential stores under exact names,
+    # beside ``.ssh``/``.aws``/``.docker`` above: RubyGems
+    # ``.gemrc`` (API key), classic Yarn ``.yarnrc`` (registry
+    # auth, beside ``.yarnrc.yml``), OpenStack ``clouds.yaml``
+    # (cloud passwords), OVH ``.ovh.conf`` (application secret
+    # and consumer key), Linode ``.linode-cli`` (API token),
+    # Firebase CLI ``firebase-tools.json`` (OAuth tokens), Maven
+    # ``settings-security.xml`` (the master password that
+    # decrypts ``settings.xml``), and the credential
+    # directories dbt (``profiles.yml`` warehouse passwords),
+    # Fly.io/Railway/JFrog/glab (CLI auth tokens), and Maven
+    # ``.m2`` (``settings.xml`` server passwords). A GNOME
+    # ``*.keyring`` file is the desktop credential store itself.
+    ".gemrc",
+    ".yarnrc",
+    "clouds.yaml",
+    ".ovh.conf",
+    ".linode-cli",
+    "firebase-tools.json",
+    "settings-security.xml",
+    ".dbt",
+    ".fly",
+    ".railway",
+    ".jfrog",
+    ".glab-cli",
+    ".m2",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -287,8 +314,11 @@ SECRET_WORDS |= {
 # ``mylogin.cnf``, ``s3cfg.ini``, ``prod.npmrc``), except for the
 # credential directories, whose bare words name topics, not
 # stores: ``ssh-design.md``/``docker-design.md``/``kube-design.md``
-# must ship, so ``ssh``/``aws``/``azure``/``docker``/``kube``/
-# ``boto`` are not embedded stems. The boundary rule keeps
+# and ``railway.md``/``fly-design.md``/``dbt-design.md`` must
+# ship, so ``ssh``/``aws``/``azure``/``docker``/``kube``/
+# ``boto``/``dbt``/``fly``/``railway``/``jfrog``/``glab-cli``/
+# ``m2`` are not embedded stems — only the exact dotted
+# directory names (and their backups) refuse. The boundary rule keeps
 # ``dummy.cnf`` (``my.cnf`` preceded by a letter) and
 # ``oauth.json`` (``auth.json`` preceded by a letter) innocent.
 # A bare word stem (``npmrc``, ``pgpass``) counts only at the
@@ -300,7 +330,20 @@ _EMBEDDED_SECRET_NAMES = SECRET_NAMES | {
     stem.lstrip(".")
     for stem in SECRET_NAMES
     if stem.lstrip(".")
-    not in {"ssh", "aws", "azure", "docker", "kube", "boto"}
+    not in {
+        "ssh",
+        "aws",
+        "azure",
+        "docker",
+        "kube",
+        "boto",
+        "dbt",
+        "fly",
+        "railway",
+        "jfrog",
+        "glab-cli",
+        "m2",
+    }
 }
 
 
@@ -434,6 +477,19 @@ def _looks_like_secret(name: str) -> bool:
     ``talos-design.md``, ``firebase-design.md``,
     ``pip-design.md``, ``yarn-design.md``, ``conda-design.md``,
     ``nuget-design.md``, and ``token-design.md`` stay innocent.
+    So do the remaining home-directory CLI credential stores:
+    RubyGems ``.gemrc``, classic Yarn ``.yarnrc``, OpenStack
+    ``clouds.yaml``, OVH ``.ovh.conf``, Linode ``.linode-cli``,
+    Firebase CLI ``firebase-tools.json``, Maven
+    ``settings-security.xml``, the ``.dbt``/``.fly``/
+    ``.railway``/``.jfrog``/``.glab-cli``/``.m2`` credential
+    directories beside ``.ssh``/``.aws``/``.docker``, and a
+    GNOME ``login.keyring`` — all collected and would have
+    shipped. ``gemrc-guide.md``, ``cloud-design.md``,
+    ``railway.md``, ``fly-design.md``, ``dbt-design.md``,
+    ``m2-design.md``, ``keyring-design.md``,
+    ``settings-design.md``, ``linode-design.md``, and
+    ``ovh-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
