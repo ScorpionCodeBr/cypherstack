@@ -4986,3 +4986,77 @@ def test_service_platform_access_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_encoded_credentials_refuse_by_content(tmp_path: Path) -> None:
+    """Base64/hex-encoded credentials refuse like raw ones.
+
+    Regression: the content scan searched only the raw bytes
+    (and their UTF-16/UTF-32 views), so a credential in the
+    encoding it routinely travels in — a container-orchestrator secret or
+    CI secret dump value (base64 by design), a container-registry ``auth``
+    field, a hex dump of a key file — pasted into
+    ``docs/notes.md`` matched no pattern and shipped inside
+    the signed release, one trivial decode from raw. Candidate
+    base64/base64url (contiguous and line-wrapped) and hex
+    runs are now decoded and searched with the same patterns,
+    a second level for double encoding, in file contents and
+    in paths alike. Encoded public material — a publishable
+    key, prose, a hash, an integrity string — still ships:
+    decoding is not itself a finding. Tokens are built by
+    concatenation and encoded at runtime so this shipped test
+    file does not itself carry one, raw or encoded.
+    """
+    import base64
+    import binascii
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = ("ghp_" + "A1" * 18).encode()
+    pem = (
+        "-----BEGIN " + "PRIVATE KEY-----\n" + "A" * 100 + "\n"
+    ).encode()
+    for innocent in (
+        base64.b64encode(b"public design notes, nothing secret"),
+        base64.b64encode(("pk_live_" + "A1" * 16).encode()),
+        binascii.hexlify(bytes(range(32))),
+        b"sha512-" + base64.b64encode(bytes(range(64))),
+        b"some_very_long_function_name_here",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        base64.b64encode(token),
+        base64.urlsafe_b64encode(token),
+        base64.b64encode(pem),
+        base64.encodebytes(pem),
+        binascii.hexlify(token),
+        binascii.hexlify(pem).upper(),
+        base64.b64encode(base64.b64encode(token)),
+        b"token: " + base64.b64encode(token),
+        b"TOKEN=" + base64.b64encode(token),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, the encoded form refuses and is
+    # redacted in the report the same way.
+    notes.write_text("# notes\n")
+    encoded_name = base64.b64encode(token).decode()
+    planted = tmp_path / "docs" / f"{encoded_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(
+        ValueError, match="private-key/credential material"
+    ) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert encoded_name not in str(exc.value)
+    assert token.decode() not in str(exc.value)

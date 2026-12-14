@@ -287,6 +287,16 @@ the release key itself, so any other key would otherwise ship
 inside the signed release. Public counterparts still ship; a bare
 base64/DER/hex key with no header or distinctive prefix is not
 caught, and this is not a general secret scanner. The same
+material base64/hex-encoded — a container-orchestrator secret or CI
+secret-dump value, a container-registry ``auth`` field, a hex dump of a
+key file, double-encoded included — refuses the same way:
+candidate base64/base64url (contiguous or line-wrapped) and
+hex runs are decoded and searched with the same patterns, in
+contents and in paths, and reports redact the encoded run.
+Encoded public material still ships; decoding is not itself
+a finding. An encoding split by separators (spaced or
+coloned hex, percent- or unicode-escapes) is not decoded.
+The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved

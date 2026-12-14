@@ -254,7 +254,11 @@ What happens:
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —
   rotate that key too. Public counterparts still
-  ship. The same material saved as UTF-16/UTF-32 text (a
+  ship. The same material base64/hex-encoded (a container-orchestrator
+  secret value, a hex dump of a key file, double-encoded
+  included) refuses the same way: candidate encoded runs are
+  decoded and searched with the same patterns. The same
+  material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB
   overlap, so a long credential crossing a read boundary is

@@ -98,6 +98,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "connection-string password",
         "128 KiB overlap",
         "UTF-16/UTF-32",
+        "base64/hex-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase

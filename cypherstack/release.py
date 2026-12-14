@@ -27,6 +27,7 @@ Honest limits, stated plainly:
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -1054,12 +1055,15 @@ def _display_path(path: str) -> str:
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
-    (see ``_PRIVATE_KEY_BLOCK_RE`` below) is redacted at the match:
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw or base64/hex-encoded,
+    is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
-    redacted = _PRIVATE_KEY_BLOCK_RE.sub(
-        b"<redacted-private-key>",
-        path.encode("utf-8", "surrogatepass"),
+    redacted = _redact_encoded_credentials(
+        _PRIVATE_KEY_BLOCK_RE.sub(
+            b"<redacted-private-key>",
+            path.encode("utf-8", "surrogatepass"),
+        )
     ).decode("utf-8", "surrogatepass")
     if any(not char.isprintable() for char in redacted):
         return repr(redacted)
@@ -1831,6 +1835,169 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 )
 
 
+# The same material base64- or hex-encoded refuses too. That is
+# how credentials routinely travel outside a password manager: a
+# container-orchestrator secret manifest or a CI secret dump carries every
+# value base64-encoded by design, a container-registry ``auth`` field
+# and an ``_auth`` line are base64, and a hex dump of a key file
+# is hex — pasted into an operator example or a backup note, none
+# of them matched a pattern above and all of them shipped, one
+# trivial decode away from the raw token. So candidate encoded
+# runs in each window are decoded and the decoded bytes searched
+# with the same patterns: contiguous base64/base64url (padding
+# only at the end, so an ``TOKEN=<value>`` line yields the value
+# alone), line-wrapped base64 (PEM/MIME columns), and contiguous
+# hex. A second level catches double encoding (a base64 value
+# pasted into a tool that base64-encodes it again). Decoding is
+# not itself a finding — only a decoded match is — so hashes,
+# integrity strings, public-key blobs, and encoded prose still
+# ship: their decodings are binary or innocent text and match
+# nothing. Short decodings must also be almost entirely printable
+# text (every credential above is ASCII) before they are
+# searched, which keeps the many long identifiers and hash
+# strings in source and lockfiles from paying for a pattern
+# search each; long decodings are searched outright, so a token
+# inside a larger encoded document is still found. Honest
+# limits: an encoding split by separators (spaced or coloned hex,
+# quoted-printable, percent- or unicode-escapes) is not decoded
+# here, and neither is a bare key with no header or distinctive
+# prefix, encoded or not.
+_B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
+_B64_WRAPPED_RE = re.compile(
+    rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
+    rb"[ \t]*){1,}[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])"
+)
+_HEX_CANDIDATE_RE = re.compile(rb"[0-9a-fA-F]{40,}")
+_PRINTABLE_BYTES = bytes(range(32, 127)) + b"\t\r\n"
+
+
+def _mostly_printable(data: bytes) -> bool:
+    nonprintable = len(data.translate(None, delete=_PRINTABLE_BYTES))
+    return nonprintable <= max(2, len(data) // 10)
+
+
+def _decode_base64_candidate(candidate: bytes) -> bytes | None:
+    body = candidate.rstrip(b"=")
+    # A real encoding uses one alphabet: standard (+/) or
+    # urlsafe (-_). A run mixing both is prose or a path.
+    if (b"+" in body or b"/" in body) and (
+        b"-" in body or b"_" in body
+    ):
+        return None
+    if len(body) % 4 == 1:
+        return None
+    try:
+        return base64.b64decode(
+            body.translate(bytes.maketrans(b"-_", b"+/"))
+            + b"=" * (-len(body) % 4),
+            validate=True,
+        )
+    except (ValueError, binascii.Error):
+        return None
+
+
+def _encoded_candidates(window: bytes):
+    """Decoded bytes of every base64/hex run in ``window``."""
+    for match in _B64_CANDIDATE_RE.finditer(window):
+        decoded = _decode_base64_candidate(match.group())
+        if decoded is not None:
+            yield decoded
+        # A slash is both a base64 character and the path
+        # separator: ``docs/<encoded>.md`` and a URL path merge
+        # the directory into the run, so each suffix after a
+        # slash is decoded too. The whole run above still covers
+        # a genuine encoding that contains slashes.
+        parts = match.group().split(b"/")
+        for index in range(1, len(parts)):
+            suffix = b"/".join(parts[index:])
+            if len(suffix.rstrip(b"=")) >= 24:
+                decoded = _decode_base64_candidate(suffix)
+                if decoded is not None:
+                    yield decoded
+    if b"\n" in window and _mostly_printable(window):
+        for match in _B64_WRAPPED_RE.finditer(window):
+            joined = re.sub(rb"[ \t\r\n]+", b"", match.group())
+            decoded = _decode_base64_candidate(joined)
+            if decoded is not None:
+                yield decoded
+    for match in _HEX_CANDIDATE_RE.finditer(window):
+        text = match.group()
+        if len(text) % 2:
+            text = text[:-1]
+        try:
+            yield bytes.fromhex(text.decode("ascii"))
+        except ValueError:
+            continue
+
+
+def _decoded_carries_credential(data: bytes, depth: int) -> bool:
+    if len(data) < 192 and not _mostly_printable(data):
+        return False
+    if _PRIVATE_KEY_BLOCK_RE.search(data):
+        return True
+    # Double encoding: the decoded text is itself an encoded
+    # credential. One extra level; each level is smaller.
+    return depth < 1 and _mostly_printable(data) and any(
+        _decoded_carries_credential(decoded, depth + 1)
+        for decoded in _encoded_candidates(data)
+    )
+
+
+def _encoded_carries_credential(window: bytes) -> bool:
+    return any(
+        _decoded_carries_credential(decoded, 0)
+        for decoded in _encoded_candidates(window)
+    )
+
+
+def _redact_encoded_credentials(data: bytes) -> bytes:
+    """Replace encoded runs that decode to a credential.
+
+    Reporting a refused path must not re-publish the key in a
+    form one decode away from raw, so a path carrying a
+    base64/hex credential is redacted at the encoded run, the
+    same way a raw token in a path is redacted at the match.
+    """
+
+    def replace(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        decoded = _decode_base64_candidate(run)
+        if decoded is not None and _decoded_carries_credential(
+            decoded, 0
+        ):
+            return b"<redacted-private-key>"
+        parts = run.split(b"/")
+        for index in range(1, len(parts)):
+            suffix = b"/".join(parts[index:])
+            if len(suffix.rstrip(b"=")) < 24:
+                continue
+            decoded = _decode_base64_candidate(suffix)
+            if decoded is not None and _decoded_carries_credential(
+                decoded, 0
+            ):
+                return (
+                    b"/".join(parts[:index])
+                    + b"/<redacted-private-key>"
+                )
+        return run
+
+    def replace_hex(match: re.Match[bytes]) -> bytes:
+        text = match.group()
+        if len(text) % 2:
+            text = text[:-1]
+        try:
+            decoded = bytes.fromhex(text.decode("ascii"))
+        except ValueError:
+            return match.group()
+        if _decoded_carries_credential(decoded, 0):
+            return b"<redacted-private-key>"
+        return match.group()
+
+    return _HEX_CANDIDATE_RE.sub(
+        replace_hex, _B64_CANDIDATE_RE.sub(replace, data)
+    )
+
+
 # The content scan reads in chunks and carries an overlap tail
 # into the next window. Most patterns match as soon as their
 # minimum length is present, so a long token starting well
@@ -1867,12 +2034,19 @@ _SCAN_OVERLAP_BYTES = 128 * 1024
 def _window_carries_credential(window: bytes) -> bool:
     if _PRIVATE_KEY_BLOCK_RE.search(window):
         return True
+    if _encoded_carries_credential(window):
+        return True
     if window.count(b"\x00") < 16:
         return False
     return any(
-        _PRIVATE_KEY_BLOCK_RE.search(window[start::stride])
+        _PRIVATE_KEY_BLOCK_RE.search(view)
+        or (
+            _mostly_printable(view)
+            and _encoded_carries_credential(view)
+        )
         for stride in (2, 4)
         for start in range(stride)
+        for view in (window[start::stride],)
     )
 
 
@@ -1882,7 +2056,8 @@ def _carries_private_key_block(path: Path) -> bool:
     Streamed with an overlap tail (see ``_SCAN_OVERLAP_BYTES``),
     so a credential straddling a chunk boundary is still found
     and a large file is never loaded whole. UTF-16/UTF-32
-    encoded text is searched in its de-interleaved views (see
+    encoded text is searched in its de-interleaved views, and
+    base64/hex-encoded material in its decoded views (see
     above). Raises ``OSError`` for an unreadable file: a file
     that cannot be read cannot be cleared.
     """
@@ -1905,11 +2080,10 @@ def _path_carries_private_key_material(path: str) -> bool:
     the content scan above, and the same reason the release-key
     scan searches path names too.
     """
+    encoded = path.encode("utf-8", "surrogatepass")
     return (
-        _PRIVATE_KEY_BLOCK_RE.search(
-            path.encode("utf-8", "surrogatepass")
-        )
-        is not None
+        _PRIVATE_KEY_BLOCK_RE.search(encoded) is not None
+        or _encoded_carries_credential(encoded)
     )
 
 
