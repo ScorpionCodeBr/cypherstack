@@ -4724,3 +4724,86 @@ def test_utf16_utf32_encoded_credentials_refuse_by_content(
                 build_manifest(tmp_path, "9.9.9", 0)
             # The refusal names the place, never the token.
             assert token not in str(exc.value)
+
+
+def test_cloud_ops_access_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Cloud/ops-access tokens refuse wherever pasted.
+
+    Regression: the content scan knew the workspace/app-service
+    tokens, but a cloud OAuth or refresh token, an observability
+    cloud access-policy token, a GraphQL API key, a
+    container-platform OAuth token, a deployment-server or
+    workflow-orchestration API key, a shipping, travel, or
+    postage API key, a deep-link secret, an IoT API key, a cloud
+    access-key ID, a marketplace seller auth token, an
+    artifact-registry token, a media-review token, a
+    docs-platform API key, a fleet-telematics API token, or a
+    cloud-cost API key pasted into ``docs/notes.md`` collected,
+    hashed, and would have shipped inside the signed release.
+    Short prefix mentions, non-hex or uppercase fixed-shape
+    bodies, and the publishable deep-link key still ship.
+    Tokens are built by concatenation so this shipped test file
+    does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "doo_v1_" + "short",
+        "doo_v1_" + "g1" * 32,
+        "glc_eyJ" + "short",
+        "da2-" + "G1" * 13,
+        "sha256~" + "short",
+        "API-" + "short",
+        "pnu_" + "short",
+        "shippo_live_" + "short",
+        "duffel_test_" + "short",
+        "EZAK" + "short",
+        "key_live_" + "A1" * 16,
+        "secret_live_" + "short",
+        "aio_" + "short",
+        "LTAI" + "short",
+        "amzn.mws." + "short",
+        "AKCp" + "short",
+        "fio-u-" + "short",
+        "rdme_" + "short",
+        "samsara_api_" + "short",
+        "ico-" + "short",
+        "cloud/ops-access design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "doo_v1_" + "a1" * 32,
+        "dor_v1_" + "b2" * 32,
+        "glc_eyJ" + "A1" * 20,
+        "da2-" + "a1" * 13,
+        "sha256~" + "A1" * 22,
+        "API-" + "A1" * 13,
+        "pnu_" + "A1" * 18,
+        "shippo_live_" + "a1" * 20,
+        "shippo_test_" + "a1" * 20,
+        "duffel_live_" + "A1" * 20,
+        "duffel_test_" + "A1" * 20,
+        "EZAK" + "A1" * 25,
+        "EZTK" + "A1" * 25,
+        "secret_live_" + "A1" * 16,
+        "secret_test_" + "A1" * 16,
+        "aio_" + "A1" * 14,
+        "LTAI" + "A1" * 10,
+        "amzn.mws." + "a1" * 16,
+        "AKCp" + "A1" * 20,
+        "fio-u-" + "A1" * 20,
+        "rdme_" + "a1" * 20,
+        "samsara_api_" + "A1" * 20,
+        "ico-" + "A1" * 16,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

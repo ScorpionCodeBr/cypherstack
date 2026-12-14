@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 351 tests, all passing. **No independent security review has been
+has 352 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -240,7 +240,16 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   token, a streaming OAuth token, an automation webhook
   URL, a cloud session token, a realtime-collaboration
   secret key, or an internal-tool API token; a
-  connection-string
+  cloud/ops-access token — a cloud OAuth or refresh
+  token, an observability cloud access-policy token, a
+  GraphQL API key, a container-platform OAuth token, a
+  deployment-server or workflow-orchestration API key, a
+  shipping, travel, or postage API key, a deep-link
+  secret, an IoT API key, a cloud access-key ID, a
+  marketplace seller auth token, an artifact-registry
+  token, a media-review token, a docs-platform API key,
+  a fleet-telematics API token, or a cloud-cost API key;
+  a connection-string
   password — a database, queue, or directory URL carrying
   its password inline under the remaining common schemes,
   or the labelled password segment of a semicolon
@@ -464,10 +473,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-351 figure assumes all three are present.
+352 figure assumes all three are present.
 
 ```sh
-# Full test suite (351 tests; takes about a minute)
+# Full test suite (352 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

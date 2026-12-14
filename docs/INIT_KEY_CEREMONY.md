@@ -226,7 +226,14 @@ What happens:
   mail-service, publishing-platform admin, CRM refresh
   or access, streaming OAuth, automation webhook URL,
   cloud session, realtime-collaboration secret, or
-  internal-tool; a connection-string password
+  internal-tool; a cloud/ops-access token — cloud OAuth
+  or refresh, observability access-policy, GraphQL,
+  container-platform OAuth, deployment-server,
+  workflow-orchestration, shipping/travel/postage,
+  deep-link secret, IoT, cloud access-key ID,
+  marketplace seller auth, artifact-registry,
+  media-review, docs-platform, fleet-telematics, or
+  cloud-cost; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

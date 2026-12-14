@@ -1414,7 +1414,22 @@ def sha256_file(path: Path) -> str:
 # realtime-collaboration secret key beside its public
 # key (which does not match), and an internal-tool API
 # token (short prefix mentions and non-hex fixed-shape
-# bodies do not match either).
+# bodies do not match either) — and the cloud/ops-access
+# tokens pasted the same way under their issuers'
+# distinctive prefixes or shapes: a cloud OAuth or refresh
+# token beside the personal cloud token above, an
+# observability cloud access-policy token beside the
+# service-account token above, a GraphQL API key, a
+# container-platform OAuth token, a deployment-server API
+# key, a workflow-orchestration API key, a shipping or
+# travel API key, a postage API key, a deep-link secret
+# beside its publishable key (which does not match), an
+# IoT API key, a cloud access-key ID beside the one above,
+# a marketplace seller auth token, an artifact-registry
+# token, a media-review token, a docs-platform API key, a
+# fleet-telematics API token, and a cloud-cost API key
+# (short prefix mentions and non-hex fixed-shape bodies do
+# not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1695,6 +1710,30 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|https://hooks\.zapier\.com/hooks/catch/"
     rb"[0-9]+/[A-Za-z0-9_-]{6,}/?"
     rb"|(?<![A-Za-z0-9_+/])FQoGZXIvYXdz[A-Za-z0-9_+/=-]{40,}"
+    # Cloud/ops-access tokens (see above). Minimum lengths
+    # sit at or just under the issuers' own, so a short
+    # prefix mention in prose does not match but a real
+    # token does; the fixed-shape bodies are hex or
+    # lowercase, so a non-hex or uppercase body of the same
+    # length does not match either, and the publishable
+    # deep-link key does not match.
+    rb"|(?<![A-Za-z0-9_])(?:do[or]_v1_[0-9a-f]{64}(?![0-9a-f])"
+    rb"|glc_eyJ[A-Za-z0-9_-]{30,}"
+    rb"|da2-[a-z0-9]{26}(?![a-z0-9])"
+    rb"|sha256~[A-Za-z0-9_-]{40,}"
+    rb"|API-[A-Z0-9]{26}(?![A-Z0-9])"
+    rb"|pnu_[A-Za-z0-9_-]{20,}"
+    rb"|(?:shippo|duffel)_(?:live|test)_[A-Za-z0-9_-]{20,}"
+    rb"|EZ[AT]K[A-Za-z0-9]{20,}"
+    rb"|secret_(?:live|test)_[A-Za-z0-9_-]{20,}"
+    rb"|aio_[A-Za-z0-9]{20,}"
+    rb"|LTAI[A-Za-z0-9]{12,}"
+    rb"|AKCp[A-Za-z0-9_-]{20,}"
+    rb"|fio-u-[A-Za-z0-9_-]{20,}"
+    rb"|rdme_[A-Za-z0-9_-]{20,}"
+    rb"|samsara_api_[A-Za-z0-9_-]{20,}"
+    rb"|ico-[A-Za-z0-9_-]{20,})"
+    rb"|(?<![A-Za-z0-9_])amzn\.mws\.[0-9a-f-]{20,}"
 )
 
 

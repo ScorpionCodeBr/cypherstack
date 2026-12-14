@@ -237,7 +237,18 @@ token, a streaming OAuth token, an automation webhook URL
 carrying its secret path, a cloud session token, a
 realtime-collaboration secret key — its public key still
 ships — or an internal-tool API token), or a
-connection-string password (a database, queue, or
+cloud/ops-access token under its issuer's distinctive
+prefix or shape (a cloud OAuth or refresh token beside
+the personal cloud token above, an observability cloud
+access-policy token, a GraphQL API key, a
+container-platform OAuth token, a deployment-server API
+key, a workflow-orchestration API key, a shipping or
+travel API key, a postage API key, a deep-link secret —
+its publishable key still ships — an IoT API key, a
+cloud access-key ID, a marketplace seller auth token, an
+artifact-registry token, a media-review token, a
+docs-platform API key, a fleet-telematics API token, or
+a cloud-cost API key), or a connection-string password (a database, queue, or
 directory URL carrying its password inline under the
 remaining common schemes,
 or the labelled password segment of a semicolon

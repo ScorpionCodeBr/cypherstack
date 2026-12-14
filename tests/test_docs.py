@@ -92,6 +92,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "operator/messaging credential",
         "payment-access token",
         "workspace/app-service token",
+        "cloud/ops-access token",
         "connection-string password",
         "128 KiB overlap",
         "UTF-16/UTF-32",
