@@ -120,7 +120,10 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   characters (bidi overrides, zero-width/format characters, lone
   surrogates) cannot arrive as signed — collection and
   verification both refuse them, so the name a reader sees is the
-  name that was signed.
+  name that was signed. Verification refuses a listed
+  secret-looking name the same way: a tree cut any other way
+  whose manifest lists `docs/.env` or `docs/id_rsa` fails even
+  when every hash matches and no key block is present.
 - Signing refuses a `--key-file` inside the repository under any
   name (an innocent name in a walked directory would otherwise ship
   inside the signed release), a group/world-readable key file, and

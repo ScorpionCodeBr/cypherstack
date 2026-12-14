@@ -1639,6 +1639,21 @@ def verify_release_tree(root: Path, manifest: dict) -> list[str]:
     for entry in entries:
         path = entry["path"]
         full = root / path
+        if any(_looks_like_secret(part) for part in path.split("/")):
+            # Collection refuses secret-looking names, but a tree
+            # cut any other way could list one in its manifest —
+            # docs/.env or docs/id_rsa with matching hashes
+            # verified clean, blessing exactly the publication
+            # assembly exists to prevent. Verification holds the
+            # same line, directory components included, whether
+            # or not the file is present: the manifest naming it
+            # is already the leak. Nothing a real release lists
+            # is secret-looking, by construction of collection.
+            errors.append(
+                "secret-looking file in release tree: "
+                f"{_display_path(path)}; treat its contents as "
+                "exposed and rotate anything it held"
+            )
         if _path_carries_private_key_material(path):
             # The manifest itself publishes this path, whatever
             # the file holds or whether it exists: a key named

@@ -113,6 +113,12 @@ arrive as signed either — all refuse by name, so the name a
 reader sees is the name that was signed. The refusal is loud,
 never a silent skip — move the file outside the repository, or
 replace the link with a regular copy, and cut the release again.
+Verification holds the same line: a tree cut any other way whose
+manifest lists a secret-looking name (`docs/.env`, `docs/id_rsa`,
+a file under `docs/.ssh/`) fails verification even when every hash
+matches and the contents carry no recognizable key block — the
+manifest naming it is already the leak, present or not. Treat
+anything such a file held as exposed and rotate it.
 Contents count too, not just names: recognizable private-key
 material — an armored block (PEM/PKCS#8, OpenSSH, EC/RSA/DSA, PGP,
 PuTTY, or SSH2), an age secret key, a BIP32 extended private key

@@ -2658,6 +2658,68 @@ def test_collect_refuses_cli_credential_stores(
             planted.parent.rmdir()
 
 
+def test_verify_refuses_listed_secret_looking_files(
+    tmp_path: Path,
+) -> None:
+    """A listed secret-looking name must fail verification.
+
+    Regression: collection refuses secret-looking names, but
+    verification only flagged recognizable private-key material,
+    so a tree cut any other way listing ``docs/.env`` or
+    ``docs/id_rsa`` in its manifest — hashes matching, contents
+    carrying no key block — verified clean, blessing exactly the
+    publication assembly exists to prevent. A secret-looking
+    directory component counts too, and the manifest naming the
+    file is already the leak, present or not. Innocent neighbours
+    still verify.
+    """
+    _fake_tree(tmp_path)
+    (tmp_path / "docs" / "token-design.md").write_text("# notes\n")
+    manifest = build_manifest(tmp_path, "9.9.9", 0)
+    assert verify_release_tree(tmp_path, manifest) == []
+
+    for relative in (
+        "docs/.env",
+        "docs/id_rsa",
+        "scripts/credentials.json",
+        "docs/.ssh/config",
+        "docs/accessToken.json",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        forged = dict(manifest)
+        forged["files"] = sorted(
+            manifest["files"]
+            + [
+                {
+                    "path": relative,
+                    "bytes": planted.stat().st_size,
+                    "sha256": hashlib.sha256(
+                        planted.read_bytes()
+                    ).hexdigest(),
+                }
+            ],
+            key=lambda entry: entry["path"],
+        )
+        errors = verify_release_tree(tmp_path, forged)
+        assert any(
+            "secret-looking file in release tree" in error
+            and relative in error
+            for error in errors
+        ), errors
+        # The manifest naming it is already the leak: removing
+        # the file does not make the tree verify clean.
+        planted.unlink()
+        if planted.parent.name.startswith("."):
+            planted.parent.rmdir()
+        errors = verify_release_tree(tmp_path, forged)
+        assert any(
+            "secret-looking file in release tree" in error
+            for error in errors
+        ), errors
+
+
 def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
     """An armored private-key block refuses wherever it is pasted.
 
