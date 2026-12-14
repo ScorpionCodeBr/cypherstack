@@ -2724,6 +2724,64 @@ def test_collect_refuses_job_named_keys_tokens_and_backup_codes(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_plural_secret_words(
+    tmp_path: Path,
+) -> None:
+    """Plural secret words must refuse like their singulars.
+
+    Regression: plural word pairs refused (``private_keys/``,
+    ``access_tokens.db``) and some single-word plurals were
+    listed by hand (``credentials``, ``secrets``), but the rest
+    collected and would have shipped — a ``keystores/``
+    directory, a ``mnemonics.txt`` backup, ``keychains/``,
+    ``secrings``, ``passwds``, ``htpasswds``, ``kubeconfigs``,
+    ``netrcs``, ``gnupgs``, and the GNOME ``keyrings``
+    credential-store directory. Innocent neighbours
+    (``keyring-design.md``, ``tokenizer.ts``, ``secretary.md``)
+    still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/keyring-design.md",
+        "docs/tokenizer.ts",
+        "docs/secretary.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/keystores/prod.json",
+        "scripts/mnemonics.txt",
+        "docs/keychains/login.db",
+        "scripts/secrings.gpg",
+        "docs/passwds.txt",
+        "scripts/htpasswds",
+        "docs/kubeconfigs/prod.yaml",
+        "scripts/netrcs",
+        "docs/gnupgs/pubring.gpg",
+        "scripts/keyrings/login.keyring",
+        "docs/apikeys.txt",
+        "scripts/privatekeys.txt",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+        if planted.parent.name in {
+            "keystores",
+            "keychains",
+            "kubeconfigs",
+            "gnupgs",
+            "keyrings",
+        }:
+            planted.parent.rmdir()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

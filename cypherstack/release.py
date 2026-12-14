@@ -256,6 +256,22 @@ SECRET_WORDS = {
     "netrc",
     "htpasswd",
 }
+# Plurals of the single words count exactly like singulars, the
+# same rule the word pairs below already follow: only some
+# plurals were listed by hand (credentials, secrets, passwords,
+# passphrases, keypairs), so a ``keystores/`` directory (the
+# Foundry/Ethereum keystore directory), a ``mnemonics.txt``
+# backup, a ``keychains/`` copy, ``secrings``, ``passwds``,
+# ``htpasswds``, ``kubeconfigs``, ``netrcs``, and ``gnupgs``
+# collected and would have shipped while their singulars
+# refused. ``keyrings`` is added on its own: it is the GNOME
+# credential-store directory (``~/.local/share/keyrings``),
+# while the singular stays a topic word (``keyring-design.md``
+# must ship, and a ``*.keyring`` file already refuses by suffix).
+SECRET_WORDS |= {
+    word + "s" for word in SECRET_WORDS if not word.endswith("s")
+}
+SECRET_WORDS.add("keyrings")
 # Delimited word pairs with the same meaning: private_key.txt,
 # api-key.json, access_token.txt, refresh_token.txt, ssh_key.txt,
 # signing-key.txt. "key" or "token" alone is not secret-looking
@@ -522,7 +538,13 @@ def _looks_like_secret(name: str) -> bool:
     and ``access_token.txt`` refused. ``deploy-design.md``,
     ``encryption-design.md``, ``master-design.md``,
     ``github-design.md``, ``backup-design.md``, and
-    ``vault-design.md`` stay innocent.
+    ``vault-design.md`` stay innocent. So do the plurals of the
+    single secret words — ``keystores/``, ``mnemonics.txt``,
+    ``keychains/``, ``secrings``, ``passwds``, ``htpasswds``,
+    ``kubeconfigs``, ``netrcs``, ``gnupgs``, and the GNOME
+    ``keyrings`` directory — which collected while their
+    singulars refused, because only some plurals were listed by
+    hand. ``keyring-design.md`` stays innocent.
     """
     lowered = name.lower()
     if (
