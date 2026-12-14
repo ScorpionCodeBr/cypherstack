@@ -4128,3 +4128,52 @@ def test_communication_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_ai_search_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """AI/search-service tokens refuse wherever pasted.
+
+    Regression: the content scan knew the model-hosting and
+    AI-inference keys, but an answer-engine, web-search,
+    web-scraping, embedding, automation, or vector-database
+    API key pasted into ``docs/notes.md`` collected, hashed,
+    and would have shipped inside the signed release — each
+    lets its holder spend the maintainer's quota and read
+    what the account can read. Short prefix mentions and a
+    non-hex scraping-key body still ship. Tokens are built
+    by concatenation so this shipped test file does not
+    itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "pplx-" + "short",
+        "tvly-" + "short",
+        "fc-" + "g" * 32,
+        "fc-" + "a" * 20,
+        "jina_" + "short",
+        "apify_api_" + "short",
+        "pcsk_" + "short",
+        "AI/search-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "pplx-" + "A1" * 24,
+        "tvly-" + "a1" * 16,
+        "tvly-dev-" + "a1" * 16,
+        "fc-" + "0123456789abcdef" * 2,
+        "jina_" + "A1" * 20,
+        "apify_api_" + "A1" * 18,
+        "pcsk_" + "A1" * 20,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

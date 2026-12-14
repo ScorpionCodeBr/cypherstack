@@ -197,7 +197,10 @@ What happens:
   code-analysis, code-search, spreadsheet-service,
   notes-workspace legacy, or analytics personal; a
   communication-service token — telephony, mail-service
-  private, mailing-list, chat bot, or chat config) in a shipped
+  private, mailing-list, chat bot, or chat config; an
+  AI/search-service token — answer-engine, web-search,
+  web-scraping, embedding, automation, or vector-database)
+  in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —
