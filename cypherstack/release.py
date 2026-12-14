@@ -127,6 +127,11 @@ SECRET_SUFFIXES = (
     ".jceks",
     ".bks",
     ".kwl",
+    # Safari's cookie jar (``Cookies.binarycookies``) beside the
+    # other browser credential stores in SECRET_NAMES below:
+    # session cookies in a binary container the content scan
+    # cannot read, so the suffix is the only signal.
+    ".binarycookies",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -194,6 +199,22 @@ SECRET_NAMES = {
     "cookies.sqlite",
     "login data",
     "web data",
+    # The remaining browser credential stores beside those:
+    # Chromium's extensionless ``Cookies`` jar and its
+    # ``Local State`` file (which holds the os_crypt key that
+    # decrypts the saved logins and cookies), the per-account
+    # ``Login Data For Account`` beside ``Login Data``, and the
+    # legacy/current NSS databases ``key3.db``/``cert8.db``/
+    # ``cert9.db`` beside ``key4.db`` (encrypted private keys
+    # and certificates). ``cookies`` and ``local state`` are
+    # exact names, not secret words, so ``cookies-guide.md``
+    # and ``local-state-design.md`` still ship.
+    "cookies",
+    "local state",
+    "login data for account",
+    "key3.db",
+    "cert8.db",
+    "cert9.db",
     # Application configs that hold secrets by design under exact
     # names: WordPress ``wp-config.php`` (database password and
     # salts), Terraform CLI ``.terraformrc``/``terraform.rc``
@@ -649,7 +670,18 @@ def _looks_like_secret(name: str) -> bool:
     beside ``recovery_phrase``; delimited, plural,
     concatenated, and camelCase spellings all collected while
     ``backup_codes.txt`` refused. ``recovery-design.md``,
-    ``recovery.md``, and ``code-design.md`` stay innocent.
+    ``recovery.md``, and ``code-design.md`` stay innocent. So
+    do the remaining browser credential stores beside
+    ``key4.db``/``logins.json``/``cookies.sqlite``/``Login
+    Data`` — Chromium's extensionless ``Cookies`` jar, its
+    ``Local State`` file holding the os_crypt key that
+    decrypts the saved logins and cookies, the per-account
+    ``Login Data For Account``, the NSS databases
+    ``key3.db``/``cert8.db``/``cert9.db``, and Safari's binary
+    ``Cookies.binarycookies`` — all collected and would have
+    shipped. ``cookies-guide.md``, ``cookie-design.md``,
+    ``local-state-design.md``, ``key-design.md``, and
+    ``cert-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (

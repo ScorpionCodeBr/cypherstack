@@ -74,7 +74,9 @@ dotless spelling (`pgpass.conf`, `vault-token.txt`,
 (shell/REPL/database histories such as
 `.bash_history`/`.psql_history`, `.curlrc`/`.wgetrc`/
 `.dockercfg`, browser stores such as `key4.db`, `logins.json`,
-`cookies.sqlite`, Chrome's `Login Data`, or a
+`cookies.sqlite`, Chrome's `Login Data`/`Cookies`/
+`Local State`, the NSS `key3.db`/`cert9.db`, Safari's
+`*.binarycookies`, or a
 password-manager export such as `bitwarden_export` or a
 `.1pux` container), an application config that holds secrets
 by design (`wp-config.php`, `.terraformrc`, `.authinfo`,

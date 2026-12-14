@@ -2976,6 +2976,56 @@ def test_collect_refuses_recovery_codes(tmp_path: Path) -> None:
         planted.unlink()
 
 
+def test_collect_refuses_remaining_browser_credential_stores(
+    tmp_path: Path,
+) -> None:
+    """Remaining browser credential stores must refuse.
+
+    Regression: ``key4.db``, ``logins.json``,
+    ``cookies.sqlite``, and Chrome's ``Login Data`` refused,
+    but the stores beside them collected and would have
+    shipped — Chromium's extensionless ``Cookies`` jar, its
+    ``Local State`` file (the os_crypt key that decrypts the
+    saved logins and cookies), the per-account ``Login Data
+    For Account``, the NSS databases ``key3.db``/``cert8.db``/
+    ``cert9.db``, and Safari's ``Cookies.binarycookies``.
+    Innocent neighbours (``cookies-guide.md``,
+    ``cookie-design.md``, ``local-state-design.md``,
+    ``key-design.md``, ``cert-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/cookies-guide.md",
+        "docs/cookie-design.md",
+        "docs/local-state-design.md",
+        "docs/key-design.md",
+        "docs/cert-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/Cookies",
+        "scripts/Cookies.bak",
+        "docs/my-cookies",
+        "docs/Local State",
+        "scripts/Login Data For Account",
+        "docs/key3.db",
+        "scripts/cert8.db",
+        "docs/cert9.db.bak",
+        "scripts/Cookies.binarycookies",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:
