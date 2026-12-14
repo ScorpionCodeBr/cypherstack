@@ -3565,6 +3565,56 @@ def test_credential_tokens_refuse_by_content(tmp_path: Path) -> None:
         assert token not in str(exc.value)
 
 
+def test_service_credentials_refuse_by_content(tmp_path: Path) -> None:
+    """Bot/mail/AI/cloud credentials and passworded DB URLs refuse.
+
+    Regression: the content scan knew forge/registry/chat/cloud
+    prefixed tokens, but a chat bot token, a mail API key, an AI
+    API key, a cloud API token, a labelled storage/shared-access
+    key, or a database URL carrying its password inline pasted
+    into ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release. Short mentions and the
+    passwordless/user-only database URL spellings still ship.
+    Tokens are built by concatenation so this shipped test file
+    does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "123456789:" + "AAshort",
+        "SG." + "short",
+        "sk-" + "short",
+        "dop_v1_" + "short",
+        "Account" + "Key=short",
+        "postgres://db.example.com:5432/app",
+        "postgres://user@db.example.com/app",
+        "mongodb+srv://cluster.example.net/db",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "123456789:" + "AA" + "A" * 33,
+        "SG." + "A" * 22 + "." + "B" * 43,
+        "sk-ant-" + "api03-" + "A" * 40,
+        "sk-proj-" + "A" * 40,
+        "sk-" + "A" * 48,
+        "dop_v1_" + "a" * 64,
+        "Account" + "Key=" + "A" * 86 + "==",
+        "SharedAccess" + "Key=" + "A" * 86 + "==",
+        "postgres://user:" + "s3cr3tpass@db.example.com:5432/app",
+        "mongodb+srv://user:" + "s3cr3tpass@cluster.example.net/db",
+        "redis://default:" + "s3cr3tpass@cache.example.com:6379",
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
+
+
 def test_private_key_named_into_path_refuses(tmp_path: Path) -> None:
     """A recognizable key named into a path refuses, redacted.
 

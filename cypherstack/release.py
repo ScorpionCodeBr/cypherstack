@@ -1276,7 +1276,16 @@ def sha256_file(path: Path) -> str:
 # registry tokens (GitHub classic/fine-grained, GitLab, npm,
 # PyPI), a Slack token, an AWS access-key ID, a Google API key, a
 # live payment secret/restricted key, and a Tailscale auth/API
-# key. Their name checks (``github_token``, ``npm_token``, ...)
+# key — and the service credentials pasted the same way: a chat
+# bot token (numeric bot id, colon, fixed-length body), a mail
+# API key in its dotted three-part shape, an AI API key under
+# its ``sk-`` prefixes, a cloud API token under its ``dop_v1_``
+# prefix, a storage account / shared-access key on its labelled
+# connection-string line (bare base64 until the label names it,
+# like the WireGuard line), and a database connection URL
+# carrying its password inline (the passwordless and user-only
+# spellings do not match). Their name checks
+# (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
 # (a payment ``pk_live`` key, a short ``ghp_`` mention) do not
@@ -1331,6 +1340,21 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"(?![A-Z0-9])"
     rb"|(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}"
     rb"(?![A-Za-z0-9_-])"
+    # Service credentials (see above). The bot token's body is
+    # a fixed 35 chars; the mail key's two dotted parts are
+    # fixed lengths; the labelled connection-string key is
+    # 88-char base64; a database URL matches only with a
+    # password between the userinfo colon and the host.
+    rb"|(?<![0-9:])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}"
+    rb"(?![A-Za-z0-9_-])"
+    rb"|(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}"
+    rb"(?![A-Za-z0-9_-])"
+    rb"|(?<![A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}"
+    rb"|(?<![A-Za-z0-9_])dop_v1_[0-9a-f]{64}(?![0-9a-f])"
+    rb"|(?<![A-Za-z])(?:AccountKey|SharedAccessKey)="
+    rb"[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])"
+    rb"|(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb"
+    rb"|rediss?|amqps?)://[^\s/:@]+:[^\s/@]+@"
 )
 
 
