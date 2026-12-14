@@ -1,13 +1,17 @@
-"""Documentation consistency: every relative Markdown link resolves.
+"""Documentation consistency: links resolve, stated facts stay true.
 
 The external reviewer package and the README are the entry points
 for a first reader; a relative link that points at a path that does
 not exist (``frontend/README.md`` linking ``docs/...`` instead of
 ``../docs/...``) sends that reader to a dead end and undermines the
-package's credibility. This test walks the shipped Markdown files
-and asserts each relative link target exists on disk.
+package's credibility. The same goes for stale facts: a test count
+the suite has outgrown, or a credential class the release scanner
+refuses that the reviewer package never claims. These tests walk
+the shipped Markdown files and pin the stated counts and the
+claimed credential classes to the code.
 """
 
+import ast
 import re
 from pathlib import Path
 
@@ -34,3 +38,50 @@ def test_relative_markdown_links_resolve() -> None:
             if not (md.parent / target).exists():
                 broken.append(f"{md.relative_to(ROOT)} -> {match.group(1)}")
     assert broken == []
+
+
+def _normalized(path: Path) -> str:
+    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
+
+
+def _test_function_count() -> int:
+    # No test in this suite is parametrized, so test functions and
+    # collected tests are the same number; if parametrization is
+    # ever introduced, this count and the docs must be revisited.
+    count = 0
+    for path in sorted((ROOT / "tests").glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        count += sum(
+            1
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")
+        )
+    return count
+
+
+def test_stated_test_counts_match_suite() -> None:
+    actual = str(_test_function_count())
+    readme = _normalized(ROOT / "README.md")
+    assert re.findall(r"(\d+) Python tests passing", readme) == [actual]
+    review = _normalized(ROOT / "docs" / "EXTERNAL_REVIEW.md")
+    assert re.findall(r"has (\d+) tests, all passing", review) == [actual]
+    assert re.findall(r"the (\d+) figure assumes", review) == [actual]
+    assert re.findall(r"Full test suite \((\d+) tests;", review) == [actual]
+
+
+def test_reviewer_package_claims_every_credential_class() -> None:
+    # docs/RELEASES.md describes what the release scanner refuses;
+    # the reviewer package must claim the same classes, or a
+    # reviewer tests a narrower claim than the code makes.
+    releases = _normalized(ROOT / "docs" / "RELEASES.md")
+    review = _normalized(ROOT / "docs" / "EXTERNAL_REVIEW.md")
+    for phrase in (
+        "prefixed credential token",
+        "service credential",
+        "bearer credential",
+        "SaaS/OAuth token",
+        "platform/deploy token",
+    ):
+        assert phrase in releases, phrase
+        assert phrase in review, phrase
