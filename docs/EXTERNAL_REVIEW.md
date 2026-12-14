@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 310 tests, all passing. **No independent security review has been
+has 311 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -85,7 +85,10 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   `htpasswd`), or a client config that holds passwords or tokens
   by design (MySQL `.my.cnf`/`.mylogin.cnf`, libpq
   `.pg_service.conf`, s3cmd `.s3cfg`, rclone's `rclone.conf`),
-  any symlink, or
+  an exact-name credential file embedded in a longer name
+  (`backup_id_rsa`, `id_rsa_backup`, `my-wallet.dat`,
+  `prod-auth.json`) or its dotless spelling (`pgpass.conf`,
+  `vault-token.txt`, `prod.npmrc`), any symlink, or
   any hard link sits in a directory the release walks — a hard link
   under an innocent name *is* the file it names, so
   `docs/notes.md` hard-linked to the private release key would
@@ -337,7 +340,7 @@ failing, so the count below is lower — a skip is not a pass, and the
 305 figure assumes all three are present.
 
 ```sh
-# Full test suite (310 tests; takes about a minute)
+# Full test suite (311 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

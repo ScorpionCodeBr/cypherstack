@@ -2347,6 +2347,63 @@ def test_collect_refuses_variant_credential_file_names(
         planted.unlink()
 
 
+def test_collect_refuses_embedded_credential_file_names(
+    tmp_path: Path,
+) -> None:
+    """Exact-name credential files embedded in a longer name refuse.
+
+    Regression: ``id_rsa``/``wallet.dat``/``auth.json`` refused,
+    but ``backup_id_rsa`` / ``id_rsa_backup`` (the names a copy
+    of an SSH key actually gets), ``old_id_ed25519``,
+    ``my-wallet.dat``, ``prod-auth.json``, and
+    ``my-rclone.conf`` collected and would have shipped in a
+    signed release. So did the dotless spellings ``pgpass.conf``,
+    ``vault-token.txt``, ``mylogin.cnf``, ``s3cfg.ini``, and
+    ``prod.npmrc``. Innocent neighbours (``dummy.cnf``,
+    ``oauth.json``, ``ssh-design.md``, ``docker-design.md``)
+    still collect: the embedded name must sit at a
+    non-alphanumeric boundary, and the credential directories'
+    bare words name topics, not stores.
+    """
+    _fake_tree(tmp_path)
+    for relative in (
+        "docs/dummy.cnf",
+        "docs/oauth.json",
+        "docs/ssh-design.md",
+        "docs/docker-design.md",
+    ):
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in (
+        "docs/dummy.cnf",
+        "docs/oauth.json",
+        "docs/ssh-design.md",
+        "docs/docker-design.md",
+    ):
+        assert relative in paths
+
+    for relative in (
+        "docs/backup_id_rsa",
+        "scripts/id_rsa_backup",
+        "docs/old_id_ed25519",
+        "docs/backup_id_ed25519_sk",
+        "scripts/my-wallet.dat",
+        "docs/prod-auth.json",
+        "docs/my-rclone.conf",
+        "scripts/pgpass.conf",
+        "docs/vault-token.txt",
+        "docs/mylogin.cnf",
+        "scripts/s3cfg.ini",
+        "docs/prod.npmrc",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_collect_refuses_cloud_credential_directories(
     tmp_path: Path,
 ) -> None:

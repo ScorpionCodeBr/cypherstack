@@ -211,6 +211,49 @@ SECRET_WORD_PAIRS |= {
 SECRET_WORDS |= {
     first + second for first, second in SECRET_WORD_PAIRS
 }
+# The exact names above also count embedded in a longer name, at a
+# non-alphanumeric boundary on both sides: ``backup_id_rsa`` and
+# ``id_rsa_backup`` are the same SSH key under the names a copy
+# actually gets, and ``my-wallet.dat`` / ``prod-auth.json`` /
+# ``my-rclone.conf`` are the same credential files with a prefix.
+# Exact/startswith matching shipped all of them. The dotless
+# spelling counts too (``pgpass.conf``, ``vault-token.txt``,
+# ``mylogin.cnf``, ``s3cfg.ini``, ``prod.npmrc``), except for the
+# credential directories, whose bare words name topics, not
+# stores: ``ssh-design.md``/``docker-design.md``/``kube-design.md``
+# must ship, so ``ssh``/``aws``/``azure``/``docker``/``kube``/
+# ``boto`` are not embedded stems. The boundary rule keeps
+# ``dummy.cnf`` (``my.cnf`` preceded by a letter) and
+# ``oauth.json`` (``auth.json`` preceded by a letter) innocent.
+# A bare word stem (``npmrc``, ``pgpass``) counts only at the
+# end of the name or before an extension dot, so a guide about
+# the file (``npmrc-guide.md``) still ships; a stem carrying
+# its own dot or underscore (``id_rsa``, ``wallet.dat``) counts
+# at any boundary, ``id_rsa_backup`` included.
+_EMBEDDED_SECRET_NAMES = SECRET_NAMES | {
+    stem.lstrip(".")
+    for stem in SECRET_NAMES
+    if stem.lstrip(".")
+    not in {"ssh", "aws", "azure", "docker", "kube", "boto"}
+}
+
+
+def _embedded_secret_name(lowered: str) -> bool:
+    for stem in _EMBEDDED_SECRET_NAMES:
+        start = lowered.find(stem)
+        while start != -1:
+            end = start + len(stem)
+            before_ok = start == 0 or not lowered[start - 1].isalnum()
+            if "." in stem or "_" in stem:
+                after_ok = (
+                    end == len(lowered) or not lowered[end].isalnum()
+                )
+            else:
+                after_ok = end == len(lowered) or lowered[end] == "."
+            if before_ok and after_ok:
+                return True
+            start = lowered.find(stem, start + 1)
+    return False
 
 
 def _looks_like_secret(name: str) -> bool:
@@ -286,6 +329,15 @@ def _looks_like_secret(name: str) -> bool:
     libpq ``.pg_service.conf``, s3cmd ``.s3cfg``, and rclone's
     ``rclone.conf`` (backups included). ``kube-design.md``,
     ``mysql-design.md``, and ``rclone-design.md`` stay innocent.
+    The exact names count embedded in a longer name too, at a
+    non-alphanumeric boundary: ``backup_id_rsa``,
+    ``id_rsa_backup``, ``old_id_ed25519``, ``my-wallet.dat``,
+    ``prod-auth.json``, and ``my-rclone.conf`` collected and
+    would have shipped while the canonical names refused, as did
+    the dotless spellings ``pgpass.conf``, ``vault-token.txt``,
+    ``mylogin.cnf``, ``s3cfg.ini``, and ``prod.npmrc``.
+    ``dummy.cnf``, ``oauth.json``, ``ssh-design.md``, and
+    ``docker-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
@@ -293,6 +345,7 @@ def _looks_like_secret(name: str) -> bool:
         or any(f"{suffix}." in lowered for suffix in SECRET_SUFFIXES)
         or lowered in SECRET_NAMES
         or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
+        or _embedded_secret_name(lowered)
         or any(
             component in ("env", "envrc", "tfstate", "tfvars")
             for component in lowered.split(".")
