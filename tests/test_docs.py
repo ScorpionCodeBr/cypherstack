@@ -89,6 +89,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "CI/infrastructure-service token",
         "model-platform token",
         "business-service token",
+        "operator/messaging credential",
         "connection-string password",
         "128 KiB overlap",
     ):

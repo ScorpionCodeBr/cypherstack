@@ -207,7 +207,13 @@ What happens:
   voice-synthesis, or embedding; a business-service
   token — observability, CRM, mapping, media-service,
   auth-service, form-service, or a media-cloud URL
-  secret; a connection-string password
+  secret; an operator/messaging credential — a VPN
+  static-key block, an authenticator enrolment URL
+  secret, a chat access token, a realtime-messaging
+  secret key, a file-sync access token, a
+  content-platform personal access token, a social
+  access token, a push-notification server key, or a
+  team/group chat webhook URL; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

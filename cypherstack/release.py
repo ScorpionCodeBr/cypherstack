@@ -1371,7 +1371,18 @@ def sha256_file(path: Path) -> str:
 # form-service token, and a media-cloud URL carrying its
 # secret inline (the credential-free spelling does not
 # match; short prefix mentions and non-hex fixed-shape
-# bodies do not match either).
+# bodies do not match either) — and the operator/messaging
+# credentials pasted the same way: a VPN static-key block
+# (its armored header names no private key, so the block
+# patterns above miss it), an authenticator enrolment URL
+# carrying its shared secret inline, a chat access token, a
+# realtime-messaging secret key beside its publish/subscribe
+# counterparts (which do not match), a file-sync access
+# token, a content-platform personal access token, a social
+# access token, a push-notification server key, and a team
+# or group chat webhook URL beside the chat webhook URLs
+# above (short prefix mentions and the credential-free
+# spellings do not match).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1592,6 +1603,27 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|secret-(?:live|test)-[A-Za-z0-9=_-]{20,}"
     rb"|tfp_[A-Za-z0-9_-]{30,})"
     rb"|cloudinary://[0-9]+:[^\s/@<*{][^\s/@]*@"
+    # Operator/messaging credentials (see above). The static
+    # key's header is split by concatenation so this file does
+    # not match itself; the realtime publish/subscribe keys
+    # and short prefix mentions do not match either.
+    rb"|-----BEGIN OpenVPN Static " + rb"key V1-----"
+    rb"|otpauth://(?:totp|hotp)/[^\s?]*[?&]secret="
+    rb"[A-Za-z2-7]{16,}"
+    rb"|(?<![A-Za-z0-9_])(?:syt_[A-Za-z0-9_-]{20,}"
+    rb"|CFPAT-[A-Za-z0-9_-]{30,})"
+    rb"|(?<![A-Za-z0-9_-])(?:sec-c-[0-9a-f]{8}-[0-9a-f]{4}"
+    rb"-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])"
+    rb"|sl\.[A-Za-z0-9_-]{40,})"
+    rb"|(?<![A-Za-z0-9])EAA[A-Za-z0-9]{50,}"
+    rb"|(?<![A-Za-z0-9_-])AAAA[A-Za-z0-9_-]{7}:APA91b"
+    rb"[A-Za-z0-9_-]{80,}"
+    rb"|https://[A-Za-z0-9.-]+\.webhook\.office\.com"
+    rb"/webhookb2/[^\s/]+/IncomingWebhook/[A-Za-z0-9]{16,}"
+    rb"/[^\s/]+"
+    rb"|https://chat\.googleapis\.com/v1/spaces/"
+    rb"[A-Za-z0-9_-]+/messages\?key=[A-Za-z0-9_-]{10,}"
+    rb"&token=[A-Za-z0-9_-]{10,}"
 )
 
 

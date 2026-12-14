@@ -4461,3 +4461,72 @@ def test_business_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_operator_messaging_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Operator/messaging credentials refuse wherever pasted.
+
+    Regression: the content scan knew the business-service
+    tokens, but a VPN static-key block (its armored header
+    names no private key), an authenticator enrolment URL
+    carrying its shared secret inline, a chat access token,
+    a realtime-messaging secret key, a file-sync access
+    token, a content-platform personal access token, a
+    social access token, a push-notification server key,
+    or a team/group chat webhook URL pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release. Short prefix
+    mentions, the realtime publish/subscribe keys, and the
+    credential-free spellings still ship. Tokens are built
+    by concatenation so this shipped test file does not
+    itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "-----BEGIN " + "CERTIFICATE-----",
+        "otpauth://totp/Example:alice?issuer=Example",
+        "otpauth://totp/Example:alice?secret=" + "SHORT",
+        "syt_" + "short",
+        "pub-c-" + "01234567-89ab-cdef-0123-456789abcdef",
+        "sub-c-" + "01234567-89ab-cdef-0123-456789abcdef",
+        "sl." + "short",
+        "CFPAT-" + "short",
+        "EAA" + "short",
+        "AAAA" + "A1B2C3D" + ":APA91b" + "short",
+        "https://contoso.webhook.office.com/",
+        "https://chat.googleapis.com/v1/spaces/AAAA1234567"
+        "/messages",
+        "operator/messaging design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "-----BEGIN OpenVPN Static " + "key V1-----",
+        "otpauth://totp/Example:alice?secret="
+        + "JBSWY3DPEHPK3PXP" * 2
+        + "&issuer=Example",
+        "syt_YWxpY2U_" + "A1" * 12 + "_AbCdEf",
+        "sec-c-" + "01234567-89ab-cdef-0123-456789abcdef",
+        "sl.B" + "A1" * 60,
+        "CFPAT-" + "A1" * 22,
+        "EAA" + "A1" * 60,
+        "AAAA" + "A1B2C3D" + ":APA91b" + "B2" * 60,
+        "https://contoso.webhook.office.com/webhookb2/"
+        + "01234567-89ab-cdef-0123-456789abcdef"
+        + "@01234567-89ab-cdef-0123-456789abcdef"
+        + "/IncomingWebhook/" + "a1" * 16
+        + "/01234567-89ab-cdef-0123-456789abcdef",
+        "https://chat.googleapis.com/v1/spaces/AAAA1234567"
+        "/messages?key=" + "A1" * 20 + "&token=" + "B2" * 20,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

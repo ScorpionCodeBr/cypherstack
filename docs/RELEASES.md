@@ -210,7 +210,14 @@ observability user key, license key, agent token, or
 ingest key, a CRM private-app token, a mapping secret
 token, a media-service private key, an auth-service
 secret, a form-service token, or a media-cloud URL
-carrying its secret inline), or a connection-string
+carrying its secret inline), or an operator/messaging
+credential (a VPN static-key block, an authenticator
+enrolment URL carrying its shared secret inline, a chat
+access token, a realtime-messaging secret key — its
+publish/subscribe counterparts still ship — a file-sync
+access token, a content-platform personal access token, a
+social access token, a push-notification server key, or a
+team or group chat webhook URL), or a connection-string
 password (a database, queue, or directory URL carrying
 its password inline under the remaining common schemes,
 or the labelled password segment of a semicolon
