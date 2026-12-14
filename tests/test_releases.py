@@ -3076,6 +3076,58 @@ def test_collect_refuses_vcs_metadata_directories(
         shutil.rmtree(top)
 
 
+def test_collect_refuses_repl_debugger_editor_histories(
+    tmp_path: Path,
+) -> None:
+    """REPL/debugger/editor histories must refuse like shell ones.
+
+    Regression: shell/REPL/database histories (``.bash_history``,
+    ``.python_history``, ``.psql_history``) refused, but the
+    histories beside them collected and would have shipped —
+    R ``.Rhistory``, Octave ``.octave_hist``, gnuplot
+    ``.gnuplot_history``, the debuggers'
+    ``.gdb_history``/``.lldb_history``, GHCi's ``ghci_history``,
+    Julia's ``repl_history.jl``, Elixir's ``.iex_history``,
+    less's ``.lesshst``, and Vim's ``.viminfo`` (registers and
+    command history, whatever was pasted or typed). Innocent
+    neighbours (``history-design.md``, ``vim-design.md``,
+    ``gdb-design.md``, ``less-design.md``,
+    ``octave-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/history-design.md",
+        "docs/vim-design.md",
+        "docs/gdb-design.md",
+        "docs/less-design.md",
+        "docs/octave-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.Rhistory",
+        "scripts/.gdb_history",
+        "docs/.lldb_history",
+        "docs/.viminfo",
+        "scripts/.lesshst",
+        "docs/ghci_history",
+        "docs/.octave_hist",
+        "scripts/.gnuplot_history.bak",
+        "docs/repl_history.jl",
+        "scripts/.iex_history",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:

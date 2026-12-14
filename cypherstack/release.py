@@ -324,6 +324,26 @@ SECRET_NAMES = {
     ".svn",
     ".subversion",
     ".bzr",
+    # The remaining REPL/debugger/editor histories beside the
+    # shell/REPL/database histories above: R ``.Rhistory``,
+    # Octave ``.octave_hist``, gnuplot ``.gnuplot_history``,
+    # the debuggers' ``.gdb_history``/``.lldb_history``, GHCi's
+    # ``ghci_history``, Julia's ``repl_history.jl``, Elixir's
+    # ``.iex_history``, less's ``.lesshst``, and Vim's
+    # ``.viminfo`` (registers, search and command history —
+    # whatever was pasted or typed, tokens included). The bare
+    # words are topics, so ``history-design.md``,
+    # ``vim-design.md``, and ``gdb-design.md`` still ship.
+    ".rhistory",
+    ".octave_hist",
+    ".gnuplot_history",
+    ".gdb_history",
+    ".lldb_history",
+    "ghci_history",
+    "repl_history.jl",
+    ".iex_history",
+    ".lesshst",
+    ".viminfo",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -712,7 +732,16 @@ def _looks_like_secret(name: str) -> bool:
     password cache, and Bazaar's ``.bzr`` — all collected and
     would have shipped. ``git.md``, ``git-design.md``,
     ``svn-design.md``, and ``subversion-design.md`` stay
-    innocent.
+    innocent. So do the remaining REPL/debugger/editor
+    histories beside the shell histories — R ``.Rhistory``,
+    Octave ``.octave_hist``, gnuplot ``.gnuplot_history``,
+    ``.gdb_history``/``.lldb_history``, GHCi's
+    ``ghci_history``, Julia's ``repl_history.jl``, Elixir's
+    ``.iex_history``, less's ``.lesshst``, and Vim's
+    ``.viminfo`` (registers and command history, whatever was
+    pasted or typed) — all collected and would have shipped.
+    ``history-design.md``, ``vim-design.md``, and
+    ``gdb-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (

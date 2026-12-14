@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 323 tests, all passing. **No independent security review has been
+has 324 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -90,7 +90,8 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   `prod-auth.json`) or its dotless spelling (`pgpass.conf`,
   `vault-token.txt`, `prod.npmrc`), a credential store that is
   not a key file (shell/REPL/database histories such as
-  `.bash_history`/`.psql_history`, `.curlrc`/`.wgetrc`/
+  `.bash_history`/`.psql_history`,
+  `.Rhistory`/`.gdb_history`/`.viminfo`/`.lesshst`, `.curlrc`/`.wgetrc`/
   `.dockercfg`, browser stores such as `key4.db`, `logins.json`,
   `cookies.sqlite`, Chrome's `Login Data`/`Cookies`/
   `Local State`, the NSS `key3.db`/`cert9.db`, Safari's
@@ -374,10 +375,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-323 figure assumes all three are present.
+324 figure assumes all three are present.
 
 ```sh
-# Full test suite (323 tests; takes about a minute)
+# Full test suite (324 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

@@ -72,7 +72,8 @@ file embedded in a longer name (`backup_id_rsa`,
 dotless spelling (`pgpass.conf`, `vault-token.txt`,
 `prod.npmrc`), a credential store that is not a key file
 (shell/REPL/database histories such as
-`.bash_history`/`.psql_history`, `.curlrc`/`.wgetrc`/
+`.bash_history`/`.psql_history`,
+`.Rhistory`/`.gdb_history`/`.viminfo`/`.lesshst`, `.curlrc`/`.wgetrc`/
 `.dockercfg`, browser stores such as `key4.db`, `logins.json`,
 `cookies.sqlite`, Chrome's `Login Data`/`Cookies`/
 `Local State`, the NSS `key3.db`/`cert9.db`, Safari's
