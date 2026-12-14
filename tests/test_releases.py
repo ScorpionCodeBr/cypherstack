@@ -3537,3 +3537,63 @@ def test_collect_refuses_other_ecosystem_signing_keys(
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+
+def test_collect_refuses_authenticator_vault_backups(
+    tmp_path: Path,
+) -> None:
+    """Authenticator vault backups must refuse beside backup codes.
+
+    Regression: ``backup_codes.txt`` and ``recovery_codes.txt``
+    refused, but the second factor itself collected and would
+    have shipped — a 2FAS ``*.2fas`` backup, an Authenticator
+    Pro ``*.authpro`` export, an Aegis vault/backup, an andOTP
+    backup, a FreeOTP token export, TOTP/OTP seed and
+    authenticator/2FA backup files, and a wallet
+    ``seed_backup``. Whoever holds one mints valid codes
+    forever, which is stronger than a one-time backup code.
+    Innocent neighbours (``totp-design.md``,
+    ``authenticator-design.md``, ``backup-design.md``,
+    ``seed-design.md``, ``aegis-design.md``,
+    ``2fa-design.md``, ``otp-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/totp-design.md",
+        "docs/authenticator-design.md",
+        "docs/backup-design.md",
+        "docs/seed-design.md",
+        "docs/aegis-design.md",
+        "docs/2fa-design.md",
+        "docs/otp-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/backup.2fas",
+        "docs/backup.2fas.bak",
+        "docs/vault.authpro",
+        "docs/vault.authpro.bak",
+        "docs/aegis-backup.json",
+        "docs/aegis-vault.json",
+        "docs/andotp-backup.json",
+        "docs/freeotp-tokens.xml",
+        "docs/totp-seed.txt",
+        "docs/totp_backup.json",
+        "docs/otp-seed.txt",
+        "docs/authenticator-backup.json",
+        "docs/authenticatorSeed.txt",
+        "docs/2fa-backup.json",
+        "docs/2fa-seeds.txt",
+        "docs/seed-backup.txt",
+        "docs/totpseed.txt",
+    ):
+        planted = tmp_path / relative
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()

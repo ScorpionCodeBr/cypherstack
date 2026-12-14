@@ -159,6 +159,15 @@ SECRET_SUFFIXES = (
     # ``sec-design.md``/``rev-design.md`` still ship.
     ".sec",
     ".rev",
+    # Authenticator vault backups beside the ``backup_codes`` /
+    # ``recovery_codes`` pairs below: a 2FAS backup is
+    # ``<name>.2fas`` and an Authenticator Pro export is
+    # ``<name>.authpro``, each carrying the TOTP seeds that are
+    # the second factor itself. Their contents are JSON whose
+    # seed fields no content pattern knows, so the suffix is the
+    # only signal, and backups refuse via the mid-name check.
+    ".2fas",
+    ".authpro",
 )
 # Exact names other tooling writes credentials into: SSH private
 # keys, the npm/PyPI/netrc credential files, kubeconfig
@@ -513,6 +522,30 @@ SECRET_WORD_PAIRS = {
     # word alone is a topic (``wpa-design.md``,
     # ``supplicant-design.md`` ship); the pair is the config.
     ("wpa", "supplicant"),
+    # The second factor itself, beside its one-time
+    # ``backup_codes``/``recovery_codes`` above: an Aegis vault
+    # or backup (``aegis-vault.json``, ``aegis-backup.json``),
+    # an andOTP backup, a FreeOTP token export, and a TOTP/OTP
+    # seed or authenticator/2FA backup under the names those
+    # exports actually get — whoever holds one mints valid
+    # codes forever, which is stronger than a backup code. A
+    # ``seed_backup`` is the same material for a wallet. Either
+    # word alone is a topic (``totp-design.md``,
+    # ``authenticator-design.md``, ``backup-design.md``,
+    # ``seed-design.md``, ``aegis-design.md`` ship); the pair
+    # is the vault.
+    ("aegis", "backup"),
+    ("aegis", "vault"),
+    ("andotp", "backup"),
+    ("freeotp", "token"),
+    ("totp", "seed"),
+    ("totp", "backup"),
+    ("otp", "seed"),
+    ("authenticator", "backup"),
+    ("authenticator", "seed"),
+    ("2fa", "backup"),
+    ("2fa", "seed"),
+    ("seed", "backup"),
 }
 # Plurals count exactly like singulars: the single words above
 # already carry both forms (credentials, secrets, passwords), but
