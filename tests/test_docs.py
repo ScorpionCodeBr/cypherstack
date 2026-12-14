@@ -87,6 +87,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "communication-service token",
         "AI/search-service token",
         "CI/infrastructure-service token",
+        "connection-string password",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase

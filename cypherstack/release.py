@@ -1344,7 +1344,15 @@ def sha256_file(path: Path) -> str:
 # API-platform, feature-flag, and one infrastructure
 # body are fixed-length hex, so a non-hex body of the
 # same length does not match either; short prefix
-# mentions do not match).
+# mentions do not match) — and the connection-string
+# passwords pasted the same way: a database, queue, or
+# directory URL carrying its password inline under the
+# remaining common schemes (a SQLAlchemy ``+driver``
+# suffix counts too), and the labelled password segment
+# of a semicolon connection string or a JDBC query
+# string (an empty value and a ``<placeholder>`` /
+# ``****`` mask do not match; the passwordless and
+# user-only URL spellings do not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1415,7 +1423,16 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|(?<![A-Za-z])(?:AccountKey|SharedAccessKey)="
     rb"[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])"
     rb"|(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb"
-    rb"|rediss?|amqps?)://[^\s/:@]+:[^\s/@]+@"
+    rb"|rediss?|amqps?|cockroachdb|sqlserver|mssql|oracle"
+    rb"|cassandra|neo4j|bolt|clickhouse|snowflake|couchdb"
+    rb"|ldaps?|mqtts?|nats|stomp)(?:\+[a-z0-9]+)?"
+    rb"://[^\s/:@]+:[^\s/@]+@"
+    # Connection-string passwords (see above). The labelled
+    # segment is the secret; empty and masked/placeholder
+    # values are how examples spell it, so they do not match.
+    # The alternation keeps this file from matching itself.
+    rb"|(?i:[;?&][ \t]*(?:password|pwd)[ \t]*=[ \t]*"
+    rb"[^;\s&<*{][^;\s&]*)"
     # Bearer credentials (see above). The webhook token and the
     # header credential are the secret; the JWT shape is fixed
     # by its JSON header/payload prefixes and signature segment.

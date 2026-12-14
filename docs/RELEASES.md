@@ -200,7 +200,12 @@ API key), or a CI/infrastructure-service token under its
 issuer's distinctive prefix or shape (a build-service API
 token, a forge repository access token, a package-registry
 API key, an API-platform key, a feature-flag key, or an
-infrastructure-state token) — pasted into an
+infrastructure-state token), or a connection-string
+password (a database, queue, or directory URL carrying
+its password inline under the remaining common schemes,
+or the labelled password segment of a semicolon
+connection string or a JDBC query string — passwordless
+URLs and empty or masked values still ship) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,

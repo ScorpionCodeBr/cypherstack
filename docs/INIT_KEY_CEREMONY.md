@@ -202,7 +202,9 @@ What happens:
   web-scraping, embedding, automation, or vector-database;
   a CI/infrastructure-service token — build-service, forge
   repository, package-registry, API-platform, feature-flag,
-  or infrastructure-state)
+  or infrastructure-state; a connection-string password
+  — a database, queue, or directory URL password, or the
+  labelled segment of a semicolon/JDBC connection string)
   in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails

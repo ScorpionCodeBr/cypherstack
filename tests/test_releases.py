@@ -4237,3 +4237,69 @@ def test_ci_infrastructure_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+def test_connection_string_passwords_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Connection-string passwords refuse wherever pasted.
+
+    Regression: the content scan knew a database URL with its
+    password inline only under a handful of schemes, so the
+    same password under another database, queue, or directory
+    scheme — or as the labelled segment of a semicolon
+    connection string or a JDBC query string — pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release, handing every reader
+    the maintainer's database. Passwordless and user-only
+    URLs, an empty labelled value, and masked/placeholder
+    values still ship. Strings are built by concatenation so
+    this shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    secret = "s3" + "cret-value"
+    for innocent in (
+        "cockroachdb://app@db.example/app",
+        "cockroachdb://db.example/app",
+        "ldaps://directory.example",
+        "Server=db.example;Database=app;Password" + "=;",
+        "Server=db.example;Password" + "=<your-password>;",
+        "Server=db.example;Password" + "=****;",
+        "connection-string design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "cockroachdb://app:" + secret + "@db.example/app",
+        "sqlserver://app:" + secret + "@db.example/app",
+        "mssql+pyodbc://app:" + secret + "@db.example/app",
+        "oracle://app:" + secret + "@db.example:1521/svc",
+        "cassandra://app:" + secret + "@db.example/keyspace",
+        "neo4j://app:" + secret + "@db.example:7687",
+        "bolt://app:" + secret + "@db.example:7687",
+        "clickhouse://app:" + secret + "@db.example/app",
+        "snowflake://app:" + secret + "@acct.example/app",
+        "couchdb://app:" + secret + "@db.example/app",
+        "ldap://cn=admin,dc=example:" + secret + "@dir.example",
+        "ldaps://app:" + secret + "@dir.example",
+        "mqtt://app:" + secret + "@broker.example:8883",
+        "mqtts://app:" + secret + "@broker.example:8883",
+        "nats://app:" + secret + "@queue.example:4222",
+        "stomp://app:" + secret + "@queue.example:61613",
+        "Server=db.example;Database=app;User Id=sa;Password"
+        + "="
+        + secret
+        + ";",
+        "Data Source=db.example;Pwd" + "=" + secret + ";",
+        "jdbc:postgresql://db.example/app?user=app&password"
+        + "="
+        + secret,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the password.
+        assert secret not in str(exc.value)
