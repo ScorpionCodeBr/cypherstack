@@ -234,7 +234,9 @@ What happens:
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —
   rotate that key too. Public counterparts still
-  ship. The content scan streams files with a 128 KiB
+  ship. The same material saved as UTF-16/UTF-32 text (a
+  Windows editor's default) refuses the same way. The content
+  scan streams files with a 128 KiB
   overlap, so a long credential crossing a read boundary is
   still caught.
 - Assembly refuses an incomplete tree (for example a missing

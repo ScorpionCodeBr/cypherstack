@@ -252,7 +252,11 @@ so refusing does not re-publish it — the signing-side scan knows only
 the release key itself, so any other key would otherwise ship
 inside the signed release. Public counterparts still ship; a bare
 base64/DER/hex key with no header or distinctive prefix is not
-caught, and this is not a general secret scanner. The content
+caught, and this is not a general secret scanner. The same
+material encoded as UTF-16/UTF-32 text — a note saved by a
+Windows editor, every ASCII byte padded with NULs — refuses
+the same way: the scan also searches the de-interleaved
+UTF-16/UTF-32 views of each window. The content
 scan streams files with a 128 KiB overlap, so a long credential
 — a many-claim JSON Web Token, a long database-URL password —
 crossing a read boundary is still whole in one window; a single

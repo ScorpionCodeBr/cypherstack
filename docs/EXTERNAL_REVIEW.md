@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 350 tests, all passing. **No independent security review has been
+has 351 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -255,7 +255,10 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
   database-URL password — crossing a read boundary is still
-  whole in one window; a single credential whose structure
+  whole in one window, and the same material encoded as
+  UTF-16/UTF-32 text (a note saved by a Windows editor, every
+  ASCII byte padded with NULs) is caught in the
+  de-interleaved UTF-16/UTF-32 views of each window; a single credential whose structure
   completes only more than 128 KiB after it starts could
   still escape if it crosses a boundary in that span.
 - Release verification refuses symlinks, hard links,
@@ -461,10 +464,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-350 figure assumes all three are present.
+351 figure assumes all three are present.
 
 ```sh
-# Full test suite (350 tests; takes about a minute)
+# Full test suite (351 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

@@ -4677,3 +4677,50 @@ def test_workspace_app_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_utf16_utf32_encoded_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """A credential in UTF-16/UTF-32 text refuses like plain text.
+
+    Regression: the content scan searched only the raw bytes,
+    so a token pasted into a note saved by a Windows editor
+    (Notepad's "Unicode", PowerShell 5.1 ``Out-File`` — both
+    UTF-16LE, every ASCII byte followed by a NUL) matched no
+    pattern and shipped inside the signed release. The scan
+    now also searches the stride-2/stride-4 de-interleavings
+    of each window when the window carries that NUL padding.
+    Innocent UTF-16 prose, a publishable key, and a short
+    prefix mention still ship. Tokens are built by
+    concatenation so this shipped test file does not itself
+    carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "# notes\nutf-16 design notes, nothing secret here\n",
+        "# notes\n" + "pk_live_" + "A1" * 16 + "\n",
+        "# notes\n" + "ghp_" + "short" + "\n",
+    ):
+        for encoding in ("utf-16-le", "utf-16-be", "utf-32-le"):
+            notes.write_bytes(innocent.encode(encoding))
+            build_manifest(tmp_path, "9.9.9", 0)
+
+    token = "ghp_" + "A1" * 18
+    pem = "-----BEGIN " + "PRIVATE KEY-----\n"
+    for secret in (token, pem):
+        for encoding in (
+            "utf-16-le",
+            "utf-16-be",
+            "utf-16",
+            "utf-32-le",
+            "utf-32-be",
+        ):
+            notes.write_bytes(f"# backup\n{secret}\n".encode(encoding))
+            with pytest.raises(
+                ValueError, match="private-key/credential material"
+            ) as exc:
+                build_manifest(tmp_path, "9.9.9", 0)
+            # The refusal names the place, never the token.
+            assert token not in str(exc.value)

@@ -1714,8 +1714,33 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # whose structure completes only more than 128 KiB after it
 # starts could still escape if it crosses a boundary in that
 # span; no issuer mints one anywhere near that size.
+#
+# The same window is also searched in its UTF-16/UTF-32 views:
+# a credential pasted into a note saved by a Windows editor
+# (Notepad's "Unicode", PowerShell 5.1 ``Out-File``) is UTF-16LE
+# on disk, every ASCII byte followed by a NUL, so no pattern
+# above matches the raw bytes and the token shipped. ASCII text
+# in UTF-16/UTF-32 is exactly the stride-2/stride-4
+# de-interleavings of the window (both parities / all four
+# phases, since the note need not start at offset 0), so those
+# views are searched too — but only when the window actually
+# carries the NUL padding such text has, so plain source files
+# pay for one search and sparse-NUL binaries are not
+# de-interleaved into phantom text.
 _SCAN_CHUNK_BYTES = 1024 * 1024
 _SCAN_OVERLAP_BYTES = 128 * 1024
+
+
+def _window_carries_credential(window: bytes) -> bool:
+    if _PRIVATE_KEY_BLOCK_RE.search(window):
+        return True
+    if window.count(b"\x00") < 16:
+        return False
+    return any(
+        _PRIVATE_KEY_BLOCK_RE.search(window[start::stride])
+        for stride in (2, 4)
+        for start in range(stride)
+    )
 
 
 def _carries_private_key_block(path: Path) -> bool:
@@ -1723,15 +1748,16 @@ def _carries_private_key_block(path: Path) -> bool:
 
     Streamed with an overlap tail (see ``_SCAN_OVERLAP_BYTES``),
     so a credential straddling a chunk boundary is still found
-    and a large file is never loaded whole. Raises ``OSError``
-    for an unreadable file: a file that cannot be read cannot
-    be cleared.
+    and a large file is never loaded whole. UTF-16/UTF-32
+    encoded text is searched in its de-interleaved views (see
+    above). Raises ``OSError`` for an unreadable file: a file
+    that cannot be read cannot be cleared.
     """
     tail = b""
     with open(path, "rb") as handle:
         while chunk := handle.read(_SCAN_CHUNK_BYTES):
             window = tail + chunk
-            if _PRIVATE_KEY_BLOCK_RE.search(window):
+            if _window_carries_credential(window):
                 return True
             tail = window[-_SCAN_OVERLAP_BYTES:]
     return False

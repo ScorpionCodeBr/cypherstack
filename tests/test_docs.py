@@ -94,6 +94,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "workspace/app-service token",
         "connection-string password",
         "128 KiB overlap",
+        "UTF-16/UTF-32",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
