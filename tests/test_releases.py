@@ -4403,3 +4403,61 @@ def test_model_platform_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_business_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Business-service tokens refuse wherever pasted.
+
+    Regression: the content scan knew the model-platform
+    keys, but an observability user key, license key,
+    agent token, or ingest key, a CRM private-app token, a
+    mapping secret token, a media-service private key, an
+    auth-service secret, a form-service token, or a
+    media-cloud URL carrying its secret inline pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release. Short prefix
+    mentions, non-hex fixed-shape bodies, the mapping
+    public token, and the credential-free media-cloud URL
+    still ship. Tokens are built by concatenation so this
+    shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "NRAK-" + "short",
+        "NRAL-" + "g" * 42,
+        "dt0c01." + "short" + "." + "short",
+        "hcaik_" + "short",
+        "pat-na1-" + "g" * 8 + "-" + "g" * 4 + "-" + "g" * 4
+        + "-" + "g" * 4 + "-" + "g" * 12,
+        "pk.eyJ1Ijoi" + "A1" * 20 + ".signaturepart" + "B2" * 10,
+        "private_" + "short",
+        "secret-live-" + "short",
+        "tfp_" + "short",
+        "cloudinary://" + "mycloud",
+        "business-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "NRAK-" + "A1" * 14,
+        "NRAL-" + "a1" * 21,
+        "dt0c01." + "A1" * 12 + "." + "B2" * 32,
+        "hcaik_" + "a1" * 29,
+        "pat-na1-" + "01234567-89ab-cdef-0123-456789abcdef",
+        "sk.eyJ1Ijoi" + "A1" * 20 + ".signaturepart" + "B2" * 10,
+        "private_" + "A1" * 15 + "=",
+        "secret-live-" + "A1" * 20,
+        "tfp_" + "A1" * 22,
+        "cloudinary://123456789012345:" + "s3cr3tvalue" + "@mycloud",
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

@@ -204,8 +204,10 @@ What happens:
   repository, package-registry, API-platform, feature-flag,
   or infrastructure-state; a model-platform token —
   chat-model, inference, tracing-platform,
-  voice-synthesis, or embedding; a connection-string
-  password
+  voice-synthesis, or embedding; a business-service
+  token — observability, CRM, mapping, media-service,
+  auth-service, form-service, or a media-cloud URL
+  secret; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

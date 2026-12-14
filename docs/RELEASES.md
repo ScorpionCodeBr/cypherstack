@@ -204,7 +204,13 @@ infrastructure-state token), or a model-platform token
 under its issuer's distinctive prefix (a chat-model API
 key, an inference API key, a tracing-platform secret or
 personal token, a voice-synthesis API key, or an
-embedding API key), or a connection-string
+embedding API key), or a business-service token
+under its issuer's distinctive prefix or shape (an
+observability user key, license key, agent token, or
+ingest key, a CRM private-app token, a mapping secret
+token, a media-service private key, an auth-service
+secret, a form-service token, or a media-cloud URL
+carrying its secret inline), or a connection-string
 password (a database, queue, or directory URL carrying
 its password inline under the remaining common schemes,
 or the labelled password segment of a semicolon

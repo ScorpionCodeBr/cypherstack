@@ -1361,7 +1361,17 @@ def sha256_file(path: Path) -> str:
 # embedding API key beside the one above (the fixed-shape
 # bodies are hex, so a non-hex body of the same length
 # does not match either; short prefix mentions do not
-# match).
+# match) — and the business-service tokens pasted the
+# same way under their issuers' distinctive prefixes or
+# shapes: an observability user key, license key, agent
+# token, or ingest key, a CRM private-app token in its
+# region-tagged UUID shape, a mapping secret token beside
+# its public counterpart (which does not match), a
+# media-service private key, an auth-service secret, a
+# form-service token, and a media-cloud URL carrying its
+# secret inline (the credential-free spelling does not
+# match; short prefix mentions and non-hex fixed-shape
+# bodies do not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1565,6 +1575,23 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|lsv2_(?:sk|pt)_[0-9a-f]{32}_[0-9a-f]{10}"
     rb"|sk_[0-9a-f]{48}(?![0-9a-f])"
     rb"|pa-[A-Za-z0-9_-]{40,})"
+    # Business-service tokens (see above). Minimum lengths
+    # sit at or just under the issuers' own, so a short
+    # prefix mention in prose does not match but a real
+    # token does; the license-key and CRM bodies are hex,
+    # so a non-hex body of the same length does not match,
+    # and the mapping public token does not match either.
+    rb"|(?<![A-Za-z0-9_])(?:NRAK-[A-Za-z0-9]{20,}"
+    rb"|NRAL-[0-9a-f]{32,}(?![0-9a-f])"
+    rb"|dt0c01\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{40,}"
+    rb"|hcaik_[A-Za-z0-9]{30,}"
+    rb"|pat-(?:na1|eu1)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}"
+    rb"-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f-])"
+    rb"|sk\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}"
+    rb"|private_[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/=])"
+    rb"|secret-(?:live|test)-[A-Za-z0-9=_-]{20,}"
+    rb"|tfp_[A-Za-z0-9_-]{30,})"
+    rb"|cloudinary://[0-9]+:[^\s/@<*{][^\s/@]*@"
 )
 
 
