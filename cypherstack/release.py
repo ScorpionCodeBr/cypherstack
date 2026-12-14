@@ -273,6 +273,21 @@ SECRET_NAMES = {
     ".weechat",
     ".hexchat",
     ".purple",
+    # Session-cookie and password-hash files beside
+    # ``.htpasswd`` and the ``passwd`` word: git's HTTP cookie
+    # jar ``.gitcookies`` (session cookies for the remotes it
+    # fetches from), the X11/ICE session cookies
+    # ``.Xauthority``/``.ICEauthority`` (whoever holds one can
+    # connect to the display), Apache's ``.htdigest`` (digest
+    # password hashes, beside ``.htpasswd``), and a copy of the
+    # system ``shadow`` file (password hashes, beside the
+    # ``passwd`` word). ``shadow`` is an exact name only, not a
+    # secret word, so ``shadow-design.md`` still ships.
+    ".gitcookies",
+    ".xauthority",
+    ".iceauthority",
+    ".htdigest",
+    "shadow",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -618,7 +633,14 @@ def _looks_like_secret(name: str) -> bool:
     ``mutt-design.md``, ``irssi.md``, ``weechat.md``,
     ``purple.md``, ``sentry-design.md``,
     ``databricks-design.md``, and ``coveralls-design.md``
-    stay innocent.
+    stay innocent. So do the session-cookie and
+    password-hash files beside ``.htpasswd`` and the
+    ``passwd`` word — git's HTTP cookie jar ``.gitcookies``,
+    the X11/ICE session cookies ``.Xauthority``/
+    ``.ICEauthority``, Apache's ``.htdigest``, and a copy of
+    the system ``shadow`` file — all collected and would have
+    shipped. ``shadow-design.md``, ``x11-design.md``, and
+    ``git-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (

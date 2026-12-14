@@ -96,7 +96,10 @@ Alpine's `.pine-passfile`, `.mcabberrc`, `.megarc`, and the
 token rc files `.databrickscfg`, `.sentryclirc`,
 `.coveralls.yml`) or a chat-client directory whose generic
 inner names hold server passwords (`.irssi`, `.weechat`,
-`.hexchat`, `.purple`), any symlink, or any hard
+`.hexchat`, `.purple`), a session-cookie or
+password-hash file (git's `.gitcookies`, the X11/ICE
+`.Xauthority`/`.ICEauthority`, Apache's `.htdigest`, a
+copy of the system `shadow` file), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

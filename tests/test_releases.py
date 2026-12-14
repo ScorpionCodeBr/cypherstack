@@ -2893,6 +2893,51 @@ def test_collect_refuses_account_rc_files_and_chat_dirs(
             planted.parent.rmdir()
 
 
+def test_collect_refuses_session_cookies_and_password_hashes(
+    tmp_path: Path,
+) -> None:
+    """Session-cookie and password-hash files must refuse.
+
+    Regression: ``.htpasswd`` and the ``passwd`` word refused,
+    but the session-cookie and password-hash files beside them
+    collected and would have shipped — git's HTTP cookie jar
+    ``.gitcookies``, the X11/ICE session cookies
+    ``.Xauthority``/``.ICEauthority``, Apache's ``.htdigest``,
+    and a copy of the system ``shadow`` file. Innocent
+    neighbours (``shadow-design.md``, ``x11-design.md``,
+    ``git-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/shadow-design.md",
+        "docs/x11-design.md",
+        "docs/git-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.gitcookies",
+        "scripts/my-gitcookies",
+        "docs/.Xauthority",
+        "docs/.ICEauthority",
+        "scripts/.htdigest",
+        "docs/.htdigest.bak",
+        "docs/shadow",
+        "scripts/shadow.txt",
+        "docs/etc-shadow",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_verify_refuses_listed_secret_looking_files(
     tmp_path: Path,
 ) -> None:
