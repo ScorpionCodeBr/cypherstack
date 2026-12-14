@@ -226,6 +226,17 @@ still ships — a profile API key or organization access
 token, a marketplace access token, a billing API key, a
 legacy gateway API key, a checkout secret key — its public
 key still ships — or a checkout session secret), or a
+workspace/app-service token under its issuer's distinctive
+prefix or shape (a task-workspace personal token or a
+marketing-platform private key — the publishable payment
+keys under that prefix still ship — a board-service API
+token, a scheduling API key, a serverless-database API
+key, a market-data API key, a mail-service API key, a
+publishing-platform admin key, a CRM refresh or access
+token, a streaming OAuth token, an automation webhook URL
+carrying its secret path, a cloud session token, a
+realtime-collaboration secret key — its public key still
+ships — or an internal-tool API token), or a
 connection-string password (a database, queue, or
 directory URL carrying its password inline under the
 remaining common schemes,

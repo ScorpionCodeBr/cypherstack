@@ -220,7 +220,13 @@ What happens:
   key or organization access token, a marketplace access
   token, a billing API key, a legacy gateway API key, a
   checkout secret key, or a checkout session secret; a
-  connection-string password
+  workspace/app-service token — task-workspace personal,
+  marketing-platform private, board-service,
+  scheduling, serverless-database, market-data,
+  mail-service, publishing-platform admin, CRM refresh
+  or access, streaming OAuth, automation webhook URL,
+  cloud session, realtime-collaboration secret, or
+  internal-tool; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

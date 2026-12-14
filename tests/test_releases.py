@@ -4603,3 +4603,77 @@ def test_payment_access_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_workspace_app_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Workspace/app-service tokens refuse wherever pasted.
+
+    Regression: the content scan knew the payment-access
+    tokens, but a task-workspace personal token or a
+    marketing-platform private key, a board-service API
+    token, a scheduling API key, a serverless-database API
+    key, a market-data API key, a mail-service API key, a
+    publishing-platform admin key, a CRM refresh or access
+    token, a streaming OAuth token, an automation webhook
+    URL, a cloud session token, a realtime-collaboration
+    secret key, or an internal-tool API token pasted into
+    ``docs/notes.md`` collected, hashed, and would have
+    shipped inside the signed release. Short prefix
+    mentions, non-hex fixed-shape bodies, and the
+    publishable/public counterparts still ship. Tokens are
+    built by concatenation so this shipped test file does
+    not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "pk_live_" + "A1" * 16,
+        "pk_test_" + "A1" * 16,
+        "pk_" + "short",
+        "ATTA" + "short",
+        "ATTA" + "g1" * 32,
+        "cal_live_" + "short",
+        "xau_" + "short",
+        "CG-" + "short",
+        "mlsn." + "short",
+        "g1" * 12 + ":" + "h2" * 32,
+        "1000." + "g1" * 16 + "." + "h2" * 16,
+        "00D" + "short",
+        "oauth:" + "short",
+        "https://hooks.zapier.com/hooks/catch/" + "short",
+        "FQoGZXIvYXdz" + "short",
+        "sk_prod_" + "short",
+        "pk_prod_" + "A1" * 16,
+        "retool_ak_" + "short",
+        "workspace/app-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "pk_" + "A1" * 16,
+        "pk_" + "a1" * 17,
+        "ATTA" + "a1" * 32,
+        "cal_live_" + "A1" * 16,
+        "xau_" + "A1" * 16,
+        "CG-" + "A1" * 16,
+        "mlsn." + "a1" * 16,
+        "a1" * 12 + ":" + "b2" * 32,
+        "1000." + "a1" * 16 + "." + "b2" * 16,
+        "00D" + "A1" * 6 + "!AQ" + "A1" * 20,
+        "oauth:" + "a1" * 15,
+        "https://hooks.zapier.com/hooks/catch/" + "1234567/abcdefg/",
+        "FQoGZXIvYXdz" + "A1" * 40,
+        "sk_prod_" + "A1" * 16,
+        "sk_dev_" + "A1" * 16,
+        "retool_ak_" + "A1" * 16,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

@@ -1396,7 +1396,25 @@ def sha256_file(path: Path) -> str:
 # API key beside its client encryption key (which does
 # not match), a checkout secret key beside its public key
 # (which does not match), and a checkout session secret
-# (short prefix mentions do not match).
+# (short prefix mentions do not match) — and the
+# workspace/app-service tokens pasted the same way under
+# their issuers' distinctive prefixes or shapes: a task
+# workspace personal token and a marketing-platform
+# private key under one shared prefix (the publishable
+# payment keys under that prefix, whose next segment is a
+# mode word, do not match), a board-service API token, a
+# scheduling API key, a serverless-database API key, a
+# market-data API key, a mail-service API key beside the
+# ones above, a publishing-platform admin key in its
+# colon-joined fixed hex shape, a CRM refresh token in
+# its dotted fixed shape and a CRM access token in its
+# org-tagged shape, a streaming OAuth token, an
+# automation webhook URL carrying its secret path, a
+# cloud session token beside the access-key IDs above, a
+# realtime-collaboration secret key beside its public
+# key (which does not match), and an internal-tool API
+# token (short prefix mentions and non-hex fixed-shape
+# bodies do not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1653,6 +1671,30 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|(?:APP_USR|TEST)-[0-9]{6,}-[0-9]{6}"
     rb"-[A-Za-z0-9]{16,}-[0-9]+"
     rb"|\$aact_(?:prod|hmlg)_[A-Za-z0-9_-]{16,}"
+    # Workspace/app-service tokens (see above). Minimum
+    # lengths sit at or just under the issuers' own, so a
+    # short prefix mention in prose does not match but a
+    # real token does; the admin/refresh bodies are
+    # fixed-length hex, so a non-hex body of the same
+    # length does not match either, and the publishable
+    # payment keys under the shared prefix do not match
+    # because a mode word and underscore follow it.
+    rb"|(?<![A-Za-z0-9_])(?:pk_[A-Za-z0-9]{30,}"
+    rb"|ATTA[0-9a-f]{64}(?![0-9a-f])"
+    rb"|cal_live_[A-Za-z0-9_-]{20,}"
+    rb"|xau_[A-Za-z0-9_-]{20,}"
+    rb"|CG-[A-Za-z0-9_-]{20,}"
+    rb"|mlsn\.[A-Za-z0-9_-]{20,}"
+    rb"|sk_(?:prod|dev)_[A-Za-z0-9_-]{20,}"
+    rb"|retool_ak_[A-Za-z0-9_-]{20,})"
+    rb"|(?<![0-9a-f])[0-9a-f]{24}:[0-9a-f]{64}(?![0-9a-f])"
+    rb"|(?<![0-9])1000\.[0-9a-f]{32}\.[0-9a-f]{32}"
+    rb"(?![0-9a-f])"
+    rb"|(?<![A-Za-z0-9])00D[A-Za-z0-9]{12,15}![A-Za-z0-9._-]{20,}"
+    rb"|(?<![A-Za-z0-9_])oauth:[a-z0-9]{30}(?![a-z0-9])"
+    rb"|https://hooks\.zapier\.com/hooks/catch/"
+    rb"[0-9]+/[A-Za-z0-9_-]{6,}/?"
+    rb"|(?<![A-Za-z0-9_+/])FQoGZXIvYXdz[A-Za-z0-9_+/=-]{40,}"
 )
 
 
