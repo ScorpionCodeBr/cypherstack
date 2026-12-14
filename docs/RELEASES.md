@@ -174,7 +174,11 @@ header, a JSON Web Token), or a SaaS/OAuth token under its
 issuer's distinctive prefix (a model-hub, issue-tracker,
 storefront, design-tool, backend, AI-inference,
 container-registry, or mail-service API token; an OAuth access
-token, client secret, or refresh token) — pasted into an
+token, client secret, or refresh token), or a platform/deploy
+token under its issuer's distinctive prefix (a secrets-manager,
+config-service, deploy-platform, data-platform, chat app-level,
+observability, error-tracking, issue-tracker, password-manager
+service, forge runner/deploy, or notes-workspace token) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,

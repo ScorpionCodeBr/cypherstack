@@ -1296,7 +1296,15 @@ def sha256_file(path: Path) -> str:
 # prefixes: a model-hub, issue-tracker, storefront, design-tool,
 # backend, AI-inference, container-registry, or mail-service API
 # token, and an OAuth access token, client secret, or refresh
-# token (short prefix mentions do not match). Their name checks
+# token (short prefix mentions do not match) — and the
+# platform/deploy tokens pasted the same way under their
+# issuers' distinctive prefixes: a secrets-manager token, a
+# config-service token, a deploy-platform token (several
+# issuers), a data-platform token, a chat app-level token, an
+# observability or error-tracking token, an issue-tracker API
+# token in its fixed-prefix shape, a password-manager service
+# token, a forge runner/deploy token beside the personal one
+# above, and a notes-workspace integration token. Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
@@ -1392,6 +1400,24 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|ya29\.[A-Za-z0-9_-]{20,}"
     rb"|GOCSPX-[A-Za-z0-9_-]{20,})"
     rb"|(?<![0-9/])1//0[A-Za-z0-9_-]{20,}"
+    # Platform/deploy tokens (see above). Minimum lengths sit
+    # at or just under the issuers' own, so a short prefix
+    # mention in prose does not match but a real token does.
+    rb"|(?<![A-Za-z0-9_])(?:hv[bsr]\.[A-Za-z0-9]{24,}"
+    rb"|dp\.(?:st|sa|pt|ct|scim|audit)\.[A-Za-z0-9_.-]{20,}"
+    rb"|(?:fm1|fo1|fu1)_[A-Za-z0-9_-]{20,}"
+    rb"|rnd_[A-Za-z0-9]{20,}"
+    rb"|nfp_[A-Za-z0-9]{20,}"
+    rb"|HRKU-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}"
+    rb"-[0-9a-f]{4}-[0-9a-f]{12}"
+    rb"|dapi[0-9a-f]{32}(?![0-9a-f])"
+    rb"|xapp-[0-9]-[A-Za-z0-9-]{20,}"
+    rb"|glsa_[A-Za-z0-9]{20,}"
+    rb"|sntrys_[A-Za-z0-9_-]{20,}"
+    rb"|ATATT3xFfGF0[A-Za-z0-9_-]{20,}"
+    rb"|ops_eyJ[A-Za-z0-9_-]{20,}"
+    rb"|gl(?:rt|dt|soat|agent|cbt)-[A-Za-z0-9_-]{20,}"
+    rb"|ntn_[A-Za-z0-9]{30,})"
 )
 
 

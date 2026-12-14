@@ -3898,3 +3898,71 @@ def test_collect_refuses_authenticator_vault_backups(
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+
+def test_platform_tokens_refuse_by_content(tmp_path: Path) -> None:
+    """Platform/deploy prefixed tokens refuse wherever pasted.
+
+    Regression: the content scan knew forge/registry/service/
+    bearer/SaaS credentials, but a secrets-manager, config-
+    service, deploy-platform, data-platform, chat app-level,
+    observability, error-tracking, issue-tracker, password-
+    manager service, forge runner/deploy, or notes-workspace
+    token pasted into ``docs/notes.md`` collected, hashed, and
+    would have shipped inside the signed release. Short prefix
+    mentions still ship. Tokens are built by concatenation so
+    this shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "hvs." + "short",
+        "dp.st." + "short",
+        "fm1_" + "short",
+        "rnd_" + "short",
+        "nfp_" + "short",
+        "HRKU-" + "short",
+        "dapi" + "short",
+        "xapp-" + "short",
+        "glsa_" + "short",
+        "sntrys_" + "short",
+        "ATATT3xFfGF0" + "short",
+        "ops_eyJ" + "short",
+        "glrt-" + "short",
+        "ntn_" + "short",
+        "platform-design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "hvs." + "A" * 24,
+        "hvb." + "A" * 24,
+        "dp.st." + "A" * 43,
+        "dp.sa." + "A" * 43,
+        "dp.pt." + "A" * 43,
+        "fm1_" + "A" * 40,
+        "fo1_" + "A" * 40,
+        "fu1_" + "A" * 40,
+        "rnd_" + "A" * 32,
+        "nfp_" + "A" * 40,
+        "HRKU-" + "a" * 8 + "-" + "a" * 4 + "-" + "a" * 4
+        + "-" + "a" * 4 + "-" + "a" * 12,
+        "dapi" + "a" * 32,
+        "xapp-1-A" + "0" * 10 + "-" + "0" * 12 + "-" + "a" * 64,
+        "glsa_" + "A" * 32 + "_" + "a" * 8,
+        "sntrys_eyJ" + "A" * 40,
+        "ATATT3xFfGF0" + "A" * 40,
+        "ops_eyJ" + "A" * 40,
+        "glrt-" + "A" * 20,
+        "gldt-" + "A" * 20,
+        "glsoat-" + "A" * 20,
+        "ntn_" + "A" * 40,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
