@@ -3188,6 +3188,66 @@ def test_collect_refuses_crypto_wallet_directories(
             top.unlink()
 
 
+def test_collect_refuses_browser_profile_directories(
+    tmp_path: Path,
+) -> None:
+    """Browser/mail profile directories must refuse as a whole.
+
+    Regression: only some inner stores refused on their own
+    (``logins.json``, ``key4.db``, ``Cookies``, ``Local State``),
+    but a copied browser/mail profile collected and would have
+    shipped — its history, session, form-history, and mail files
+    sit under generic inner names no other rule sees: Firefox's
+    ``places.sqlite``/``sessionstore.jsonlz4`` under
+    ``.mozilla``, Thunderbird's mail under ``.thunderbird``
+    ``ImapMail/``, and Chrome's ``History``/``Current Session``
+    under ``google-chrome`` (likewise ``chromium``, Brave's
+    ``BraveSoftware``/``Brave-Browser``, ``microsoft-edge``,
+    ``vivaldi``, ``opera``, and profile-root backups). Exact
+    names only, so innocent neighbours (``google-chrome.md``,
+    ``chromium.md``, ``mozilla.md``, ``thunderbird.md``,
+    ``firefox.md``, ``brave-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/google-chrome.md",
+        "docs/chromium.md",
+        "docs/mozilla.md",
+        "docs/thunderbird.md",
+        "docs/firefox.md",
+        "docs/brave-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.mozilla/firefox/abc.default/places.sqlite",
+        "docs/.thunderbird/abc.default/ImapMail/inbox",
+        "docs/google-chrome/Default/History",
+        "scripts/chromium/Default/Current Session",
+        "docs/BraveSoftware/Brave-Browser/Default/History",
+        "docs/microsoft-edge/Default/History",
+        "scripts/vivaldi/Default/History",
+        "docs/opera/History",
+        "docs/.mozilla.bak/firefox/abc.default/places.sqlite",
+        "docs/google-chrome.bak/Default/History",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        # Remove the whole planted entry.
+        top = tmp_path / relative.split("/")[0] / relative.split("/")[1]
+        if top.is_dir():
+            shutil.rmtree(top)
+        else:
+            top.unlink()
+
+
 def test_collect_refuses_network_credential_files(
     tmp_path: Path,
 ) -> None:

@@ -417,6 +417,39 @@ SECRET_NAMES = {
     # ``properties-design.md`` still ship.
     "key.properties",
 }
+# Browser/mail profile directories beside the browser credential
+# stores in SECRET_NAMES above: only some inner names refuse on
+# their own (``logins.json``, ``key4.db``, ``Cookies``,
+# ``Local State``), while the rest of a copied profile — history
+# and session files (``places.sqlite``, ``sessionstore.jsonlz4``,
+# Chrome's ``History``/``Current Session``), form history, and
+# Thunderbird's mail folders under ``ImapMail/`` — sit under
+# generic names no other rule sees, so the profile root itself
+# must refuse: Firefox ``.mozilla``, Thunderbird ``.thunderbird``,
+# and the Chromium-family profile roots under ``~/.config``
+# (``google-chrome`` and its beta/unstable channels, ``chromium``,
+# Brave's ``BraveSoftware``/``Brave-Browser``, ``microsoft-edge``,
+# ``vivaldi``, ``opera``). These are exact names only, checked
+# separately below, because the SECRET_NAMES backup rule
+# (``stem.``) would also refuse an innocent ``google-chrome.md``
+# or ``chromium.md`` guide; a backup of the profile root
+# (``google-chrome.bak``, ``.mozilla.old``) still refuses, and
+# ``mozilla.md``/``thunderbird.md``/``firefox.md``/
+# ``brave-design.md`` still ship.
+SECRET_PROFILE_DIRS = {
+    ".mozilla",
+    ".thunderbird",
+    "google-chrome",
+    "google-chrome-beta",
+    "google-chrome-unstable",
+    "chromium",
+    "bravesoftware",
+    "brave-browser",
+    "microsoft-edge",
+    "microsoft-edge-beta",
+    "vivaldi",
+    "opera",
+}
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
 # password.txt. Delimited, so tokenizer.ts and secretary.md — words
@@ -882,6 +915,18 @@ def _looks_like_secret(name: str) -> bool:
     holding the keystore passwords in plaintext — all collected
     and would have shipped. ``sec-design.md``, ``rev-design.md``,
     ``key-properties-guide.md``, and ``properties-design.md``
+    stay innocent. So do browser/mail profile directories beside
+    the browser credential stores — Firefox ``.mozilla``,
+    Thunderbird ``.thunderbird``, and the Chromium-family profile
+    roots ``google-chrome``, ``chromium``, Brave's
+    ``BraveSoftware``/``Brave-Browser``, ``microsoft-edge``,
+    ``vivaldi``, and ``opera`` (backups included) — whose history,
+    session, form-history, and mail files sit under generic inner
+    names (``places.sqlite``, ``History``, ``ImapMail/``) no other
+    rule sees, while only some inner stores (``logins.json``,
+    ``Cookies``) refused on their own. Exact names only, so
+    ``google-chrome.md``, ``chromium.md``, ``mozilla.md``,
+    ``thunderbird.md``, ``firefox.md``, and ``brave-design.md``
     stay innocent.
     """
     lowered = name.lower()
@@ -890,6 +935,12 @@ def _looks_like_secret(name: str) -> bool:
         or any(f"{suffix}." in lowered for suffix in SECRET_SUFFIXES)
         or lowered in SECRET_NAMES
         or any(lowered.startswith(f"{stem}.") for stem in SECRET_NAMES)
+        or lowered in SECRET_PROFILE_DIRS
+        or any(
+            lowered.startswith(f"{stem}.{backup}")
+            for stem in SECRET_PROFILE_DIRS
+            for backup in ("bak", "old", "backup", "orig")
+        )
         or _embedded_secret_name(lowered)
         or any(
             component in ("env", "envrc", "tfstate", "tfvars")

@@ -116,7 +116,14 @@ file, a network credential file beside the `*.ovpn` profile
 PSK and VPN secrets in plaintext, iwd's per-network `*.psk` /
 `*.8021x` files, the access-point `hostapd.conf`, or the
 Wi-Fi client `wpa_supplicant.conf` /
-`wpa_supplicant-wlan0.conf`), any symlink, or any hard
+`wpa_supplicant-wlan0.conf`), a browser/mail profile directory
+(Firefox `.mozilla`, Thunderbird `.thunderbird`, or a
+Chromium-family profile root such as `google-chrome`, `chromium`,
+Brave's `BraveSoftware`/`Brave-Browser`, `microsoft-edge`,
+`vivaldi`, or `opera`, backups included — their history, session,
+and mail files sit under generic inner names such as
+`places.sqlite`, `History`, and `ImapMail/`, while an innocent
+`google-chrome.md`/`chromium.md` guide still ships), any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent
