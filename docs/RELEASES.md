@@ -70,7 +70,18 @@ or a client config that holds passwords or tokens by design
 file embedded in a longer name (`backup_id_rsa`,
 `id_rsa_backup`, `my-wallet.dat`, `prod-auth.json`) or its
 dotless spelling (`pgpass.conf`, `vault-token.txt`,
-`prod.npmrc`), any symlink, or any hard
+`prod.npmrc`), a credential store that is not a key file
+(shell/REPL/database histories such as
+`.bash_history`/`.psql_history`, `.curlrc`/`.wgetrc`/
+`.dockercfg`, browser stores such as `key4.db`, `logins.json`,
+`cookies.sqlite`, Chrome's `Login Data`, or a
+password-manager export such as `bitwarden_export` or a
+`.1pux` container), an application config that holds secrets
+by design (`wp-config.php`, `.terraformrc`, `.authinfo`,
+`talosconfig`, `pip.conf`, `.yarnrc.yml`, `.condarc`,
+`nuget.config`), a pattern-named
+`<project>-firebase-adminsdk-<id>.json` service-account key
+or an OAuth `token_cache`, any symlink, or any hard
 link sits in one of the walked directories (or among the top-level
 files): copying follows symlinks, so a link pointing at the private
 release key would otherwise ship the key's bytes under an innocent

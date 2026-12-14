@@ -2523,6 +2523,71 @@ def test_collect_refuses_histories_and_credential_stores(
         planted.unlink()
 
 
+def test_collect_refuses_application_credential_configs(
+    tmp_path: Path,
+) -> None:
+    """App configs holding secrets by design must refuse.
+
+    Regression: tool credential files refused, but the application
+    configs that hold secrets under exact names collected and
+    would have shipped — WordPress ``wp-config.php`` (database
+    password and salts), Terraform CLI ``.terraformrc``,
+    Emacs ``.authinfo``, Talos ``talosconfig``, pip
+    ``pip.conf``, Yarn ``.yarnrc.yml``, conda ``.condarc``,
+    NuGet ``nuget.config`` — as did the pattern-named
+    ``<project>-firebase-adminsdk-<id>.json`` service-account
+    key and an OAuth ``token_cache``. Innocent neighbours
+    (``terraform-design.md``, ``wordpress-design.md``,
+    ``authinfo-design.md``, ``talos-design.md``,
+    ``firebase-design.md``, ``pip-design.md``,
+    ``yarn-design.md``, ``conda-design.md``,
+    ``nuget-design.md``, ``token-design.md``) still collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/terraform-design.md",
+        "docs/wordpress-design.md",
+        "docs/authinfo-design.md",
+        "docs/talos-design.md",
+        "docs/firebase-design.md",
+        "docs/pip-design.md",
+        "docs/yarn-design.md",
+        "docs/conda-design.md",
+        "docs/nuget-design.md",
+        "docs/token-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/wp-config.php",
+        "scripts/backup-wp-config.php",
+        "docs/.terraformrc",
+        "scripts/terraform.rc",
+        "docs/.authinfo",
+        "scripts/authinfo.gpg",
+        "docs/talosconfig",
+        "scripts/prod.talosconfig",
+        "docs/pip.conf",
+        "scripts/pip.ini",
+        "docs/.yarnrc.yml",
+        "scripts/.condarc",
+        "docs/nuget.config",
+        "scripts/myproject-firebase-adminsdk-abc12.json",
+        "docs/token_cache.json",
+        "scripts/msal_token_cache.json",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        planted.unlink()
+
+
 def test_private_key_blocks_refuse_by_content(tmp_path: Path) -> None:
     """An armored private-key block refuses wherever it is pasted.
 

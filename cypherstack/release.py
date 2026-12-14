@@ -180,6 +180,27 @@ SECRET_NAMES = {
     "cookies.sqlite",
     "login data",
     "web data",
+    # Application configs that hold secrets by design under exact
+    # names: WordPress ``wp-config.php`` (database password and
+    # salts), Terraform CLI ``.terraformrc``/``terraform.rc``
+    # (credentials blocks with API tokens), Emacs/Gnus
+    # ``.authinfo`` (passwords), Talos ``talosconfig`` (client
+    # key, like kubeconfig), pip ``pip.conf``/``pip.ini`` and
+    # Yarn ``.yarnrc.yml``/conda ``.condarc``/NuGet
+    # ``nuget.config`` (index/registry credentials and API keys),
+    # and the Azure MSAL token cache.
+    "wp-config.php",
+    ".terraformrc",
+    "terraform.rc",
+    ".authinfo",
+    "authinfo",
+    "talosconfig",
+    "pip.conf",
+    "pip.ini",
+    ".yarnrc.yml",
+    ".condarc",
+    "nuget.config",
+    "msal_token_cache.json",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -232,6 +253,12 @@ SECRET_WORD_PAIRS = {
     ("lastpass", "export"),
     ("keepass", "export"),
     ("1password", "export"),
+    # A Firebase Admin SDK key file is named
+    # ``<project>-firebase-adminsdk-<id>.json`` and carries a
+    # service-account private key; an OAuth ``token_cache`` is
+    # cached bearer tokens by name.
+    ("firebase", "adminsdk"),
+    ("token", "cache"),
 }
 # Plurals count exactly like singulars: the single words above
 # already carry both forms (credentials, secrets, passwords), but
@@ -391,7 +418,22 @@ def _looks_like_secret(name: str) -> bool:
     / ``.opvault`` containers) — all collected and would have
     shipped. ``history-design.md``, ``browser-history.md``,
     ``export-guide.md``, ``login-design.md``, ``curl-design.md``,
-    and ``bitwarden-design.md`` stay innocent.
+    and ``bitwarden-design.md`` stay innocent. So do the
+    application configs that hold secrets by design under exact
+    names — WordPress ``wp-config.php`` (database password and
+    salts), Terraform CLI ``.terraformrc``/``terraform.rc``
+    (credentials blocks), Emacs ``.authinfo``, Talos
+    ``talosconfig``, pip ``pip.conf``/``pip.ini``, Yarn
+    ``.yarnrc.yml``, conda ``.condarc``, NuGet ``nuget.config``
+    — and the credential files named by pattern rather than
+    exactly: a ``<project>-firebase-adminsdk-<id>.json``
+    service-account key and an OAuth ``token_cache`` (the Azure
+    ``msal_token_cache.json`` included); all collected and would
+    have shipped. ``terraform-design.md``,
+    ``wordpress-design.md``, ``authinfo-design.md``,
+    ``talos-design.md``, ``firebase-design.md``,
+    ``pip-design.md``, ``yarn-design.md``, ``conda-design.md``,
+    ``nuget-design.md``, and ``token-design.md`` stay innocent.
     """
     lowered = name.lower()
     if (
