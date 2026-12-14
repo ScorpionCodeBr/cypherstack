@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -3024,6 +3025,55 @@ def test_collect_refuses_remaining_browser_credential_stores(
         with pytest.raises(ValueError, match="looks like a secret"):
             collect_release_files(tmp_path)
         planted.unlink()
+
+
+def test_collect_refuses_vcs_metadata_directories(
+    tmp_path: Path,
+) -> None:
+    """Version-control metadata directories must refuse.
+
+    Regression: the credential directories (``.ssh``, ``.aws``,
+    ``.docker``) refused, but a nested checkout copied into a
+    walked directory collected and would have shipped — its
+    ``.git/config`` remote URLs routinely embed an access token,
+    Mercurial's ``.hg/hgrc`` carries auth passwords, and
+    Subversion's ``.svn`` plus the ``.subversion`` cache hold
+    server passwords (plaintext by default), as does Bazaar's
+    ``.bzr`` beside them. Innocent neighbours (``git.md``,
+    ``git-design.md``, ``svn-design.md``,
+    ``subversion-design.md``, ``mercurial-design.md``) still
+    collect.
+    """
+    _fake_tree(tmp_path)
+    innocents = (
+        "docs/git.md",
+        "docs/git-design.md",
+        "docs/svn-design.md",
+        "docs/subversion-design.md",
+        "docs/mercurial-design.md",
+    )
+    for relative in innocents:
+        (tmp_path / relative).write_text("# notes\n")
+    paths = [p.as_posix() for p in collect_release_files(tmp_path)]
+    for relative in innocents:
+        assert relative in paths
+
+    for relative in (
+        "docs/.git/config",
+        "scripts/.git.bak/config",
+        "docs/.hg/hgrc",
+        "docs/.svn/entries",
+        "scripts/.subversion/auth/svn.simple/creds",
+        "docs/.bzr/branch.conf",
+    ):
+        planted = tmp_path / relative
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("secret\n")
+        with pytest.raises(ValueError, match="looks like a secret"):
+            collect_release_files(tmp_path)
+        # Remove the whole planted metadata directory.
+        top = tmp_path / relative.split("/")[0] / relative.split("/")[1]
+        shutil.rmtree(top)
 
 
 def test_verify_refuses_listed_secret_looking_files(

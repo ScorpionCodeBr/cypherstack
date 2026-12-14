@@ -309,6 +309,21 @@ SECRET_NAMES = {
     ".iceauthority",
     ".htdigest",
     "shadow",
+    # Version-control metadata directories beside the credential
+    # directories above: a nested checkout copied into a walked
+    # directory carries its ``.git/config`` (remote URLs routinely
+    # embed an access token), Mercurial's ``.hg/hgrc`` (auth
+    # passwords), and Subversion's ``.svn`` plus the home
+    # ``.subversion`` cache (``auth/`` holds server passwords,
+    # plaintext by default), and Bazaar's ``.bzr``. The bare words
+    # are topics, not stores (``git.md``, ``svn-design.md`` must
+    # ship), so only the exact dotted directory names — and their
+    # backups — refuse; see the embedded-stem exclusions below.
+    ".git",
+    ".hg",
+    ".svn",
+    ".subversion",
+    ".bzr",
 }
 # Whole delimited words that name a credential store wherever they
 # appear in a file or directory name: credentials.json, secrets/,
@@ -472,6 +487,14 @@ _EMBEDDED_SECRET_NAMES = SECRET_NAMES | {
         "weechat",
         "hexchat",
         "purple",
+        # The version-control directories follow the same rule:
+        # ``git.md``/``svn-design.md``/``subversion-design.md``
+        # are topics, so only the exact dotted names refuse.
+        "git",
+        "hg",
+        "svn",
+        "subversion",
+        "bzr",
     }
 }
 
@@ -681,7 +704,15 @@ def _looks_like_secret(name: str) -> bool:
     ``Cookies.binarycookies`` — all collected and would have
     shipped. ``cookies-guide.md``, ``cookie-design.md``,
     ``local-state-design.md``, ``key-design.md``, and
-    ``cert-design.md`` stay innocent.
+    ``cert-design.md`` stay innocent. So do the
+    version-control metadata directories beside the credential
+    directories — a nested checkout's ``.git`` (its ``config``
+    remote URLs routinely embed an access token), Mercurial's
+    ``.hg``, Subversion's ``.svn`` and the ``.subversion``
+    password cache, and Bazaar's ``.bzr`` — all collected and
+    would have shipped. ``git.md``, ``git-design.md``,
+    ``svn-design.md``, and ``subversion-design.md`` stay
+    innocent.
     """
     lowered = name.lower()
     if (
