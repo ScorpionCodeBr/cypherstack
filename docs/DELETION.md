@@ -87,7 +87,7 @@ matter — and is never advertised to peers or readers.
 
 ## Tests
 
-`tests/test_deletion.py` (13 tests) pins the review's probe and its
+`tests/test_deletion.py` (14 tests) pins the review's probe and its
 variants: prune/delete then gossip (in-process, HTTP, and WebSocket)
 does not resurrect; pre-emptive denial blocks a post never held;
 deletion and pruned memory survive restart; a denied file copied

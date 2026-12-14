@@ -27,7 +27,7 @@ In the app, the node URL is editable in the toolbar. If no node
 answers, the reader shows the posts it already fetched, from a local
 cache labelled with its age — and, with no cache either, labelled demo
 posts (generated at runtime with real signatures) so the UI works
-standalone. See [`docs/MOBILE_AND_OFFLINE.md`](docs/MOBILE_AND_OFFLINE.md).
+standalone. See [`docs/MOBILE_AND_OFFLINE.md`](../docs/MOBILE_AND_OFFLINE.md).
 
 ## What lives where
 
