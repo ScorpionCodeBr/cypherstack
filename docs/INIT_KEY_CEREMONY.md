@@ -190,7 +190,9 @@ What happens:
   Nostr `nsec`; a WireGuard private/preshared config line; a
   signify/minisign or Tor onion-service secret key; a prefixed
   credential token — GitHub, GitLab, npm, PyPI, Slack, AWS,
-  Google, live payment, Tailscale) in a shipped
+  Google, live payment, Tailscale; a payment/commerce secret
+  — webhook signing, point-of-sale, shop consumer,
+  billing-platform, or gateway) in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails
   verification, with the matched token redacted in reports —

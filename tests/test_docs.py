@@ -82,6 +82,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "bearer credential",
         "SaaS/OAuth token",
         "platform/deploy token",
+        "payment/commerce secret",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase

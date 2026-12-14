@@ -3966,3 +3966,55 @@ def test_platform_tokens_refuse_by_content(tmp_path: Path) -> None:
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_payment_commerce_secrets_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Payment/commerce prefixed secrets refuse wherever pasted.
+
+    Regression: the content scan knew the live payment
+    secret/restricted key, but a webhook signing secret, a
+    point-of-sale access token or application secret, a shop
+    consumer key or secret, a billing-platform API key, or a
+    gateway access token pasted into ``docs/notes.md``
+    collected, hashed, and would have shipped inside the
+    signed release — the webhook secret alone lets its holder
+    forge payment events the maintainer's server trusts.
+    Short prefix mentions and a non-hex shop body still ship.
+    Secrets are built by concatenation so this shipped test
+    file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "whsec_" + "short",
+        "sq0atp-" + "short",
+        "sq0csp-" + "short",
+        "ck_" + "a" * 20,
+        "cs_" + "g" * 40,
+        "pdl_live_apikey_" + "short",
+        "access_token$production$" + "short",
+        "payment-design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "whsec_" + "A" * 32,
+        "sq0atp-" + "A" * 22,
+        "sq0csp-" + "A" * 43,
+        "ck_" + "a" * 40,
+        "cs_" + "a" * 40,
+        "pdl_live_apikey_" + "A" * 30,
+        "pdl_sdbx_apikey_" + "A" * 30,
+        "access_token$production$" + "a" * 16 + "$" + "a" * 32,
+        "access_token$sandbox$" + "a" * 16 + "$" + "a" * 32,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the secret.
+        assert token not in str(exc.value)

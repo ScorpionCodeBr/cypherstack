@@ -1304,7 +1304,13 @@ def sha256_file(path: Path) -> str:
 # observability or error-tracking token, an issue-tracker API
 # token in its fixed-prefix shape, a password-manager service
 # token, a forge runner/deploy token beside the personal one
-# above, and a notes-workspace integration token. Their name checks
+# above, and a notes-workspace integration token — and the
+# payment/commerce secrets pasted the same way under their
+# issuers' distinctive prefixes: a webhook signing secret
+# beside the live payment key above, a point-of-sale access
+# token or application secret, a shop consumer key or secret
+# in its fixed hex shape, a billing-platform API key, and a
+# gateway access token in its dollar-delimited shape. Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
 # notes carries only its prefix. Publishable/test counterparts
@@ -1418,6 +1424,17 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|ops_eyJ[A-Za-z0-9_-]{20,}"
     rb"|gl(?:rt|dt|soat|agent|cbt)-[A-Za-z0-9_-]{20,}"
     rb"|ntn_[A-Za-z0-9]{30,})"
+    # Payment/commerce secrets (see above). Minimum lengths sit
+    # at or just under the issuers' own, so a short prefix
+    # mention in prose does not match but a real secret does;
+    # the shop consumer pair is fixed-length hex, so a non-hex
+    # body of the same length does not match either.
+    rb"|(?<![A-Za-z0-9_])(?:whsec_[A-Za-z0-9]{24,}"
+    rb"|sq0(?:atp|csp)-[A-Za-z0-9_-]{20,}"
+    rb"|c[ks]_[0-9a-f]{40}(?![0-9a-f])"
+    rb"|pdl_(?:live|sdbx)_apikey_[A-Za-z0-9_-]{20,})"
+    rb"|access_token\$(?:production|sandbox)\$"
+    rb"[A-Za-z0-9]{8,}\$[A-Za-z0-9]{16,}"
 )
 
 
