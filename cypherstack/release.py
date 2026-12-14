@@ -1333,7 +1333,18 @@ def sha256_file(path: Path) -> str:
 # key, and a vector-database API key (the scraping key's
 # body is fixed-length hex, so a non-hex body of the same
 # length does not match either; short prefix mentions do
-# not match).
+# not match) — and the CI/infrastructure-service tokens
+# pasted the same way under their issuers' distinctive
+# prefixes or shapes: a build-service API token (two
+# issuers), a forge repository access token beside the
+# personal one above, a package-registry API key (two
+# issuers), an API-platform key in its dotted fixed
+# shape, a feature-flag SDK/API/mobile key, and an
+# infrastructure-state token (two issuers; the registry,
+# API-platform, feature-flag, and one infrastructure
+# body are fixed-length hex, so a non-hex body of the
+# same length does not match either; short prefix
+# mentions do not match).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1500,6 +1511,23 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|jina_[A-Za-z0-9_]{30,}"
     rb"|apify_api_[A-Za-z0-9]{30,}"
     rb"|pcsk_[A-Za-z0-9_-]{30,})"
+    # CI/infrastructure-service tokens (see above). Minimum
+    # lengths sit at or just under the issuers' own, so a
+    # short prefix mention in prose does not match but a
+    # real token always does; the fixed-length hex bodies
+    # mean a non-hex body of the same length does not
+    # match either.
+    rb"|(?<![A-Za-z0-9_])(?:bkua_[A-Za-z0-9]{30,}"
+    rb"|CCIPAT_[A-Za-z0-9_-]{30,}"
+    rb"|ATCTT3xFfGN0[A-Za-z0-9_-]{20,}"
+    rb"|rubygems[0-9a-f]{48}(?![0-9a-f])"
+    rb"|oy2a[A-Za-z0-9]{30,}"
+    rb"|(?:sdk|api|mob)-[0-9a-f]{40}(?![0-9a-f])"
+    rb"|pul-[0-9a-f]{40}(?![0-9a-f]))"
+    rb"|(?<![A-Za-z0-9-])PMAK-[0-9a-f]{24}-[0-9a-f]{34}"
+    rb"(?![0-9a-f])"
+    rb"|(?<![A-Za-z0-9])[A-Za-z0-9]{14}\.atlasv1\."
+    rb"[A-Za-z0-9_-]{50,}"
 )
 
 

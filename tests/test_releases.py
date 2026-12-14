@@ -4177,3 +4177,63 @@ def test_ai_search_service_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_ci_infrastructure_service_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """CI/infrastructure-service tokens refuse wherever pasted.
+
+    Regression: the content scan knew the forge personal and
+    runner tokens, but a build-service API token, a forge
+    repository access token, a package-registry API key, an
+    API-platform key, a feature-flag key, or an
+    infrastructure-state token pasted into ``docs/notes.md``
+    collected, hashed, and would have shipped inside the
+    signed release — each lets its holder run builds, publish
+    packages, or change infrastructure as the maintainer.
+    Short prefix mentions and non-hex fixed-shape bodies
+    still ship. Tokens are built by concatenation so this
+    shipped test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "bkua_" + "short",
+        "CCIPAT_" + "short",
+        "ATCTT3xFfGN0" + "short",
+        "rubygems" + "g" * 48,
+        "rubygems" + "a" * 20,
+        "oy2a" + "short",
+        "PMAK-" + "g" * 24 + "-" + "g" * 34,
+        "sdk-" + "g" * 40,
+        "api-" + "a" * 20,
+        "mob-" + "short",
+        "A1" * 7 + ".atlasv1." + "short",
+        "pul-" + "g" * 40,
+        "CI/infrastructure-service design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "bkua_" + "A1" * 20,
+        "CCIPAT_" + "A1" * 20,
+        "ATCTT3xFfGN0" + "A1" * 15,
+        "rubygems" + "0123456789abcdef" * 3,
+        "oy2a" + "a1" * 22,
+        "PMAK-" + "0123456789abcdef" + "01234567"
+        + "-" + "0123456789abcdef" * 2 + "01",
+        "sdk-" + "0123456789abcdef" * 2 + "01234567",
+        "api-" + "0123456789abcdef" * 2 + "01234567",
+        "mob-" + "0123456789abcdef" * 2 + "01234567",
+        "A1" * 7 + ".atlasv1." + "A1" * 35,
+        "pul-" + "0123456789abcdef" * 2 + "01234567",
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)

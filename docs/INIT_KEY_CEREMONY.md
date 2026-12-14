@@ -199,7 +199,10 @@ What happens:
   communication-service token — telephony, mail-service
   private, mailing-list, chat bot, or chat config; an
   AI/search-service token — answer-engine, web-search,
-  web-scraping, embedding, automation, or vector-database)
+  web-scraping, embedding, automation, or vector-database;
+  a CI/infrastructure-service token — build-service, forge
+  repository, package-registry, API-platform, feature-flag,
+  or infrastructure-state)
   in a shipped
   file, or named into a shipped path itself, refuses the cut the
   same way, signed or not, and fails

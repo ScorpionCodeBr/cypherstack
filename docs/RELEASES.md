@@ -193,10 +193,14 @@ communication-service token under its issuer's distinctive
 shape (a telephony API key, a mail-service private key —
 its public key still ships — a mailing-list API key, a chat
 bot token in its three dotted segments, a chat config
-token), or an AI/search-service token under its issuer's
+token), an AI/search-service token under its issuer's
 distinctive prefix (an answer-engine, web-search,
 web-scraping, embedding, automation, or vector-database
-API key) — pasted into an
+API key), or a CI/infrastructure-service token under its
+issuer's distinctive prefix or shape (a build-service API
+token, a forge repository access token, a package-registry
+API key, an API-platform key, a feature-flag key, or an
+infrastructure-state token) — pasted into an
 innocent file such as `docs/notes.md`, or named into a file or
 directory path itself (the manifest and every tree listing publish
 paths, so innocent contents do not save it) — refuses the cut,
