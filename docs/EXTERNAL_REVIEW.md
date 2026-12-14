@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 353 tests, all passing. **No independent security review has been
+has 354 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -257,6 +257,18 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   API key, a news API key, a transactional-mail API
   key, or a long secret key under the shared secret-key
   prefix;
+  a service-platform-access token — a push-notification
+  API key, a social-media access token, a cloud secret
+  ID, a voice-platform API key, a payment client secret,
+  a flag-service server key, a secrets-service token, a
+  realtime-messaging key, a payment API key, a social
+  bearer token, a support-platform token, a search API
+  key, a sandbox API key, a compute-platform secret, a
+  browser-automation key, a content-platform token, an
+  exchange API key, a cloud access-key ID, an origin-CA
+  key, a feature-flag token or SDK key, an analytics
+  server secret, a voice-agent API key, a realtime-video
+  token, or an auth access key;
   a connection-string
   password — a database, queue, or directory URL carrying
   its password inline under the remaining common schemes,
@@ -481,10 +493,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-353 figure assumes all three are present.
+354 figure assumes all three are present.
 
 ```sh
-# Full test suite (353 tests; takes about a minute)
+# Full test suite (354 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

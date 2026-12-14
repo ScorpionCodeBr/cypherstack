@@ -1445,7 +1445,25 @@ def sha256_file(path: Path) -> str:
 # API key, and a long secret key under the shared
 # secret-key prefix beside the mode-tagged ones above
 # (short prefix mentions and non-hex fixed-shape bodies
-# do not match either).
+# do not match either) — and the service-platform-access
+# tokens pasted the same way under their issuers'
+# distinctive prefixes or shapes: a push-notification API
+# key, a social-media access token, a cloud secret ID, a
+# voice-platform API key, a payment client secret beside
+# its client ID (which does not match), a flag-service
+# server key, a secrets-service token, a
+# realtime-messaging key in its dotted colon shape, a
+# payment API key, a social bearer token in its
+# percent-encoded shape, a support-platform token, a
+# search API key, a sandbox API key, a compute-platform
+# secret beside its token ID (which does not match), a
+# browser-automation key, a content-platform token, an
+# exchange API key, a cloud access-key ID, an origin-CA
+# key, a feature-flag token in its project/environment
+# shape and a flag SDK key, an analytics server secret, a
+# voice-agent API key, a realtime-video token, and an
+# auth access key (short prefix mentions and non-hex
+# fixed-shape bodies do not match either).
 # Their name checks
 # (``github_token``, ``npm_token``, ...)
 # refuse the file a token is saved in, but a token pasted into
@@ -1769,7 +1787,47 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
     rb"|sk_car_[A-Za-z0-9]{20,}"
     rb"|pub_[0-9a-f]{32}(?![0-9a-f])"
     rb"|md-[A-Za-z0-9_-]{20,}"
-    rb"|sk_[A-Za-z0-9]{32,})"
+    rb"|sk_[A-Za-z0-9]{32,}"
+    # Service-platform-access tokens (see above). Minimum
+    # lengths sit at or just under the issuers' own, so a
+    # short prefix mention in prose does not match but a
+    # real token does; the sandbox and voice-agent bodies
+    # are fixed-length hex, so a non-hex body of the same
+    # length does not match either, and the client-ID and
+    # token-ID counterparts do not match.
+    rb"|os_v2_app_[A-Za-z0-9_-]{30,}"
+    rb"|pina_[A-Za-z0-9_-]{30,}"
+    rb"|AKID[A-Za-z0-9]{32,}"
+    rb"|KEY0[A-Za-z0-9]{40,}"
+    rb"|Client_Secret_[A-Za-z0-9_-]{20,}"
+    rb"|ser\.[A-Za-z0-9_-]{20,}"
+    rb"|st\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}"
+    rb"|AQEp[A-Za-z0-9+/=_-]{40,}"
+    rb"|dG9rOi[A-Za-z0-9+/=_-]{30,}"
+    rb"|BSA[A-Za-z0-9_-]{28,}"
+    rb"|e2b_[0-9a-f]{32,}(?![0-9a-f])"
+    rb"|as-[A-Za-z0-9]{20,}"
+    rb"|bb_live_[A-Za-z0-9_-]{20,}"
+    rb"|sk[A-Za-z0-9]{80,}"
+    rb"|(?:account|master)-[A-Za-z0-9]{20,}"
+    rb"|mx0[A-Za-z0-9]{18,}"
+    rb"|SCW[A-Z0-9]{17}(?![A-Z0-9])"
+    rb"|v1\.0-[A-Za-z0-9_-]{40,}"
+    rb"|configcat-sdk-[0-9]/[A-Za-z0-9_-]{12,}"
+    rb"/[A-Za-z0-9_-]{12,}"
+    rb"|secret-[A-Za-z0-9]{30,}"
+    rb"|key_[0-9a-f]{32,}(?![0-9a-f])"
+    rb"|K2[A-Za-z0-9_-]{28,})"
+    rb"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{6,}"
+    rb"\.[A-Za-z0-9_-]{6,}:[A-Za-z0-9_-]{20,}"
+    rb"|(?<![A-Za-z0-9])AAAA[A-Za-z0-9_-]{20,}%3D"
+    rb"[A-Za-z0-9_-]{10,}"
+    rb"|(?<![A-Za-z0-9_-])[a-z][a-z0-9_-]{1,}"
+    rb":[a-z][a-z0-9_-]{1,}\."
+    rb"(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[a-z])"
+    rb"[A-Za-z0-9_-]{24,}"
+    rb"|(?<![0-9])006(?=[A-Za-z0-9+/=_-]*[A-Za-z])"
+    rb"[A-Za-z0-9+/=_-]{60,}"
 )
 
 

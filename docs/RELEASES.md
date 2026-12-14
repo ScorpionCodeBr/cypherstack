@@ -257,7 +257,21 @@ shipment-tracking API key, a places API key, a web3
 data API key, a banking API token, a telephony API
 token, a voice-synthesis API key, a news API key, a
 transactional-mail API key, or a long secret key under
-the shared secret-key prefix), or a connection-string password (a database, queue, or
+the shared secret-key prefix), or a
+service-platform-access token under its issuer's
+distinctive prefix or shape (a push-notification API
+key, a social-media access token, a cloud secret ID, a
+voice-platform API key, a payment client secret — its
+client ID still ships — a flag-service server key, a
+secrets-service token, a realtime-messaging key, a
+payment API key, a social bearer token, a
+support-platform token, a search API key, a sandbox API
+key, a compute-platform secret — its token ID still
+ships — a browser-automation key, a content-platform
+token, an exchange API key, a cloud access-key ID, an
+origin-CA key, a feature-flag token or SDK key, an
+analytics server secret, a voice-agent API key, a
+realtime-video token, or an auth access key), or a connection-string password (a database, queue, or
 directory URL carrying its password inline under the
 remaining common schemes,
 or the labelled password segment of a semicolon

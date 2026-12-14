@@ -238,7 +238,15 @@ What happens:
   secret, shipment-tracking, places, web3 data, banking,
   telephony, voice-synthesis, news, transactional-mail,
   or a long secret key under the shared secret-key
-  prefix; a connection-string password
+  prefix; a service-platform-access token —
+  push-notification, social-media, cloud secret ID,
+  voice-platform, payment client secret, flag-service
+  server, secrets-service, realtime-messaging, payment
+  API, social bearer, support-platform, search, sandbox,
+  compute-platform secret, browser-automation,
+  content-platform, exchange, cloud access-key ID,
+  origin-CA, feature-flag, analytics server secret,
+  voice-agent, realtime-video, or auth access; a connection-string password
   — a database, queue, or directory URL password, or the
   labelled segment of a semicolon/JDBC connection string)
   in a shipped

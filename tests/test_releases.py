@@ -4882,3 +4882,107 @@ def test_identity_commerce_access_tokens_refuse_by_content(
             build_manifest(tmp_path, "9.9.9", 0)
         # The refusal names the place, never the token.
         assert token not in str(exc.value)
+
+
+def test_service_platform_access_tokens_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Service-platform-access tokens refuse wherever pasted.
+
+    Regression: the content scan knew the
+    identity/commerce-access tokens, but a
+    push-notification API key, a social-media access
+    token, a cloud secret ID, a voice-platform API key, a
+    payment client secret, a flag-service server key, a
+    secrets-service token, a realtime-messaging key, a
+    payment API key, a social bearer token, a
+    support-platform token, a search API key, a sandbox
+    API key, a compute-platform secret, a
+    browser-automation key, a content-platform token, an
+    exchange API key, a cloud access-key ID, an
+    origin-CA key, a feature-flag token or SDK key, an
+    analytics server secret, a voice-agent API key, a
+    realtime-video token, or an auth access key pasted
+    into ``docs/notes.md`` collected, hashed, and would
+    have shipped inside the signed release. Short prefix
+    mentions, non-hex fixed-shape bodies, and the
+    client-ID and token-ID counterparts still ship.
+    Tokens are built by concatenation so this shipped
+    test file does not itself carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    for innocent in (
+        "os_v2_app_" + "short",
+        "pina_" + "short",
+        "AKID" + "short",
+        "KEY0" + "short",
+        "Client_Id_" + "A1" * 16,
+        "Client_Secret_" + "short",
+        "ser." + "short",
+        "st." + "short" + "." + "short",
+        "a1B2c3.d4E5f6:" + "short",
+        "AQEp" + "short",
+        "AAAA" + "a1" * 20,
+        "dG9rOi" + "short",
+        "BSA" + "short",
+        "e2b_" + "g1" * 20,
+        "e2b_" + "short",
+        "ak-" + "a1" * 16,
+        "as-" + "short",
+        "bb_live_" + "short",
+        "sk" + "short",
+        "account-" + "short",
+        "master-" + "short",
+        "mx0" + "short",
+        "SCW" + "short",
+        "SCW" + "a1" * 9,
+        "v1.0-" + "short",
+        "default:production." + "short",
+        "configcat-sdk-1/" + "short" + "/" + "short",
+        "secret-" + "short",
+        "key_" + "g1" * 20,
+        "key_" + "short",
+        "006" + "short",
+        "K2" + "short",
+        "service-platform-access design notes\n",
+    ):
+        notes.write_text(f"# notes\n{innocent}\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "os_v2_app_" + "A1" * 24,
+        "pina_" + "A1" * 24,
+        "AKID" + "A1" * 18,
+        "KEY0" + "A1" * 32,
+        "Client_Secret_" + "a1" * 20,
+        "ser." + "a1" * 16,
+        "st." + "a1" * 12 + "." + "b2" * 16,
+        "a1B2c3.d4E5f6:" + "g7" * 16,
+        "AQEp" + "A1" * 40,
+        "AAAA" + "a1" * 24 + "%3D" + "b2" * 12,
+        "dG9rOi" + "A1" * 24,
+        "BSA" + "a1" * 20,
+        "e2b_" + "a1" * 20,
+        "as-" + "a1" * 16,
+        "bb_live_" + "a1" * 20,
+        "sk" + "a1" * 60,
+        "account-" + "a1" * 16,
+        "master-" + "a1" * 16,
+        "mx0" + "a1" * 16,
+        "SCW" + "A1" * 8 + "B",
+        "v1.0-" + "a1" * 32,
+        "default:production." + "a1" * 20,
+        "configcat-sdk-1/" + "a1" * 11 + "/" + "b2" * 11,
+        "secret-" + "a1" * 24,
+        "key_" + "a1" * 20,
+        "006" + "a1" * 60,
+        "K2" + "a1" * 24,
+    ):
+        notes.write_text(f"# backup\n{token}\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the token.
+        assert token not in str(exc.value)
