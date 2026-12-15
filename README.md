@@ -134,7 +134,7 @@ title public, node never sees the key — see
 Local deletion that sticks is implemented too: an operator-deleted or
 pruned post is remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
-365 Python tests passing; the frontend production build passes. The
+366 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript, but it has not
 had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
 

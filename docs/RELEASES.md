@@ -374,7 +374,16 @@ redacted in reports, and the signing-side scan searches
 the same form of the release key itself. Innocent BinHex
 attachments still ship; run-length expansion is capped,
 so a credential past the cap in a hugely repetitive
-attachment could escape. The same
+attachment could escape. The same material yEnc-encoded —
+the Usenet binary form from an old news post or a
+newsreader backup, each byte shifted by 42 with the
+critical shifted values escaped behind an ``=``, wrapped
+at 128 columns between ``=ybegin`` and ``=yend`` — refuses
+the same way: framed bodies and bare body lines decode
+and are searched with the same patterns, in contents and
+in paths, with the block redacted in reports, and the
+signing-side scan searches the same form of the release
+key itself. Innocent yEnc attachments still ship. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -444,7 +453,7 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
-uuencode/xxencode, base45, BinHex 4.0, UTF-16 hex); a
+uuencode/xxencode, base45, BinHex 4.0, yEnc, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

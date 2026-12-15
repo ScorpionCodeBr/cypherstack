@@ -178,7 +178,7 @@ What happens:
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
-  base45, BinHex 4.0, UTF-16 hex): the hex pasted
+  base45, BinHex 4.0, yEnc, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
@@ -304,7 +304,14 @@ What happens:
   mail/archive form from an old mailbox or a `.hqx`
   backup) refuses the same way, and the signing-side scan
   searches the same form of the release key itself;
-  innocent BinHex attachments still ship.
+  innocent BinHex attachments still ship. The same
+  material yEnc-encoded (the Usenet binary form from an
+  old news post or a newsreader backup, each byte shifted
+  by 42 with the critical shifted values escaped behind
+  an ``=``, between ``=ybegin`` and ``=yend`` or as a bare
+  body) refuses the same way, and the signing-side scan
+  searches the same form of the release key itself;
+  innocent yEnc attachments still ship.
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

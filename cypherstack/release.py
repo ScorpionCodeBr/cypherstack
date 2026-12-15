@@ -1047,6 +1047,24 @@ def _path_collision_errors(paths: list[str]) -> list[str]:
     return errors
 
 
+def _path_bytes(path: str) -> bytes:
+    """``path`` as the bytes its name actually carries.
+
+    A file name that is not valid UTF-8 reaches here with
+    surrogateescape code points; encoding those back with
+    surrogateescape returns the raw name bytes a credential
+    scan must search (a yEnc body named into a path is
+    high bytes, not text), where surrogatepass would search
+    the three-byte UTF-8 of each surrogate instead and miss
+    it. A surrogate outside the escape range (a planted
+    manifest string) falls back to surrogatepass.
+    """
+    try:
+        return path.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return path.encode("utf-8", "surrogatepass")
+
+
 def _display_path(path: str) -> str:
     """``path`` for an error message, with control chars escaped.
 
@@ -1056,16 +1074,17 @@ def _display_path(path: str) -> str:
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
     (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85/base58/Crockford/Z85-encoded,
-    byte-array-encoded, escape-encoded or Unicode-folded, is
+    byte-array-encoded, uuencode/xxencode, base45, BinHex or
+    yEnc-encoded, escape-encoded or Unicode-folded, is
     redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
     redacted = _redact_encoded_credentials(
         _PRIVATE_KEY_BLOCK_RE.sub(
             b"<redacted-private-key>",
-            path.encode("utf-8", "surrogatepass"),
+            _path_bytes(path),
         )
-    ).decode("utf-8", "surrogatepass")
+    ).decode("utf-8", "surrogateescape")
     if any(not char.isprintable() for char in redacted):
         return repr(redacted)
     return redacted
@@ -1968,6 +1987,19 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # Honest limit: run-length expansion is capped, so a
 # credential past the cap in a hugely repetitive attachment
 # could escape; no credential needs that much padding.
+#
+# yEnc refuses too: the Usenet binary form a credential is
+# still pasted in from an old news post or a newsreader
+# backup — each byte shifted by 42, the shifted values
+# that would be NUL, LF, CR or ``=`` escaped behind an
+# ``=``, wrapped at 128 columns between ``=ybegin`` and
+# ``=yend`` lines. It matched no pattern above either:
+# the shifted letters sit in the high half of the byte
+# range, outside every alphabet here. Framed bodies and
+# bare body lines (framing lost in a paste) are decoded
+# and searched the same way. Decoding is not itself a
+# finding: an innocent yEnc attachment whose decoding
+# matches nothing still ships.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -2637,8 +2669,118 @@ def _uu_xx_candidates(window: bytes):
         yield decoded
 
 
+# A yEnc frame header/footer line. The body between them is
+# each byte shifted by 42, with ``=`` escaping the shifted
+# values that would be NUL, LF, CR or ``=`` itself.
+_YENC_BEGIN_RE = re.compile(rb"(?m)^=ybegin(?:[ \t][^\r\n]*)?\r?$")
+_YENC_END_RE = re.compile(rb"(?m)^=yend(?:[ \t][^\r\n]*)?\r?$")
+_YENC_PART_RE = re.compile(rb"(?m)^=ypart(?:[ \t][^\r\n]*)?\r?\n?")
+
+
+def _yenc_decode(body: bytes) -> bytes:
+    """Decoded bytes of a yEnc body (line breaks removed)."""
+    decoded = bytearray()
+    index = 0
+    while index < len(body):
+        byte = body[index]
+        if byte == 0x3D and index + 1 < len(body):  # '='
+            decoded.append((body[index + 1] - 64 - 42) % 256)
+            index += 2
+        else:
+            decoded.append((byte - 42) % 256)
+            index += 1
+    return bytes(decoded)
+
+
+def _yenc_line(body: bytes) -> bool:
+    """True if a line can be an unframed yEnc body line.
+
+    A shifted credential carries no literal space (only the
+    byte 246 shifts to one), no control byte and no DEL —
+    the critical shifted values are escaped — and its
+    letters shift into the high half of the byte range, so
+    a body line is dense with bytes at or above 127 where
+    ordinary prose, code and UTF-8 text are not. That gate
+    keeps the decoder off every line of every file; only a
+    decoded match is a finding either way.
+    """
+    if len(body) < 20:
+        return False
+    high = 0
+    for byte in body:
+        if byte <= 32 or byte == 127:
+            return False
+        if byte >= 127:
+            high += 1
+    return high >= 8
+
+
+def _yenc_blocks(window: bytes):
+    """``(start, end, decoded)`` of every yEnc block.
+
+    Both shapes a paste takes: the framed form (``=ybegin``
+    ... ``=yend``, ``=ypart`` headers of a multi-part post
+    dropped, body lines joined so a credential spanning the
+    128-column wrap decodes whole) and the body alone,
+    framing lost — consecutive body lines joined the same
+    way. A block decoding to fewer than 20 bytes is under
+    the shortest credential and is not yielded.
+    """
+    for match in _YENC_BEGIN_RE.finditer(window):
+        body_start = match.end()
+        if window[body_start : body_start + 1] == b"\n":
+            body_start += 1
+        end_match = _YENC_END_RE.search(window, body_start)
+        body_end = end_match.start() if end_match else len(window)
+        body = _YENC_PART_RE.sub(b"", window[body_start:body_end])
+        body = re.sub(rb"[ \t\r\n]+", b"", body)
+        if len(body) < 20:
+            continue
+        decoded = _yenc_decode(body)
+        if len(decoded) >= 20:
+            span_end = end_match.end() if end_match else body_end
+            yield match.start(), span_end, decoded
+    block: list[tuple[int, int, bytes]] = []
+
+    def flush():
+        if block:
+            decoded = _yenc_decode(b"".join(part for _, _, part in block))
+            if len(decoded) >= 20:
+                yield block[0][0], block[-1][1], decoded
+
+    position = 0
+    for line in window.split(b"\n"):
+        start = position
+        position += len(line) + 1
+        body = line[:-1] if line.endswith(b"\r") else line
+        # A body named into a path sits in one segment; the
+        # directory and extension around it are not body.
+        segment = body.rsplit(b"/", 1)[-1]
+        segment_start = start + (len(body) - len(segment))
+        if segment.endswith(b".md"):
+            segment = segment[:-3]
+        if _yenc_line(segment):
+            if block and start != block[-1][1] + 1:
+                yield from flush()
+                block = []
+            block.append(
+                (segment_start, segment_start + len(segment), segment)
+            )
+        else:
+            yield from flush()
+            block = []
+    yield from flush()
+
+
+def _yenc_candidates(window: bytes):
+    """Decoded bytes of every yEnc block in ``window``."""
+    for _start, _end, decoded in _yenc_blocks(window):
+        yield decoded
+
+
 def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
+    yield from _yenc_candidates(window)
     yield from _uu_xx_candidates(window)
     yield from _byte_array_candidates(window)
     yield from _binhex_candidates(window)
@@ -2900,6 +3042,15 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     # runs before the printable gates below.
     if _unicode_folded_carries_credential(data, depth):
         return True
+    # A base64 value that decodes to a yEnc body is one
+    # decode from raw the same way; the shifted body is
+    # mostly non-printable bytes, so this check also runs
+    # before the printable gates below.
+    if depth < 1 and any(
+        _decoded_carries_credential(decoded, depth + 1)
+        for decoded in _yenc_candidates(data)
+    ):
+        return True
     if len(data) < 192 and not _mostly_printable(data):
         return False
     if depth >= 1 or not _mostly_printable(data):
@@ -3117,6 +3268,40 @@ def _unicode_folded_carries_credential(
     return False
 
 
+def _redact_yenc_credentials(data: bytes) -> bytes:
+    """Replace yEnc blocks that decode to a credential.
+
+    The yEnc counterpart of ``_redact_uu_xx_credentials``:
+    a path named with a yEnc body must not be re-published
+    in the refusal report one decode away from raw. Only a
+    block whose decoding actually carries a credential is
+    replaced, so an innocent yEnc name still prints as
+    itself.
+    """
+    spans = [
+        (start, end)
+        for start, end, decoded in _yenc_blocks(data)
+        if _decoded_carries_credential(decoded, 0)
+    ]
+    if not spans:
+        return data
+    spans.sort()
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces = []
+    position = 0
+    for start, end in merged:
+        pieces.append(data[position:start])
+        pieces.append(b"<redacted-private-key>")
+        position = end
+    pieces.append(data[position:])
+    return b"".join(pieces)
+
+
 def _redact_uu_xx_credentials(data: bytes) -> bytes:
     """Replace uu/xx blocks that decode to a credential.
 
@@ -3281,7 +3466,9 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # runs follow for the same reason: each is also a candidate
     # run in an older alphabet (a base58 run is alphanumeric, a
     # Z85 run is mostly ascii85 characters).
-    redacted = _redact_uu_xx_credentials(data)
+    redacted = _redact_uu_xx_credentials(
+        _redact_yenc_credentials(data)
+    )
     # BinHex before the older alphabets for the same reason:
     # its run is also a candidate in several of them, and the
     # report must not re-publish it in the planted form.
@@ -3495,7 +3682,7 @@ def _path_carries_private_key_material(path: str) -> bool:
     the content scan above, and the same reason the release-key
     scan searches path names too.
     """
-    encoded = path.encode("utf-8", "surrogatepass")
+    encoded = _path_bytes(path)
     return (
         _PRIVATE_KEY_BLOCK_RE.search(encoded) is not None
         or _encoded_carries_credential(encoded)
@@ -3816,7 +4003,8 @@ def private_key_leak_paths(
     bytes or the hex, length-prefixed lines), base45
     (the raw bytes or the hex, line-wrapped or not), and
     BinHex 4.0 (the raw bytes or the hex in the data fork
-    of a ``.hqx`` body), UTF-16 hex,
+    of a ``.hqx`` body), yEnc (the raw bytes or the hex in
+    a framed or bare Usenet body), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -3929,12 +4117,16 @@ def private_key_leak_paths(
                 carries(decoded, depth + 1)
                 for decoded in _binhex_candidates(data)
             )
+            or any(
+                carries(decoded, depth + 1)
+                for decoded in _yenc_candidates(data)
+            )
         )
 
     root = Path(root)
     leaks: list[str] = []
     for relative in relative_paths:
-        if carries(relative.encode("utf-8", "surrogatepass")):
+        if carries(_path_bytes(relative)):
             leaks.append(relative)
             continue
         full = root / relative

@@ -6313,3 +6313,128 @@ def test_binhex_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_yenc_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """yEnc credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs and
+    BinHex bodies, but not yEnc — the Usenet binary form a
+    credential is still pasted in from an old news post or
+    a newsreader backup, each byte shifted by 42 with the
+    critical shifted values escaped behind an ``=``,
+    wrapped at 128 columns between ``=ybegin`` and
+    ``=yend`` — so one pasted into ``docs/notes.md``
+    matched no pattern (the shifted letters sit in the
+    high half of the byte range, outside every alphabet
+    the scan knew) and shipped inside the signed release,
+    one mechanical decode from raw. Framed bodies and bare
+    body lines now decode and are searched the same way,
+    in contents and in paths alike, with the block redacted
+    in reports, and the release-key leak scan searches the
+    same form. Innocent yEnc attachments still ship:
+    decoding is not itself a finding. The token and its
+    encodings are built at runtime so this shipped test
+    file does not itself carry one, raw or encoded.
+    """
+    import base64
+
+    def body(data: bytes) -> bytes:
+        encoded = bytearray()
+        for byte in data:
+            shifted = (byte + 42) % 256
+            if shifted in (0, 10, 13, 61):
+                encoded += b"=" + bytes([(shifted + 64) % 256])
+            else:
+                encoded.append(shifted)
+        lines = [
+            bytes(encoded[start : start + 128])
+            for start in range(0, len(encoded), 128)
+        ]
+        return b"\n".join(lines)
+
+    def yenc(data: bytes) -> bytes:
+        return (
+            b"=ybegin line=128 size=%d name=notes.txt\n" % len(data)
+            + body(data)
+            + b"\n=yend size=%d crc32=00000000\n" % len(data)
+        )
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"OZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS"
+    for innocent in (
+        yenc(b"hello world, an innocent attachment body"),
+        body(b"hello world, an innocent attachment body"),
+        # A truncated token is under the shortest credential.
+        yenc(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        yenc(b"backup " + token + b"\n"),
+        # The body alone, framing lost in a paste.
+        body(token),
+        # The escape form actually engages: bytes whose
+        # shift lands on NUL, LF, CR and ``=`` itself.
+        yenc(bytes([214, 224, 227, 19]) + token),
+        # A multi-part post: ``=ypart`` headers between
+        # body lines do not break the decoding.
+        b"=ybegin part=1 line=128 size=%d name=notes.txt\n"
+        % len(token)
+        + body(token[:20])
+        + b"\n=ypart begin=21 end=%d\n" % len(token)
+        + body(token[20:])
+        + b"\n=yend size=%d part=1\n" % len(token),
+        base64.b64encode(yenc(token)),
+        yenc(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode("latin-1").strip() not in str(
+            exc.value
+        )
+
+    # Named into a path, the encoded form is redacted in
+    # the report the same way. The shifted body is not
+    # valid UTF-8, so the path may refuse for portability
+    # before the credential scan is reached; either way
+    # the report must not re-publish the body.
+    notes.write_text("# notes\n")
+    encoded_name = body(token)
+    planted = tmp_path / "docs" / (
+        encoded_name.decode("utf-8", "surrogateescape") + ".md"
+    )
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert encoded_name.decode("latin-1") not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # raw key bytes or the hex in a yEnc body is the key,
+    # one decode from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        yenc(bytes.fromhex(key_hex)),
+        yenc(key_hex.encode()),
+        body(bytes.fromhex(key_hex)),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
