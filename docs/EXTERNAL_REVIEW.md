@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 366 tests, all passing. **No independent security review has been
+has 367 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -164,7 +164,8 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   for the private key itself (raw bytes, hex in any case with
   optional separators between bytes or as a `0x`/decimal byte array,
   base64/base32 line-wrapped or not, base58/Crockford/Z85,
-  uuencode/xxencode, base45, BinHex 4.0, yEnc, UTF-16 hex), so the
+  uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
+  UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
   naming paths only, never the key; that is this key in those
   encodings, not a general secret scanner, and an unsigned cut
@@ -368,7 +369,18 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   contents and in paths, with the block redacted in
   reports, and the signing-side scan searches the same
   form of the release key itself; innocent yEnc
-  attachments still ship.
+  attachments still ship. The same material
+  ROT13-encoded (the letter rotation a credential is
+  pasted in from a forum post, a chat log or a backup
+  note written to slip past secret scanners, every letter
+  shifted by 13 with digits and punctuation untouched)
+  refuses the same way: each window is also searched in
+  its ROT13 view, whose encoded and escape-encoded runs
+  decode in turn, in contents and in paths, with the
+  rotated run redacted in reports, and the signing-side
+  scan searches the same form of the release key itself;
+  innocent rotated prose still ships, and other Caesar
+  shifts are not caught.
   The content
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
@@ -582,10 +594,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-366 figure assumes all three are present.
+367 figure assumes all three are present.
 
 ```sh
-# Full test suite (366 tests; takes about a minute)
+# Full test suite (367 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

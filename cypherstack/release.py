@@ -1074,9 +1074,9 @@ def _display_path(path: str) -> str:
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
     (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85/base58/Crockford/Z85-encoded,
-    byte-array-encoded, uuencode/xxencode, base45, BinHex or
-    yEnc-encoded, escape-encoded or Unicode-folded, is
-    redacted at the match:
+    byte-array-encoded, uuencode/xxencode, base45, BinHex,
+    yEnc-encoded or ROT13-encoded, escape-encoded or
+    Unicode-folded, is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
     redacted = _redact_encoded_credentials(
@@ -2000,6 +2000,28 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # and searched the same way. Decoding is not itself a
 # finding: an innocent yEnc attachment whose decoding
 # matches nothing still ships.
+#
+# ROT13 refuses too: the letter rotation a credential is
+# pasted in from a forum post, a chat log or a backup note
+# written to slip past secret scanners — every letter
+# shifted by 13, digits and punctuation untouched, so a
+# ``ghp_`` token arrives as ``tuc_...`` and matched no
+# pattern above. It is the one obfuscation whose whole
+# point is defeating exactly this scan, and one mechanical
+# rotation restores the raw credential, so each window is
+# also searched in its ROT13 view — whose encoded and
+# escape-encoded runs decode in turn, so a rotated base64
+# value or a rotated percent-escape refuses as well, and
+# a base64 value that decodes to a rotated token refuses
+# from the other side. Decoding is not itself a finding:
+# rotated prose whose rotation matches nothing still
+# ships. Honest limit: other Caesar shifts and letter
+# substitutions have no canonical form to search and are
+# not claimed.
+_ROT13_TABLE = bytes.maketrans(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    b"NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+)
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -3051,6 +3073,16 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
         for decoded in _yenc_candidates(data)
     ):
         return True
+    # A base64 value that decodes to a ROT13 token is one
+    # rotation from raw the same way. A rotated credential
+    # is printable text of at least the shortest pattern's
+    # length, so binary decodings pay nothing for the check.
+    if (
+        len(data) >= 20
+        and _mostly_printable(data)
+        and _rot13_carries_credential(data, depth + 1)
+    ):
+        return True
     if len(data) < 192 and not _mostly_printable(data):
         return False
     if depth >= 1 or not _mostly_printable(data):
@@ -3062,6 +3094,7 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     if any(
         _PRIVATE_KEY_BLOCK_RE.search(view)
         or _unicode_folded_carries_credential(view, depth)
+        or _rot13_carries_credential(view, depth + 1)
         or any(
             _decoded_carries_credential(decoded, depth + 1)
             for decoded in _encoded_candidates(view)
@@ -3163,6 +3196,8 @@ def _escape_carries_credential(
         # Percent-escaped UTF-8 of a fullwidth token decodes to
         # the folded form, one more mechanical step from raw.
         or _unicode_folded_carries_credential(view, depth)
+        # An escaped ROT13 token decodes to the rotated form.
+        or _rot13_carries_credential(view, depth + 1)
         for view in _escape_decoded_regions(window)
     )
 
@@ -3260,12 +3295,62 @@ def _unicode_folded_carries_credential(
     for view in _unicode_folded_regions(window):
         if _PRIVATE_KEY_BLOCK_RE.search(view):
             return True
+        # A fullwidth ROT13 token folds to the rotated form.
+        if _rot13_carries_credential(view, depth + 1):
+            return True
         if depth < 2 and _mostly_printable(view) and (
             _encoded_carries_credential(view, depth + 1)
             or _escape_carries_credential(view, depth + 1)
         ):
             return True
     return False
+
+
+def _rot13_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
+    """True if the ROT13 view of ``window`` carries a credential.
+
+    The rotated view's encoded and escape-encoded runs decode
+    in turn (a rotated base64 value, a rotated
+    percent-escape), bounded by ``depth``: ROT13 is its own
+    inverse, so without the bound the view of the view would
+    be searched forever. Past the bound only the pattern
+    search runs, which is the rotated token itself.
+    """
+    view = window.translate(_ROT13_TABLE)
+    if _PRIVATE_KEY_BLOCK_RE.search(view):
+        return True
+    if depth >= 2 or not _mostly_printable(view):
+        return False
+    return _encoded_carries_credential(
+        view, depth + 1
+    ) or _escape_carries_credential(view, depth + 1)
+
+
+# A run of printable non-slash characters: one path segment's
+# worth of text a rotated credential can sit in.
+_ROT13_RUN_RE = re.compile(rb"[!-.0-~]{16,}")
+
+
+def _redact_rot13_credentials(data: bytes) -> bytes:
+    """Replace ROT13 runs that rotate to a credential.
+
+    The ROT13 counterpart of ``_redact_encoded_credentials``:
+    a path named with a rotated token must not be
+    re-published in the refusal report one rotation away
+    from raw. Only a run whose rotation actually carries a
+    credential is replaced, so an innocent rotated name
+    still prints as itself.
+    """
+
+    def replace_run(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        if _rot13_carries_credential(run):
+            return b"<redacted-private-key>"
+        return run
+
+    return _ROT13_RUN_RE.sub(replace_run, data)
 
 
 def _redact_yenc_credentials(data: bytes) -> bytes:
@@ -3466,8 +3551,13 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # runs follow for the same reason: each is also a candidate
     # run in an older alphabet (a base58 run is alphanumeric, a
     # Z85 run is mostly ascii85 characters).
-    redacted = _redact_uu_xx_credentials(
-        _redact_yenc_credentials(data)
+    # ROT13 first for the same reason: a rotated token is
+    # also a candidate run in the older alphabets, and the
+    # report must not re-publish it in the planted form.
+    redacted = _redact_rot13_credentials(
+        _redact_uu_xx_credentials(
+            _redact_yenc_credentials(data)
+        )
     )
     # BinHex before the older alphabets for the same reason:
     # its run is also a candidate in several of them, and the
@@ -3630,12 +3720,15 @@ def _window_carries_credential(window: bytes) -> bool:
         return True
     if _unicode_folded_carries_credential(window):
         return True
+    if _rot13_carries_credential(window):
+        return True
     if window.count(b"\x00") < 16:
         return False
     return any(
         _PRINTABLE_RUN_RE.search(view)
         and (
             _PRIVATE_KEY_BLOCK_RE.search(view)
+            or _rot13_carries_credential(view)
             or (
                 _mostly_printable(view)
                 and (
@@ -3658,8 +3751,9 @@ def _carries_private_key_block(path: Path) -> bool:
     and a large file is never loaded whole. UTF-16/UTF-32
     encoded text is searched in its de-interleaved views, and
     encoded material in its decoded views,
-    escape-encoded material in its escape-decoded view, and
-    Unicode-folded material in its folded view (see
+    escape-encoded material in its escape-decoded view,
+    Unicode-folded material in its folded view, and
+    ROT13-encoded material in its rotated view (see
     above). Raises ``OSError`` for an unreadable file: a file
     that cannot be read cannot be cleared.
     """
@@ -3688,6 +3782,7 @@ def _path_carries_private_key_material(path: str) -> bool:
         or _encoded_carries_credential(encoded)
         or _escape_carries_credential(encoded)
         or _unicode_folded_carries_credential(encoded)
+        or _rot13_carries_credential(encoded)
     )
 
 
@@ -4004,7 +4099,9 @@ def private_key_leak_paths(
     (the raw bytes or the hex, line-wrapped or not), and
     BinHex 4.0 (the raw bytes or the hex in the data fork
     of a ``.hqx`` body), yEnc (the raw bytes or the hex in
-    a framed or bare Usenet body), UTF-16 hex,
+    a framed or bare Usenet body), ROT13 (the hex, or an
+    encoding of it, letter-rotated to slip past scanners),
+    UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -4073,7 +4170,9 @@ def private_key_leak_paths(
         lowered.upper().encode("utf-16-be"),
     }
 
-    def carries(data: bytes, depth: int = 0) -> bool:
+    def carries(
+        data: bytes, depth: int = 0, rotated: bool = False
+    ) -> bool:
         if (
             hex_pattern.search(data) is not None
             or any(
@@ -4091,35 +4190,47 @@ def private_key_leak_paths(
         # array's, uu/xx block's, base45 run's or BinHex
         # body's decoding is searched the same way (the raw
         # bytes as decimals, the hex as char codes); depth
-        # bounds the nesting.
+        # bounds the nesting. The ROT13 view searches too —
+        # the hex letter-rotated, or a rotated encoding of
+        # it — but only once per chain: ROT13 is its own
+        # inverse, so a second rotation would search the
+        # original window again.
         return (
             any(
-                carries(view, depth + 1)
+                carries(view, depth + 1, rotated)
                 for view in _escape_decoded_regions(data)
             )
             or any(
-                carries(view, depth + 1)
+                carries(view, depth + 1, rotated)
                 for view in _unicode_folded_regions(data)
             )
             or any(
-                carries(decoded, depth + 1)
+                carries(decoded, depth + 1, rotated)
                 for decoded in _byte_array_candidates(data)
             )
             or any(
-                carries(decoded, depth + 1)
+                carries(decoded, depth + 1, rotated)
                 for decoded in _uu_xx_candidates(data)
             )
             or any(
-                carries(decoded, depth + 1)
+                carries(decoded, depth + 1, rotated)
                 for decoded in _base45_candidates(data)
             )
             or any(
-                carries(decoded, depth + 1)
+                carries(decoded, depth + 1, rotated)
                 for decoded in _binhex_candidates(data)
             )
             or any(
-                carries(decoded, depth + 1)
+                carries(decoded, depth + 1, rotated)
                 for decoded in _yenc_candidates(data)
+            )
+            or (
+                not rotated
+                and carries(
+                    data.translate(_ROT13_TABLE),
+                    depth + 1,
+                    True,
+                )
             )
         )
 

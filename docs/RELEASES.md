@@ -384,6 +384,18 @@ and are searched with the same patterns, in contents and
 in paths, with the block redacted in reports, and the
 signing-side scan searches the same form of the release
 key itself. Innocent yEnc attachments still ship. The same
+material ROT13-encoded — the letter rotation a credential
+is pasted in from a forum post, a chat log or a backup
+note written to slip past secret scanners, every letter
+shifted by 13 with digits and punctuation untouched, so
+its distinctive prefix arrives rotated — refuses the same
+way: each window is also searched in its ROT13 view, whose
+encoded and escape-encoded runs decode in turn, in
+contents and in paths, with the rotated run redacted in
+reports, and the signing-side scan searches the same form
+of the release key itself. Innocent rotated prose still
+ships; other Caesar shifts and letter substitutions have
+no canonical form to search and are not caught. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -453,7 +465,8 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
-uuencode/xxencode, base45, BinHex 4.0, yEnc, UTF-16 hex); a
+uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
+UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

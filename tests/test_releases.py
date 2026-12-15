@@ -6438,3 +6438,100 @@ def test_yenc_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_rot13_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """ROT13 credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies and yEnc bodies, but not ROT13 — the letter
+    rotation a credential is pasted in from a forum post, a
+    chat log or a backup note written to slip past secret
+    scanners, every letter shifted by 13 with digits and
+    punctuation untouched, so the token's distinctive prefix
+    arrives rotated and matched no pattern — so one pasted
+    into ``docs/notes.md`` shipped inside the signed
+    release, one mechanical rotation from raw. Each window
+    is now also searched in its ROT13 view, whose encoded
+    and escape-encoded runs decode in turn, in contents and
+    in paths alike, with the rotated run redacted in
+    reports, and the release-key leak scan searches the
+    same form. Innocent rotated prose still ships: decoding
+    is not itself a finding. The token and its rotations
+    are built at runtime so this shipped test file does not
+    itself carry one, raw or rotated.
+    """
+    import base64
+    import codecs
+
+    def rot13(data: bytes) -> bytes:
+        return codecs.encode(data.decode(), "rot_13").encode()
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"OZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS"
+    for innocent in (
+        rot13(b"hello world, an innocent backup note"),
+        # A truncated token is under the shortest credential.
+        rot13(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        b"backup " + rot13(token) + b"\n",
+        # The whole note rotated, token inside a sentence.
+        rot13(b"the token is " + token + b" keep it safe"),
+        base64.b64encode(rot13(token)),
+        rot13(base64.b64encode(token)),
+        # Rotated percent-escape, and percent-escaped rotation.
+        rot13(token.replace(b"_", b"%5f")),
+        rot13(token).replace(b"_", b"%5f"),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or rotated.
+        assert token.decode() not in str(exc.value)
+        assert rot13(token).decode() not in str(exc.value)
+
+    # Named into a path, the rotated form is redacted in
+    # the report the same way.
+    notes.write_text("# notes\n")
+    planted = tmp_path / "docs" / (rot13(token).decode() + ".md")
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert rot13(token).decode() not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex letter-rotated, or a rotated encoding of the raw
+    # bytes, is the key, one rotation from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        rot13(key_hex.encode()),
+        rot13(key_hex.upper().encode()),
+        rot13(base64.b64encode(bytes.fromhex(key_hex))),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    notes.write_bytes(rot13(b"hello world, an innocent note"))
+    assert (
+        private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        )
+        == []
+    )
