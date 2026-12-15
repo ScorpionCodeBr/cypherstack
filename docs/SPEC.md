@@ -286,12 +286,21 @@ means an unreadable body forever.
   in this spec.
 - This spec is **not frozen yet**. Freezing it at v1 — with the
   compatibility guarantee above applying to everything in it, not
-  just posts — requires the independent security review
-  (`docs/EXTERNAL_REVIEW.md`) to answer, and the maintainer to
-  decide, at least: the protocol-wide anti-spam mechanism, whether
-  an author-signed retract message exists and what stops a stolen
-  key abusing it, and reliable time (author-asserted `created_at`
-  currently drives ordering and pruning eligibility). The local
+  just posts — no longer waits on an independent security review:
+  by maintainer decision 2026-12-15, the internal adversarial review
+  (done; its proven findings were fixed with regression tests) plus
+  multi-node emulation substitute for it as the v1.0 gate. The
+  internal review is **not** an independent third-party review —
+  same organisation and model, possibly shared blind spots — and
+  that limit is recorded, not hidden; an external review
+  (`docs/EXTERNAL_REVIEW.md`) remains welcome but is not a gate.
+  What freezing still requires is the maintainer deciding, at
+  least: the protocol-wide anti-spam mechanism, whether an
+  author-signed retract message exists and what stops a stolen key
+  abusing it, and protocol-wide reliable time — or explicitly
+  freezing v1 with the implemented local halves below as the v1
+  semantics and the protocol-wide mechanisms as post-v1 work. The
+  local
   half of anti-spam is implemented (2026-12-15): a node MAY bound
   what it stores with a per-author quota and a new-author budget
   keyed on receipt time, as local policy only — other nodes may
@@ -308,11 +317,23 @@ means an unreadable body forever.
   for the format and the honest limits (above all: a thief holding
   the key can also revoke, revocation never proves theft, and there
   is no trusted time or transparency log to settle equivocation).
-  Whether those semantics freeze as-is is part of the review.
-  Until those are decided, freezing would lock in known-open holes;
-  the tip-profile and encrypted-envelope formats (§8) likewise get
-  explicit version fields or a stated no-version rationale at
-  freeze time, not before the review judges them.
+  Whether those semantics freeze as-is is part of the gate. The
+  local half of reliable time is implemented (2026-12-15): a node
+  records when it first stored a post (`first_seen`, node-observed,
+  never refreshed by re-publication or gossip), orders by effective
+  time `min(created_at, first_seen)` so a future-dated post cannot
+  pin above earlier arrivals, and measures pruning age from
+  `first_seen` alone so backdating cannot trigger instant
+  age-pruning and future-dating cannot evade it — local policy
+  only, so different nodes may order differently and the claimed
+  date is still what readers see (see `docs/RELIABLE_TIME.md`).
+  Protocol-wide trustworthy time (transparency log, witnessed
+  timestamps) remains undecided and is part of this gate. The
+  tip-profile, encrypted-envelope (§8) and revocation formats
+  already carry explicit `version` fields (only `1` verifies), so
+  they freeze with the rest of this spec; no format in this spec
+  is unversioned. Until the maintainer decisions above are made,
+  freezing would lock in known-open holes.
 
 ## 10. Security considerations
 
@@ -325,8 +346,12 @@ means an unreadable body forever.
 - Nodes MUST verify every post before storing or serving it.
 - Clients MUST verify every post before displaying it, even if it came
   from a "trusted" node — trust the signature, not the server.
-- Timestamps are author-asserted and untrusted; feeds sort by them but
-  MUST NOT treat them as proof of ordering or freshness. Verification
-  refuses negative or far-future (> 1 day) timestamps, and renderers
-  must not crash on an out-of-range date.
+- Timestamps are author-asserted and untrusted; they MUST NOT be
+  treated as proof of ordering or freshness. A node orders what it
+  stores by effective time `min(created_at, first_seen)` and ages
+  posts for pruning from its own node-observed `first_seen` (§9,
+  `docs/RELIABLE_TIME.md`); the reader-side feed still sorts by the
+  claimed date, a recorded limit. Verification refuses negative or
+  far-future (> 1 day) timestamps, and renderers must not crash on
+  an out-of-range date.
 - See `SECURITY.md` and `docs/ANONYMITY.md` for the full threat model.

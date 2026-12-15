@@ -163,5 +163,15 @@ def test_reviewer_package_is_complete() -> None:
         "author-signed retract",
         "key revocation/rotation",
         "reliable time",
+        # The freeze gate must not silently drift back to waiting on
+        # an external reviewer, nor claim the implemented local
+        # halves are still undecided: internal review + emulation
+        # substitute by maintainer decision, labelled not
+        # independent, and every format already carries a version.
+        "no longer waits on an independent security review",
+        "**not** an independent third-party review",
+        "local half of reliable time is implemented",
+        "min(created_at, first_seen)",
+        "no format in this spec is unversioned",
     ):
         assert phrase in spec, phrase
