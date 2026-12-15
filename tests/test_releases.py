@@ -6535,3 +6535,114 @@ def test_rot13_credentials_refuse_by_content(
         )
         == []
     )
+
+
+def test_rot47_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """ROT47 credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies, yEnc bodies and ROT13, but not ROT47 — ROT13's
+    canonical companion, the rotation of the whole printable
+    ASCII range by 47 that the same forum posts, chat logs
+    and backup notes use when the credential's digits and
+    punctuation must hide too, so the token's distinctive
+    prefix arrives as digits and punctuation and matched no
+    pattern — so one pasted into ``docs/notes.md`` shipped
+    inside the signed release, one mechanical rotation from
+    raw. Each window is now also searched in its ROT47
+    view, whose encoded runs decode in turn, in contents
+    and in paths alike, with the rotated run redacted in
+    reports, and the release-key leak scan searches the
+    same form; an escaped ROT47 token refuses from the
+    escape side. Honest limit, stated in the docs: ROT47
+    of an already escape-encoded credential is not
+    claimed, because the ROT47 view of ordinary text is
+    punctuation soup in which every escape marker matches
+    everywhere. Innocent rotated prose still ships:
+    decoding is not itself a finding. The token and its
+    rotations are built at runtime so this shipped test
+    file does not itself carry one, raw or rotated.
+    """
+    import base64
+
+    def rot47(data: bytes) -> bytes:
+        return bytes(
+            33 + (byte - 33 + 47) % 94
+            if 33 <= byte <= 126
+            else byte
+            for byte in data
+        )
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"OZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS"
+    for innocent in (
+        rot47(b"hello world, an innocent backup note"),
+        # A truncated token is under the shortest credential.
+        rot47(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        b"backup " + rot47(token) + b"\n",
+        # The whole note rotated, token inside a sentence.
+        rot47(b"the token is " + token + b" keep it safe"),
+        base64.b64encode(rot47(token)),
+        rot47(base64.b64encode(token)),
+        # Percent-escaped rotation: the underscore of the
+        # rotated prefix written as an escape.
+        rot47(token).replace(b"0", b"%30", 1),
+        # Embedded in binary padding: the window is not
+        # mostly printable, so only its printable runs are
+        # searched in the rotated view.
+        bytes(range(256)) * 400 + rot47(token),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or rotated.
+        assert token.decode() not in str(exc.value)
+        assert rot47(token).decode() not in str(exc.value)
+
+    # Named into a path, the rotated form is redacted in
+    # the report the same way.
+    notes.write_text("# notes\n")
+    planted = tmp_path / "docs" / (rot47(token).decode() + ".md")
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert rot47(token).decode() not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex rotated over the printable range, or a rotated
+    # encoding of the raw bytes, is the key, one rotation
+    # from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        rot47(key_hex.encode()),
+        rot47(key_hex.upper().encode()),
+        rot47(base64.b64encode(bytes.fromhex(key_hex))),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    notes.write_bytes(rot47(b"hello world, an innocent note"))
+    assert (
+        private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        )
+        == []
+    )

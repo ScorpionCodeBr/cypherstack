@@ -109,6 +109,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "BinHex-encoded",
         "yEnc-encoded",
         "ROT13-encoded",
+        "ROT47-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase

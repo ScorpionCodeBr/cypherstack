@@ -178,8 +178,8 @@ What happens:
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
-  base45, BinHex 4.0, yEnc, ROT13, UTF-16 hex): the hex pasted
-  into an innocent `docs/notes.md` as a backup note refuses the
+  base45, BinHex 4.0, yEnc, ROT13, ROT47, UTF-16 hex):
+  the hex pasted into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
   Treat that key as exposed
@@ -316,7 +316,14 @@ What happens:
   secret scanners, every letter shifted by 13) refuses
   the same way, and the signing-side scan searches the
   same form of the release key itself; innocent rotated
-  prose still ships.
+  prose still ships. The same material ROT47-encoded
+  (the rotation of the whole printable ASCII range by
+  47) refuses the same way, and the signing-side scan
+  searches the same form of the release key itself;
+  innocent rotated prose still ships, and ROT47 of an
+  already escape-encoded credential is the one stated
+  limit (that view of ordinary text is punctuation soup
+  in which every escape marker matches everywhere).
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB
