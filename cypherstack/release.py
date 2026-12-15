@@ -2604,11 +2604,15 @@ def _byte_array_decodings(run: bytes):
         values = []
         for token in tokens:
             lowered = token.lower()
-            if lowered.startswith(b"0x"):
+            # A prefix needs digits after it: a bare ``0b``
+            # is the hex pair for byte 11, not a binary
+            # literal with no digits — reading it as one
+            # crashed the scan on an innocent hex dump.
+            if len(token) > 2 and lowered.startswith(b"0x"):
                 value = int(token[2:], 16)
-            elif lowered.startswith(b"0o"):
+            elif len(token) > 2 and lowered.startswith(b"0o"):
                 value = int(token[2:], 8)
-            elif lowered.startswith(b"0b"):
+            elif len(token) > 2 and lowered.startswith(b"0b"):
                 value = int(token[2:], 2)
             elif hex_pairs or not token.isdigit():
                 value = int(token, 16)
@@ -2618,11 +2622,7 @@ def _byte_array_decodings(run: bytes):
         return bytes(values)
 
     yield decode(False)
-    if all(
-        len(token) == 2
-        and not token.lower().startswith((b"0x", b"0o", b"0b"))
-        for token in tokens
-    ):
+    if all(len(token) == 2 for token in tokens):
         yield decode(True)
 
 
@@ -3212,8 +3212,9 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
         return True
     # A base64 value that decodes to a ROT13, ROT47 or
     # Atbash token is one substitution from raw the same
-    # way. A substituted credential is printable text of
-    # at least the shortest pattern's length, so binary
+    # way, and one that decodes to a reversed token one
+    # reversal. A substituted credential is printable text
+    # of at least the shortest pattern's length, so binary
     # decodings pay nothing for the check.
     if (
         len(data) >= 20
@@ -3222,6 +3223,7 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
             _rot13_carries_credential(data, depth + 1)
             or _rot47_carries_credential(data, depth + 1)
             or _atbash_carries_credential(data, depth + 1)
+            or _reversed_carries_credential(data, depth + 1)
         )
     ):
         return True
@@ -3239,6 +3241,7 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
         or _rot13_carries_credential(view, depth + 1)
         or _rot47_carries_credential(view, depth + 1)
         or _atbash_carries_credential(view, depth + 1)
+        or _reversed_carries_credential(view, 2)
         or any(
             _decoded_carries_credential(decoded, depth + 1)
             for decoded in _encoded_candidates(view)
@@ -3341,10 +3344,18 @@ def _escape_carries_credential(
         # the folded form, one more mechanical step from raw.
         or _unicode_folded_carries_credential(view, depth)
         # An escaped ROT13/ROT47/Atbash token decodes to
-        # the substituted form.
+        # the substituted form, an escaped reversed token
+        # to the reversed form. The reversed check is
+        # pattern-only here: searching every escape region
+        # backwards with its own encoded and escape views
+        # multiplied the scan cost of large text files
+        # several-fold, the same limit the ROT47 view
+        # states, and an escaped reversed encoding is a
+        # triple obfuscation no claim here makes.
         or _rot13_carries_credential(view, depth + 1)
         or _rot47_carries_credential(view, depth + 1)
         or _atbash_carries_credential(view, depth + 1)
+        or _reversed_carries_credential(view, 2)
         for view in _escape_decoded_regions(window)
     )
 
@@ -3443,11 +3454,14 @@ def _unicode_folded_carries_credential(
         if _PRIVATE_KEY_BLOCK_RE.search(view):
             return True
         # A fullwidth ROT13/ROT47/Atbash token folds to
-        # the substituted form.
+        # the substituted form, a fullwidth reversed token
+        # to the reversed form (pattern-only, as in the
+        # escape regions).
         if (
             _rot13_carries_credential(view, depth + 1)
             or _rot47_carries_credential(view, depth + 1)
             or _atbash_carries_credential(view, depth + 1)
+            or _reversed_carries_credential(view, 2)
         ):
             return True
         if depth < 2 and _mostly_printable(view) and (
@@ -3482,6 +3496,45 @@ def _atbash_carries_credential(
     """True if the Atbash view of ``window`` carries a credential."""
     return _rotated_carries_credential(
         window, depth, _ATBASH_TABLE
+    )
+
+
+def _reversed_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
+    """True if the reversed view of ``window`` carries a credential.
+
+    A credential written backwards — the form a forum post,
+    a chat log or a backup note uses to slip past secret
+    scanners, one ``rev`` from raw — arrives with its
+    distinctive prefix at the wrong end and matches no
+    pattern, so each window is also searched backwards.
+    The reversed view's encoded and escape-encoded runs
+    decode in turn (a reversed base64 value, a reversed
+    percent-escape), and its substituted views are
+    pattern-searched, so a reversed ROT13/ROT47/Atbash
+    token refuses too; ``depth`` bounds the nesting the
+    same way as the substituted views, reversal being its
+    own inverse. In a binary window only the printable
+    runs are pattern-searched, as with the substituted
+    views: a reversed credential is itself such a run.
+    """
+    view = window[::-1]
+    if not _mostly_printable(view):
+        return any(
+            _PRIVATE_KEY_BLOCK_RE.search(run)
+            for run in _ROTATED_RUN_RE.findall(view)
+        )
+    if _PRIVATE_KEY_BLOCK_RE.search(view):
+        return True
+    if depth >= 2:
+        return False
+    return (
+        _encoded_carries_credential(view, depth + 1)
+        or _escape_carries_credential(view, depth + 1)
+        or _rot13_carries_credential(view, 2)
+        or _rot47_carries_credential(view, 2)
+        or _atbash_carries_credential(view, 2)
     )
 
 
@@ -3559,16 +3612,23 @@ def _redact_atbash_credentials(data: bytes) -> bytes:
     )
 
 
+def _redact_reversed_credentials(data: bytes) -> bytes:
+    """Replace reversed runs that reverse to a credential."""
+    return _redact_rotated_credentials(
+        data, _reversed_carries_credential
+    )
+
+
 def _redact_rotated_credentials(data: bytes, carries) -> bytes:
     """Replace rotated runs that rotate to a credential.
 
-    The ROT13/ROT47/Atbash counterpart of
+    The ROT13/ROT47/Atbash/reversed counterpart of
     ``_redact_encoded_credentials``: a path named with a
-    substituted token must not be re-published in the
-    refusal report one substitution away from raw. Only a
-    run whose substitution actually carries a credential
-    is replaced, so an innocent substituted name still
-    prints as itself.
+    substituted or reversed token must not be re-published
+    in the refusal report one step away from raw. Only a
+    run whose view actually carries a credential is
+    replaced, so an innocent substituted or reversed name
+    still prints as itself.
     """
 
     def replace_run(match: re.Match[bytes]) -> bytes:
@@ -3823,13 +3883,17 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # UTF-7 before the older alphabets for the same
     # reason: a shifted sequence is a ``+`` and a base64
     # run, and the report must not re-publish it in the
-    # planted form.
+    # planted form. Reversed first of all: a reversed
+    # token is also a candidate run in every older
+    # alphabet, substituted views included.
     redacted = _redact_atbash_credentials(
         _redact_rot47_credentials(
             _redact_rot13_credentials(
                 _redact_uu_xx_credentials(
                     _redact_yenc_credentials(
-                        _redact_utf7_credentials(data)
+                        _redact_utf7_credentials(
+                            _redact_reversed_credentials(data)
+                        )
                     )
                 )
             )
@@ -4025,6 +4089,8 @@ def _window_carries_credential_uncached(window: bytes) -> bool:
         return True
     if _atbash_carries_credential(window):
         return True
+    if _reversed_carries_credential(window):
+        return True
     if window.count(b"\x00") < 16:
         return False
     return any(
@@ -4034,6 +4100,7 @@ def _window_carries_credential_uncached(window: bytes) -> bool:
             or _rot13_carries_credential(view)
             or _rot47_carries_credential(view)
             or _atbash_carries_credential(view)
+            or _reversed_carries_credential(view)
             or (
                 _mostly_printable(view)
                 and (
@@ -4057,9 +4124,10 @@ def _carries_private_key_block(path: Path) -> bool:
     encoded text is searched in its de-interleaved views, and
     encoded material in its decoded views,
     escape-encoded material in its escape-decoded view,
-    Unicode-folded material in its folded view, and
+    Unicode-folded material in its folded view,
     ROT13/ROT47/Atbash-encoded material in its substituted
-    view (see above). Raises ``OSError`` for an unreadable
+    view, and reversed material in its reversed view (see
+    above). Raises ``OSError`` for an unreadable
     file: a file that cannot be read cannot be cleared.
     """
     tail = b""
@@ -4090,6 +4158,7 @@ def _path_carries_private_key_material(path: str) -> bool:
         or _rot13_carries_credential(encoded)
         or _rot47_carries_credential(encoded)
         or _atbash_carries_credential(encoded)
+        or _reversed_carries_credential(encoded)
     )
 
 
@@ -4411,7 +4480,8 @@ def private_key_leak_paths(
     ROT47 (the same over the printable range), Atbash (the
     hex, or an encoding of it, in the reversed alphabet),
     UTF-7 (the hex, or an encoding of it, in a shifted
-    sequence from an old mail archive), UTF-16 hex,
+    sequence from an old mail archive), reversed (the hex,
+    or an encoding of it, written backwards), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -4486,7 +4556,9 @@ def private_key_leak_paths(
     # from the other side), and the verdict is a pure
     # function of the bytes and the state, so repeats
     # answer from the hash instead of re-searching.
-    carries_cache: dict[tuple[bytes, int, bool, bool, bool], bool] = {}
+    carries_cache: dict[
+        tuple[bytes, int, bool, bool, bool, bool], bool
+    ] = {}
 
     def carries(
         data: bytes,
@@ -4494,6 +4566,7 @@ def private_key_leak_paths(
         rotated13: bool = False,
         rotated47: bool = False,
         atbashed: bool = False,
+        reversed_: bool = False,
     ) -> bool:
         key = (
             hashlib.sha256(data).digest(),
@@ -4501,11 +4574,13 @@ def private_key_leak_paths(
             rotated13,
             rotated47,
             atbashed,
+            reversed_,
         )
         verdict = carries_cache.get(key)
         if verdict is None:
             verdict = carries_uncached(
-                data, depth, rotated13, rotated47, atbashed
+                data, depth, rotated13, rotated47, atbashed,
+                reversed_,
             )
             if len(carries_cache) >= 8192:
                 carries_cache.clear()
@@ -4518,6 +4593,7 @@ def private_key_leak_paths(
         rotated13: bool = False,
         rotated47: bool = False,
         atbashed: bool = False,
+        reversed_: bool = False,
     ) -> bool:
         if (
             hex_pattern.search(data) is not None
@@ -4541,7 +4617,9 @@ def private_key_leak_paths(
         # substituted encoding of it — but only once per
         # chain each: both are their own inverse, so a
         # second substitution would search the original
-        # window again. The ROT47 view searches
+        # window again. The reversed view searches the
+        # same way, once per chain: the hex written
+        # backwards, or a reversed encoding of it. The ROT47 view searches
         # the direct forms only (the hex, or an encoding of
         # the raw bytes, rotated): recursing into the soup
         # that view makes of ordinary text is the same
@@ -4552,56 +4630,56 @@ def private_key_leak_paths(
             any(
                 carries(
                     view, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for view in _escape_decoded_regions(data)
             )
             or any(
                 carries(
                     view, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for view in _unicode_folded_regions(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _byte_array_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _uu_xx_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _base45_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _binhex_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _yenc_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed,
+                    atbashed, reversed_,
                 )
                 for decoded in _utf7_candidates(data)
             )
@@ -4613,6 +4691,7 @@ def private_key_leak_paths(
                     True,
                     rotated47,
                     atbashed,
+                    reversed_,
                 )
             )
             or (
@@ -4623,6 +4702,7 @@ def private_key_leak_paths(
                     rotated13,
                     True,
                     atbashed,
+                    reversed_,
                 )
             )
             or (
@@ -4632,6 +4712,18 @@ def private_key_leak_paths(
                     depth + 1,
                     rotated13,
                     rotated47,
+                    True,
+                    reversed_,
+                )
+            )
+            or (
+                not reversed_
+                and carries(
+                    data[::-1],
+                    depth + 1,
+                    rotated13,
+                    rotated47,
+                    atbashed,
                     True,
                 )
             )

@@ -6872,3 +6872,118 @@ def test_utf7_credentials_refuse_by_content(
         )
         == []
     )
+
+
+def test_reversed_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Reversed credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies, yEnc bodies, ROT13, ROT47, Atbash and UTF-7,
+    but not a credential written backwards — the form a
+    forum post, a chat log or a backup note uses to slip
+    past secret scanners, its distinctive prefix at the
+    wrong end — so one pasted into ``docs/notes.md``
+    shipped inside the signed release, one ``rev`` from
+    raw. Each window is now also searched in its reversed
+    view, whose encoded and escape-encoded runs decode in
+    turn, in contents and in paths alike, with the
+    reversed run redacted in reports, and the release-key
+    leak scan searches the same form. Innocent reversed
+    prose still ships: reversing is not itself a finding.
+    The token and its reversals are built at runtime so
+    this shipped test file does not itself carry one, raw
+    or reversed.
+    """
+    import base64
+
+    def reversed_(data: bytes) -> bytes:
+        return data[::-1]
+
+    rot13_table = bytes.maketrans(
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        b"abcdefghijklmnopqrstuvwxyz",
+        b"NOPQRSTUVWXYZABCDEFGHIJKLM"
+        b"nopqrstuvwxyzabcdefghijklm",
+    )
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        reversed_(b"hello world, an innocent backup note"),
+        # A truncated token is under the shortest credential.
+        reversed_(token[:19]),
+        # A hex-pair dump carrying byte 11: the pair ``0b``
+        # is not a binary literal with no digits, and
+        # reading it as one crashed the scan.
+        b", ".join([b"0b", b"1f"] * 12),
+        reversed_(b", ".join([b"0b", b"1f"] * 12)),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        b"backup " + reversed_(token) + b"\n",
+        # The whole note reversed, token in a sentence.
+        reversed_(b"the token is " + token + b" keep it safe"),
+        base64.b64encode(reversed_(token)),
+        reversed_(base64.b64encode(token)),
+        # Reversed percent-escape, and percent-escaped
+        # reversal.
+        reversed_(token.replace(b"_", b"%5f")),
+        reversed_(token).replace(b"_", b"%5f"),
+        # Reversed substitution, and substituted reversal.
+        reversed_(token.translate(rot13_table)),
+        reversed_(token).translate(rot13_table),
+        # Embedded in binary padding: the window is not
+        # mostly printable, so only its printable runs are
+        # searched in the reversed view.
+        bytes(range(256)) * 400 + reversed_(token),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or reversed.
+        assert token.decode() not in str(exc.value)
+        assert reversed_(token).decode() not in str(exc.value)
+
+    # Named into a path, the reversed form is redacted
+    # in the report the same way.
+    notes.write_text("# notes\n")
+    planted = tmp_path / "docs" / (reversed_(token).decode() + ".md")
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert reversed_(token).decode() not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex written backwards, or a reversed encoding of the
+    # raw bytes, is the key, one reversal from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        reversed_(key_hex.encode()),
+        reversed_(key_hex.upper().encode()),
+        reversed_(base64.b64encode(bytes.fromhex(key_hex))),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    notes.write_bytes(reversed_(b"hello world, an innocent note"))
+    assert (
+        private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        )
+        == []
+    )

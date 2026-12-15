@@ -437,6 +437,16 @@ reports, and the signing-side scan searches the same form
 of the release key itself. Innocent shifted prose still
 ships; a sequence broken by line-wrapping whitespace is
 not rejoined. The same
+material reversed-encoded — written backwards, the form
+a forum post, a chat log or a backup note uses to slip
+past secret scanners, its distinctive prefix at the
+wrong end, one ``rev`` from raw — refuses the same way:
+each window is also searched in its reversed view, whose
+encoded and escape-encoded runs decode in turn, in
+contents and in paths, with the reversed run redacted in
+reports, and the signing-side scan searches the same
+form of the release key itself. Innocent reversed prose
+still ships. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -507,7 +517,7 @@ included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
 uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-ROT47, Atbash, UTF-7, UTF-16 hex); a
+ROT47, Atbash, UTF-7, reversed, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan
