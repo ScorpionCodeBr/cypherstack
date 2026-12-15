@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 359 tests, all passing. **No independent security review has been
+has 360 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -163,7 +163,8 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   every file the manifest lists — its name included — is scanned
   for the private key itself (raw bytes, hex in any case with
   optional separators between bytes or as a `0x` byte array,
-  base64/base32 line-wrapped or not, UTF-16 hex), so the
+  base64/base32 line-wrapped or not, base58/Crockford/Z85,
+  UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
   naming paths only, never the key; that is this key in those
   encodings, not a general secret scanner, and an unsigned cut
@@ -294,7 +295,13 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   PostScript/PDF and binary-patch forms, ascii85 framing
   included) — refuses the same way, and the signing-side scan
   searches the same encodings of the release key itself. The
-  same material escape-encoded (percent-encoding, quoted-printable,
+  same material base58/Crockford/Z85-encoded — base58 (the
+  Bitcoin/IPFS form), Crockford base32 (the
+  ULID/human-transcription form, either case, hyphen-grouped)
+  and Z85 (the ZeroMQ form, a label glued on with an alphabet
+  character included) — refuses the same way, and the
+  signing-side scan searches the same encodings of the release
+  key itself. The same material escape-encoded (percent-encoding, quoted-printable,
   `\uXXXX` / `\xXX` and octal escapes, numeric and named
   HTML entities, separator hex) refuses the same way: each
   window is also searched in escape-decoded regions around
@@ -522,10 +529,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-359 figure assumes all three are present.
+360 figure assumes all three are present.
 
 ```sh
-# Full test suite (359 tests; takes about a minute)
+# Full test suite (360 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

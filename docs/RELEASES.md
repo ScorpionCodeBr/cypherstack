@@ -300,7 +300,14 @@ forms, either case, line-wrapped) and base85/ascii85 (the
 Python-repr, PostScript/PDF and binary-patch forms, ascii85
 framing and a label glued on with an alphabet character
 included) — refuses the same way, and the signing-side scan
-searches the same encodings of the release key itself. The same material escape-encoded — percent-encoding
+searches the same encodings of the release key itself. The
+same material base58/Crockford/Z85-encoded — base58 (the
+Bitcoin/IPFS form), Crockford base32 (the
+ULID/human-transcription form, either case, hyphen-grouped)
+and Z85 (the ZeroMQ form, a label glued on with an alphabet
+character included) — refuses the same way, and the
+signing-side scan searches the same encodings of the release
+key itself. The same material escape-encoded — percent-encoding
 (a token in a URL or form dump), quoted-printable (a mail
 archive), `\uXXXX` / `\xXX` escapes (a JSON or JS string
 dump), octal escapes (a C string or shell backup), numeric
@@ -388,7 +395,8 @@ collection checks names, links, and modes, not contents. So
 before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x` byte array,
-base64/base32 line-wrapped or not, UTF-16 hex); a
+base64/base32 line-wrapped or not, base58/Crockford/Z85,
+UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

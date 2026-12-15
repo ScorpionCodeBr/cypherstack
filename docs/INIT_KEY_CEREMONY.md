@@ -177,7 +177,7 @@ What happens:
   would ship — its name included — is also scanned for the
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x` byte array, base64/base32
-  line-wrapped or not, UTF-16 hex): the hex pasted
+  line-wrapped or not, base58/Crockford/Z85, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
@@ -262,7 +262,11 @@ What happens:
   case, line-wrapped; base85/ascii85, ascii85 framing
   included) refuses the same way, and the signing-side scan
   searches the same encodings of the release key itself. The
-  same material escape-encoded (percent-encoding, quoted-printable,
+  same material base58/Crockford/Z85-encoded (base58;
+  Crockford base32, either case, hyphen-grouped; Z85, a label
+  glued on with an alphabet character included) refuses the
+  same way, and the signing-side scan searches the same
+  encodings of the release key itself. The same material escape-encoded (percent-encoding, quoted-printable,
   `\uXXXX` / `\xXX` and octal escapes, numeric and named
   HTML entities, separator hex) refuses the same way: each
   window is also searched in

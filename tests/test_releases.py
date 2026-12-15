@@ -5458,3 +5458,160 @@ def test_unicode_folded_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_base58_crockford_z85_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Base58/Crockford/Z85 credentials refuse like raw ones.
+
+    Regression: the content scan decoded base64/hex, base32
+    and base85 but not the remaining standard alphabets — a
+    token base58-encoded (the Bitcoin/IPFS form pasted from a
+    wallet or node tool), Crockford-base32-encoded (the
+    ULID/human-transcription form, either case or
+    hyphen-grouped), or Z85-encoded (the ZeroMQ form, a label
+    glued on with an alphabet character included) matched no
+    pattern and shipped inside the signed release, one
+    mechanical decode from raw. All three now decode in
+    contents and in paths alike, with the encoded run
+    redacted in reports, and the release-key leak scan
+    searches the same encodings of the key itself. Innocent
+    encoded public material still ships: decoding is not
+    itself a finding. Tokens are built by concatenation and
+    encoded at runtime so this shipped test file does not
+    itself carry one, raw or encoded.
+    """
+    import base64
+
+    base58_alphabet = (
+        b"123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+        b"abcdefghijkmnopqrstuvwxyz"
+    )
+    crockford_alphabet = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    z85_alphabet = (
+        b"0123456789abcdefghijklmnopqrstuvwxyz"
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+    )
+
+    def encode_base58(data: bytes) -> bytes:
+        number = int.from_bytes(data, "big")
+        encoded = bytearray()
+        while number:
+            number, remainder = divmod(number, 58)
+            encoded.append(base58_alphabet[remainder])
+        leading = len(data) - len(data.lstrip(b"\x00"))
+        return b"1" * leading + bytes(reversed(encoded))
+
+    def encode_crockford(data: bytes) -> bytes:
+        encoded = bytearray()
+        accumulator = 0
+        bits = 0
+        for char in data:
+            accumulator = (accumulator << 8) | char
+            bits += 8
+            while bits >= 5:
+                bits -= 5
+                encoded.append(
+                    crockford_alphabet[(accumulator >> bits) & 0x1F]
+                )
+            accumulator &= (1 << bits) - 1
+        if bits:
+            encoded.append(
+                crockford_alphabet[
+                    (accumulator << (5 - bits)) & 0x1F
+                ]
+            )
+        return bytes(encoded)
+
+    def encode_z85(data: bytes) -> bytes:
+        encoded = bytearray()
+        for start in range(0, len(data), 4):
+            number = int.from_bytes(data[start : start + 4], "big")
+            group = bytearray(5)
+            for index in range(4, -1, -1):
+                group[index] = z85_alphabet[number % 85]
+                number //= 85
+            encoded += group
+        return bytes(encoded)
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    public = b"public key material for readers, hello world"
+    for innocent in (
+        encode_base58(public),
+        encode_crockford(public),
+        encode_crockford(public).lower(),
+        encode_z85(public),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    crockford = encode_crockford(token)
+    encoded_forms = (
+        encode_base58(token),
+        crockford,
+        crockford.lower(),
+        b"-".join(
+            crockford[index : index + 8]
+            for index in range(0, len(crockford), 8)
+        ),
+        encode_z85(token),
+        b"TOKEN=" + encode_z85(token),
+        base64.b64encode(encode_base58(token)),
+        encode_base58(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, each encoded form refuses and is
+    # redacted in the report the same way; an innocent
+    # encoded name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    for encoded in (
+        encode_base58(token),
+        crockford,
+        encode_z85(token),
+    ):
+        planted = tmp_path / "docs" / f"{encoded.decode()}.md"
+        planted.write_text("# innocent contents\n")
+        # The Z85 form also carries a character Windows
+        # forbids in file names, so collection may refuse it
+        # on that ground first; either way it is redacted.
+        with pytest.raises(
+            ValueError,
+            match="private-key/credential material|Windows forbids",
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert encoded.decode() not in str(exc.value)
+        assert token.decode() not in str(exc.value)
+        planted.unlink()
+    innocent_name = encode_base58(public).decode()
+    (tmp_path / "docs" / f"{innocent_name}.md").write_text(
+        "# notes\n"
+    )
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the same encodings
+    # of the key itself.
+    key_hex = "ab" * 32
+    raw_key = bytes.fromhex(key_hex)
+    for encoded in (
+        encode_base58(raw_key),
+        encode_crockford(raw_key),
+        encode_crockford(raw_key).lower(),
+        encode_z85(raw_key),
+    ):
+        notes.write_bytes(b"backup: " + encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

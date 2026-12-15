@@ -1055,7 +1055,7 @@ def _display_path(path: str) -> str:
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
-    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85-encoded,
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85/base58/Crockford/Z85-encoded,
     escape-encoded or Unicode-folded, is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
@@ -1872,6 +1872,16 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # an encoded public key, prose or hash whose decoding matches
 # nothing still ships.
 #
+# The remaining standard alphabets refuse too: base58 (the
+# Bitcoin/IPFS form a key or token is pasted in from a wallet
+# or node tool), Crockford base32 (the ULID/human-transcription
+# form, either case, hyphen-grouped included), and Z85 (the
+# ZeroMQ form, a label glued on with an alphabet character
+# included) are decoded and searched the same way. A base58
+# run longer than 16 KiB is not decoded — the big-integer
+# conversion is quadratic and no credential is anywhere near
+# that size — which is the one honest limit here.
+#
 # Escape encodings refuse too: percent-encoding (a token in a
 # URL or a form dump), quoted-printable (a token in a mail
 # archive or an .eml backup), ``\uXXXX`` / ``\xXX`` escapes (a
@@ -1905,6 +1915,32 @@ _B85_CANDIDATE_RE = re.compile(
     rb"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]{40,}"
 )
 _A85_CANDIDATE_RE = re.compile(rb"[!-u]{40,}")
+_B58_CANDIDATE_RE = re.compile(rb"[1-9A-HJ-NP-Za-km-z]{32,}")
+_CROCKFORD_CANDIDATE_RES = (
+    re.compile(rb"[0-9A-HJKMNP-TV-Z]{32,}"),
+    re.compile(rb"[0-9a-hjkmnp-tv-z]{32,}"),
+    re.compile(
+        rb"(?<![0-9A-HJKMNP-TV-Z-])"
+        rb"(?:[0-9A-HJKMNP-TV-Z]{2,}-){3,}"
+        rb"[0-9A-HJKMNP-TV-Z]{2,}(?![0-9A-HJKMNP-TV-Z-])"
+    ),
+    re.compile(
+        rb"(?<![0-9a-hjkmnp-tv-z-])"
+        rb"(?:[0-9a-hjkmnp-tv-z]{2,}-){3,}"
+        rb"[0-9a-hjkmnp-tv-z]{2,}(?![0-9a-hjkmnp-tv-z-])"
+    ),
+)
+_Z85_CANDIDATE_RE = re.compile(
+    rb"[0-9A-Za-z.\-:+=^!/*?&<>()\[\]{}@%$#]{40,}"
+)
+_BASE58_ALPHABET = (
+    b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+)
+_CROCKFORD_ALPHABET = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_Z85_ALPHABET = (
+    b"0123456789abcdefghijklmnopqrstuvwxyz"
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+)
 _PRINTABLE_BYTES = bytes(range(32, 127)) + b"\t\r\n"
 
 
@@ -1991,6 +2027,138 @@ def _base85_decodings(candidate: bytes, ascii85: bool = False):
             continue
 
 
+def _decode_base58_candidate(candidate: bytes) -> bytes | None:
+    # The conversion is a big integer built digit by digit, so
+    # a pathological run (a megabyte of alphabet characters in
+    # a binary file) would cost quadratic time; no credential
+    # encodes anywhere near 16 KiB of base58.
+    if len(candidate) > 16 * 1024:
+        return None
+    values = {char: i for i, char in enumerate(_BASE58_ALPHABET)}
+    number = 0
+    for char in candidate:
+        number = number * 58 + values[char]
+    body = (
+        number.to_bytes((number.bit_length() + 7) // 8, "big")
+        if number
+        else b""
+    )
+    # Each leading ``1`` is a leading zero byte.
+    leading = len(candidate) - len(candidate.lstrip(b"1"))
+    return b"\x00" * leading + body
+
+
+def _encode_base58(data: bytes) -> bytes:
+    number = int.from_bytes(data, "big")
+    encoded = bytearray()
+    while number:
+        number, remainder = divmod(number, 58)
+        encoded.append(_BASE58_ALPHABET[remainder])
+    leading = len(data) - len(data.lstrip(b"\x00"))
+    return b"1" * leading + bytes(reversed(encoded))
+
+
+def _decode_crockford_candidate(candidate: bytes) -> bytes | None:
+    body = candidate.replace(b"-", b"").upper()
+    if len(body) < 32:
+        return None
+    values = {char: i for i, char in enumerate(_CROCKFORD_ALPHABET)}
+    decoded = bytearray()
+    accumulator = 0
+    bits = 0
+    for char in body:
+        accumulator = (accumulator << 5) | values[char]
+        bits += 5
+        if bits >= 8:
+            bits -= 8
+            decoded.append((accumulator >> bits) & 0xFF)
+            accumulator &= (1 << bits) - 1
+    return bytes(decoded)
+
+
+def _encode_crockford(data: bytes) -> bytes:
+    encoded = bytearray()
+    accumulator = 0
+    bits = 0
+    for char in data:
+        accumulator = (accumulator << 8) | char
+        bits += 8
+        while bits >= 5:
+            bits -= 5
+            encoded.append(
+                _CROCKFORD_ALPHABET[(accumulator >> bits) & 0x1F]
+            )
+        accumulator &= (1 << bits) - 1
+    if bits:
+        encoded.append(
+            _CROCKFORD_ALPHABET[(accumulator << (5 - bits)) & 0x1F]
+        )
+    return bytes(encoded)
+
+
+def _decode_z85_candidate(candidate: bytes) -> bytes | None:
+    # Z85 encodes 4 bytes as 5 characters, so a run whose
+    # length is not a multiple of 5 is not Z85, and a group
+    # whose value exceeds 32 bits is not either.
+    if len(candidate) % 5:
+        return None
+    values = {char: i for i, char in enumerate(_Z85_ALPHABET)}
+    decoded = bytearray()
+    for start in range(0, len(candidate), 5):
+        number = 0
+        for char in candidate[start : start + 5]:
+            number = number * 85 + values[char]
+        if number > 0xFFFFFFFF:
+            return None
+        decoded += number.to_bytes(4, "big")
+    return bytes(decoded)
+
+
+def _encode_z85(data: bytes) -> bytes:
+    if len(data) % 4:
+        return b""
+    encoded = bytearray()
+    for start in range(0, len(data), 4):
+        number = int.from_bytes(data[start : start + 4], "big")
+        group = bytearray(5)
+        for index in range(4, -1, -1):
+            group[index] = _Z85_ALPHABET[number % 85]
+            number //= 85
+        encoded += group
+    return bytes(encoded)
+
+
+def _z85_decodings(candidate: bytes):
+    """Decoded bytes of a Z85 run and its label suffixes.
+
+    ``=`` and ``:`` are alphabet characters, so a label glued
+    to the value (``TOKEN=<value>``) merges into the run and
+    shifts every group, exactly as with base85; the suffix
+    after such a separator near the start is decoded too, as
+    is the suffix after a path separator. A trailing
+    extension merges the same way (``<value>.md`` — the dot
+    is an alphabet character), so the longest multiple-of-5
+    prefix is decoded too. Yields ``(start, end, decoded)``
+    so redaction can keep whatever surrounded the run.
+    """
+    starts = [0]
+    if len(candidate) <= 64 * 1024:
+        for index, char in enumerate(candidate[:64]):
+            if char in b"=:/" and index + 1 < len(candidate):
+                starts.append(index + 1)
+                if len(starts) >= 4:
+                    break
+    for start in starts:
+        run = candidate[start:]
+        ends = {len(run), len(run) - len(run) % 5}
+        for end in sorted(ends):
+            if end < 40:
+                continue
+            decoded = _decode_z85_candidate(run[:end])
+            if decoded is not None:
+                yield start, start + end, decoded
+
+
 def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
     for match in _B64_CANDIDATE_RE.finditer(window):
@@ -2051,6 +2219,18 @@ def _encoded_candidates(window: bytes):
                 match.group(), ascii85
             ):
                 yield decoded
+    for match in _B58_CANDIDATE_RE.finditer(window):
+        decoded = _decode_base58_candidate(match.group())
+        if decoded is not None:
+            yield decoded
+    for pattern in _CROCKFORD_CANDIDATE_RES:
+        for match in pattern.finditer(window):
+            decoded = _decode_crockford_candidate(match.group())
+            if decoded is not None:
+                yield decoded
+    for match in _Z85_CANDIDATE_RE.finditer(window):
+        for _start, _end, decoded in _z85_decodings(match.group()):
+            yield decoded
 
 
 _PERCENT_ESCAPE_RE = re.compile(rb"%([0-9a-fA-F]{2})")
@@ -2470,8 +2650,45 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
 
         return substitute
 
+    def replace_base58(match: re.Match[bytes]) -> bytes:
+        decoded = _decode_base58_candidate(match.group())
+        if decoded is not None and _decoded_carries_credential(
+            decoded, 0
+        ):
+            return b"<redacted-private-key>"
+        return match.group()
+
+    def replace_crockford(match: re.Match[bytes]) -> bytes:
+        decoded = _decode_crockford_candidate(match.group())
+        if decoded is not None and _decoded_carries_credential(
+            decoded, 0
+        ):
+            return b"<redacted-private-key>"
+        return match.group()
+
+    def replace_z85(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        for start, end, decoded in _z85_decodings(run):
+            if _decoded_carries_credential(decoded, 0):
+                return (
+                    run[:start]
+                    + b"<redacted-private-key>"
+                    + run[end:]
+                )
+        return run
+
+    # The Z85/base58/Crockford runs go first: each is also a
+    # candidate run in an older alphabet (a base58 run is
+    # alphanumeric, a Z85 run is mostly ascii85 characters),
+    # and redacting the run that actually decodes to the
+    # credential keeps the report from re-publishing it in
+    # the form it was planted in.
+    redacted = _Z85_CANDIDATE_RE.sub(replace_z85, data)
+    redacted = _B58_CANDIDATE_RE.sub(replace_base58, redacted)
+    for pattern in _CROCKFORD_CANDIDATE_RES:
+        redacted = pattern.sub(replace_crockford, redacted)
     redacted = _HEX_CANDIDATE_RE.sub(
-        replace_hex, _B64_CANDIDATE_RE.sub(replace, data)
+        replace_hex, _B64_CANDIDATE_RE.sub(replace, redacted)
     )
     redacted = _B32HEX_CANDIDATE_RE.sub(
         replace_base32(True),
@@ -2978,7 +3195,8 @@ def private_key_leak_paths(
     between bytes and an optional ``0x`` per byte (the copy-paste,
     wrapped-line, and C/JS byte-array forms), base64 (standard and
     URL-safe, padded or not, line-wrapped or not), base32 and
-    base32hex (padded or not), base85 and ascii85, UTF-16 hex,
+    base32hex (padded or not), base85 and ascii85, base58,
+    Crockford base32, and Z85, UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
     and octal escapes, numeric and named HTML entities — the
@@ -3031,6 +3249,10 @@ def private_key_leak_paths(
             base64.b32hexencode(raw).rstrip(b"="),
             base64.b85encode(raw),
             base64.a85encode(raw),
+            _encode_base58(raw),
+            _encode_crockford(raw),
+            _encode_crockford(raw).lower(),
+            _encode_z85(raw),
         }
     ]
     exact = {
