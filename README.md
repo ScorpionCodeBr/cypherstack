@@ -134,7 +134,7 @@ title public, node never sees the key — see
 Local deletion that sticks is implemented too: an operator-deleted or
 pruned post is remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
-371 Python tests passing; the frontend production build passes. The
+373 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript, but it has not
 had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
 
@@ -165,11 +165,14 @@ Found a flaw? See [`SECURITY.md`](SECURITY.md) for how to report it
 responsibly. Do not open a public issue for a vulnerability.
 
 Independent reviewers: [`docs/EXTERNAL_REVIEW.md`](docs/EXTERNAL_REVIEW.md)
-is the review package — scope, reading list, code map, exact commands
-to run everything, the prior self-review's findings to verify, and the
-open questions (anti-spam, deletion that sticks, key revocation,
-reliable time) that block v1.0. No independent review has been done
-yet.
+is the review package — scope, threat model, reading list, code map,
+exact commands to run everything, what to review first (anti-spam,
+deletion that sticks, key revocation, reliable time), a copy-paste
+adversarial prompt for a human reviewer or another AI, the criterion
+for a valid finding (a reproducible proof), possible reviewer
+channels, and the prior self-review's findings to verify. The
+independent review is the project's next milestone; no independent
+review has been done yet.
 
 ## Releases
 

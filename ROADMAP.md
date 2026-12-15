@@ -112,11 +112,17 @@
   `scripts/offline_check.py` + `scripts/offline_harness.mjs` (27
   assertions), see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
-  The reviewer package is ready: `docs/EXTERNAL_REVIEW.md` (scope,
-  reading list, code map, run commands, prior self-review findings
-  C1–C4/M1–M8 to verify, and the open questions blocking v1.0). What
-  remains is engaging a reviewer — the review must be independent,
-  so it cannot be done by the builder.
+  **This is the project's next milestone.** The reviewer package is
+  ready: `docs/EXTERNAL_REVIEW.md` (scope, threat model, reading
+  list, code map, run commands, what to review first — anti-spam,
+  deletion that sticks, key revocation, reliable time — a copy-paste
+  adversarial prompt for a human reviewer or another AI, the valid-
+  finding criterion of a reproducible proof, possible reviewer
+  channels/types, prior self-review findings C1–C4/M1–M8 to verify,
+  and the open questions blocking v1.0). What remains is engaging a
+  reviewer — the review must be independent, so it cannot be done by
+  the builder. Nobody has been contacted yet; the channel list in
+  the package is suggestions only.
 
 ## v0.4 — Voluntary support for authors
 
@@ -185,7 +191,10 @@
   byte-identical output), see `docs/RELEASES.md`. Remaining step
   before the first signed release: the maintainer runs `--init-key`
   once and publishes `RELEASE_KEY.pub` — the tooling is ready, no
-  key exists yet. Step-by-step guide, including backup, verification,
+  key exists yet. The ceremony is the maintainer's own step, to run
+  whenever he chooses; nobody generates the release private key on
+  his behalf, and its absence does not block the independent review
+  (reviewers use throwaway test keys). Step-by-step guide, including backup, verification,
   and lost/compromised-key procedures: `docs/INIT_KEY_CEREMONY.md`.
 - [ ] A public, volunteer-run status page showing network health
   (copies per post, node count) — computed from public gossip, never

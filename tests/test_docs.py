@@ -113,6 +113,37 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "Atbash-encoded",
         "UTF-7-encoded",
         "reversed-encoded",
+        "keyboard-shifted-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
+
+
+def test_reviewer_package_is_complete() -> None:
+    # The independent review is the next milestone, and the package
+    # must stay self-contained for a reviewer who has never seen the
+    # project: scope, threat model, run commands, review-first
+    # priorities, an adversarial prompt, the valid-finding criterion,
+    # and reviewer channels. The release-key ceremony stays the
+    # maintainer's own step and must never read as a reviewer task.
+    review = _normalized(ROOT / "docs" / "EXTERNAL_REVIEW.md")
+    for phrase in (
+        "next milestone",
+        "Threat model in one page",
+        "Review these first",
+        "Anti-spam",
+        "Deletion that sticks",
+        "Key revocation",
+        "Reliable time",
+        "Adversarial prompt (copy, paste, adapt)",
+        "You are an independent security reviewer",
+        "What counts as a valid finding",
+        "reproduce it",
+        "Who could review this (suggestions, nobody contacted)",
+        "nobody should generate one on his behalf",
+        "throwaway test keys",
+    ):
+        assert phrase in review, phrase
+    roadmap = _normalized(ROOT / "ROADMAP.md")
+    assert "next milestone" in roadmap
+    assert "whenever he chooses" in roadmap

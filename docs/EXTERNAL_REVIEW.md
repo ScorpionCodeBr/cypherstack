@@ -18,12 +18,23 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 371 tests, all passing. **No independent security review has been
+has 373 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
 not any adoption claim. Nothing in this package invents users, nodes,
 or deployment numbers.
+
+**Next milestone:** the independent security review described in this
+package is the project's next milestone. The code, docs, tests, and
+demo are ready for it; what is missing is an independent reviewer,
+which by definition the builder cannot supply. Separately, the
+release-key ceremony (`--init-key`, `docs/INIT_KEY_CEREMONY.md`)
+remains the maintainer's own step, to run whenever he chooses: no
+release private key exists yet, nobody should generate one on his
+behalf, and no reviewer should ever ask for it. Its absence does not
+block this review — review the release tooling with throwaway test
+keys of your own, exactly as the test suite does.
 
 ## What the project claims — and what it does not
 
@@ -165,7 +176,8 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   optional separators between bytes or as a `0x`/decimal byte array,
   base64/base32 line-wrapped or not, base58/Crockford/Z85,
   uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-  ROT47, Atbash, UTF-7, reversed, UTF-16 hex), so the
+  ROT47, Atbash, UTF-7, reversed, keyboard-shifted,
+  UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
   naming paths only, never the key; that is this key in those
   encodings, not a general secret scanner, and an unsigned cut
@@ -420,7 +432,22 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   runs decode in turn, in contents and in paths, with the
   reversed run redacted in reports, and the signing-side
   scan searches the same form of the release key itself;
-  innocent reversed prose still ships.
+  innocent reversed prose still ships. The same material
+  keyboard-shifted-encoded (typed with the hands one key
+  to the right or to the left on a QWERTY keyboard, every
+  character replaced by its neighbor on the same row and
+  shift layer, one mechanical unshift from raw) refuses
+  the same way: each window is also searched in both
+  keyboard-shifted views, whose encoded and
+  escape-encoded runs decode in turn, in contents and in
+  paths, with the keyboard-shifted run redacted in
+  reports, and the signing-side scan searches the same
+  form of the release key itself; innocent
+  keyboard-shifted prose still ships, other keyboard
+  layouts (AZERTY, Dvorak, ABNT, ...) are not caught, and
+  neither is a credential carrying a character at the
+  row end the hands shifted toward, which has no
+  neighbor to be typed as.
   The content
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
@@ -559,6 +586,54 @@ If any claim in `docs/ANONYMITY.md` or the README turns out to be
 wrong, that is a finding, not a footnote: a false promise is a
 vulnerability too (see `SECURITY.md`).
 
+## Threat model in one page
+
+The full model is `docs/ANONYMITY.md`; this is the short version a
+reviewer should hold the code against.
+
+- **Assets:** the link between an author and their words; the
+  integrity and availability of signed posts; readers' reading
+  patterns; a node operator's disk, bandwidth, and legal exposure;
+  the maintainer's future release key.
+- **Adversaries in scope:** a hostile or compromised peer node
+  (forged, malformed, or flooding input); a spammer with unlimited
+  free identities; a censor who can seize or pressure some nodes but
+  not all of them; a network observer watching node traffic without
+  TLS or Tor; a thief who steals an author key; a malicious author
+  abusing timestamps, sizes, or content shape.
+- **Out of scope (stated honestly, not silently):** endpoint
+  compromise, writing-style fingerprinting, and a global passive
+  adversary correlating all traffic. If the docs anywhere imply
+  protection against these, that overclaim is itself a finding.
+- **Trust assumptions:** Ed25519 and SHA-256 hold; at least one
+  honest reachable node keeps a copy of a post; authors guard their
+  private keys; operators who need transport privacy use TLS or Tor.
+
+## Review these first
+
+If time is short, spend it here, in this order. These four are the
+open design questions that block a credible v1.0 (full text under
+"Open questions" below):
+
+1. **Anti-spam** — free identities plus gossip amplification versus
+   volunteer nodes with finite disk and bandwidth.
+2. **Deletion that sticks** — the local denylist that now persists
+   across restarts and gossip: can it leak, be bypassed, or be
+   resurrected through any path (archive, search, offline cache)?
+   Plus the still-undecided author-signed retract.
+3. **Key revocation** — a stolen author key currently means permanent
+   impersonation; judge whether any revocation design fits a system
+   with no central registry, and its failure modes.
+4. **Reliable time** — author-asserted `created_at` drives feed
+   order, search ranking, publication pages, and pruning; judge the
+   smallest trustworthy ordering/expiry mechanism with no central
+   clock.
+
+After those four: the prior self-review findings (C1-C4, M1-M8),
+frontend verification order, passphrase key derivation, and the
+release tooling (with your own throwaway keys — see the ceremony
+note above).
+
 ## Scope
 
 **In scope:** the Python reference library (`cypherstack/`), the React
@@ -634,10 +709,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-371 figure assumes all three are present.
+373 figure assumes all three are present.
 
 ```sh
-# Full test suite (371 tests; takes about a minute)
+# Full test suite (373 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival
@@ -759,6 +834,106 @@ accounts, no logs, no global takedown, moderation stays client-side)?
    `docs/INIT_KEY_CEREMONY.md`). Is that acceptable for this
    project, and what key-compromise procedure would you require
    before calling the release channel trustworthy?
+
+## Adversarial prompt (copy, paste, adapt)
+
+For a human reviewer as a brief, or for another AI system that did
+not build this code. Paste it together with this package and the
+repository at a named commit:
+
+```text
+You are an independent security reviewer. You did not write this
+code and you owe it nothing. Your job is to break CypherStack, or
+to prove you tried hard and could not.
+
+Read docs/EXTERNAL_REVIEW.md first, then docs/SPEC.md and
+docs/ANONYMITY.md. Run the full test suite and the demo exactly as
+documented; report the commit hash you reviewed and the exact
+commands you ran.
+
+Attack, in this order: (1) anti-spam - flood your own nodes with
+free identities and measure what gossip amplifies; (2) deletion
+that sticks - try to resurrect an operator-deleted or pruned post
+through gossip, direct publication, archive restore, search, and
+the offline cache, and try to learn which CIDs were deleted;
+(3) key revocation - assume an author key is stolen and show what
+the thief can do forever; (4) reliable time - abuse author-asserted
+timestamps to pin, bury, or make posts unprunable. Then verify or
+refute every prior self-review finding (C1-C4, M1-M8) with your own
+reproduction, and hunt for what that review missed: forgery,
+impersonation, de-anonymization, reader tracking, node takedown,
+malformed-peer crashes, and any doc claim the code does not keep.
+
+Rules: test only nodes you operate and keys you generate. Never
+ask for, generate, or handle the maintainer's release private key;
+use throwaway test keys for the release tooling. Do not attack
+nodes you do not run and do not try to de-anonymize real authors.
+
+For every finding, give a reproducible proof (see "What counts as
+a valid finding"). Separate proven findings from design judgments,
+and answer each open question with a judgment: acceptable as-is,
+fix before v1.0, or smallest fix that preserves the principles
+(no central server, no accounts, no logs, no global takedown,
+client-side moderation). If you find nothing in an area, say what
+you tried - an untested area and a tested-clean area are different
+results.
+```
+
+## What counts as a valid finding
+
+A finding is valid when another person, starting from your report
+alone, can reproduce it. Each finding needs:
+
+- the exact commit reviewed and the environment (OS, Python and
+  Node versions);
+- step-by-step reproduction: commands, inputs, or a small script,
+  using only nodes and keys you generated;
+- expected versus actual behavior, and the claim, spec section, or
+  principle the actual behavior violates;
+- impact in plain terms: forge a post, impersonate an author,
+  censor or track a reader, de-anonymize an author, exhaust or
+  crash a node, resurrect deleted content, or falsify a doc claim;
+- a severity judgment and, where one exists, the smallest fix that
+  preserves the project's principles — or an explicit statement
+  that no such fix exists.
+
+Not valid on their own: speculation without a reproduction, a
+dependency vulnerability with no reachable path in this code
+(report it upstream and tell the maintainer), style preferences,
+and attacks that need the maintainer's private release key or a
+compromised endpoint (both out of scope above). Design answers to
+the open questions are judged differently: there, a reasoned
+judgment with trade-offs is the deliverable, and no proof of
+concept is required — but label judgment as judgment, never as a
+proven finding.
+
+## Who could review this (suggestions, nobody contacted)
+
+This list is a menu for the maintainer, not outreach: nobody has
+been contacted and nothing has been sent. Plausible channels and
+reviewer types, cheapest first:
+
+- **Another AI system** that did not build the code, given the
+  adversarial prompt above — a useful first pass, not a substitute
+  for a human review.
+- **Independent security auditors and applied-cryptography
+  consultants** who review open-source protocols, engaged directly
+  or through a security-review grant program for free and
+  open-source software.
+- **University security and cryptography labs**, as a student
+  project, thesis audit, or course exercise with a named supervisor.
+- **Privacy, censorship-resistance, and decentralized-protocol
+  researcher communities**: mailing lists, forums, workshops, and
+  conference calls for papers where protocol reviews are normal.
+- **Bug-bounty and coordinated-disclosure platforms**, if and when
+  the project has a budget and a public node policy that makes
+  bounties safe to offer.
+- **Volunteer node operators and downstream users**, once any exist:
+  operational abuse reports are review evidence too.
+
+Whoever reviews it must be independent of the builder, work from a
+named commit, and be free to publish negative results after
+coordinated disclosure (`SECURITY.md`).
 
 ## What to deliver
 
