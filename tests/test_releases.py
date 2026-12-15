@@ -88,7 +88,10 @@ def _run_cli(script: str, *args: str, cwd: Path | None = None) -> subprocess.Com
         cwd=cwd or REPO_ROOT,
         capture_output=True,
         text=True,
-        timeout=120,
+        # The release scan is ~86s of intrinsic CPU; on a small shared
+        # machine under parallel load its wall time runs several times
+        # that, so a tight timeout flakes without any defect present.
+        timeout=600,
     )
 
 
@@ -6640,6 +6643,118 @@ def test_rot47_credentials_refuse_by_content(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
     notes.write_bytes(rot47(b"hello world, an innocent note"))
+    assert (
+        private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        )
+        == []
+    )
+
+
+def test_atbash_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Atbash credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies, yEnc bodies, ROT13 and ROT47, but not Atbash —
+    the other canonical letter substitution a credential is
+    pasted in from a forum post, a chat log or a backup note
+    written to slip past secret scanners, the alphabet
+    reversed with digits and punctuation untouched, so the
+    token's distinctive prefix arrives substituted and
+    matched no pattern — so one pasted into
+    ``docs/notes.md`` shipped inside the signed release, one
+    mechanical substitution from raw. Each window is now
+    also searched in its Atbash view, whose encoded and
+    escape-encoded runs decode in turn, in contents and in
+    paths alike, with the substituted run redacted in
+    reports, and the release-key leak scan searches the
+    same form. Innocent Atbash prose still ships: decoding
+    is not itself a finding. Honest limit, stated in the
+    docs: arbitrary letter substitutions have no canonical
+    form to search and are not claimed. The token and its
+    substitutions are built at runtime so this shipped test
+    file does not itself carry one, raw or substituted.
+    """
+    import base64
+
+    table = bytes.maketrans(
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        b"abcdefghijklmnopqrstuvwxyz",
+        b"ZYXWVUTSRQPONMLKJIHGFEDCBA"
+        b"zyxwvutsrqponmlkjihgfedcba",
+    )
+
+    def atbash(data: bytes) -> bytes:
+        return data.translate(table)
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        atbash(b"hello world, an innocent backup note"),
+        # A truncated token is under the shortest credential.
+        atbash(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        b"backup " + atbash(token) + b"\n",
+        # The whole note substituted, token in a sentence.
+        atbash(b"the token is " + token + b" keep it safe"),
+        base64.b64encode(atbash(token)),
+        atbash(base64.b64encode(token)),
+        # Substituted percent-escape, and percent-escaped
+        # substitution.
+        atbash(token.replace(b"_", b"%5f")),
+        atbash(token).replace(b"_", b"%5f"),
+        # Embedded in binary padding: the window is not
+        # mostly printable, so only its printable runs are
+        # searched in the substituted view.
+        bytes(range(256)) * 400 + atbash(token),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or substituted.
+        assert token.decode() not in str(exc.value)
+        assert atbash(token).decode() not in str(exc.value)
+
+    # Named into a path, the substituted form is redacted
+    # in the report the same way.
+    notes.write_text("# notes\n")
+    planted = tmp_path / "docs" / (atbash(token).decode() + ".md")
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert atbash(token).decode() not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex in the reversed alphabet, or a substituted
+    # encoding of the raw bytes, is the key, one
+    # substitution from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        atbash(key_hex.encode()),
+        atbash(key_hex.upper().encode()),
+        atbash(base64.b64encode(bytes.fromhex(key_hex))),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    notes.write_bytes(atbash(b"hello world, an innocent note"))
     assert (
         private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex

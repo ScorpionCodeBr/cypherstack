@@ -412,6 +412,18 @@ every escape marker matches everywhere, so searching that
 view's escape-decoded regions multiplied the scan cost of
 large text files several-fold for that one
 doubly-obfuscated form. The same
+material Atbash-encoded — the other canonical letter
+substitution the same forum posts, chat logs and backup
+notes use, the alphabet reversed (A<->Z, B<->Y, ...) with
+digits and punctuation untouched, so its distinctive
+prefix arrives substituted — refuses the same way: each
+window is also searched in its Atbash view, whose encoded
+and escape-encoded runs decode in turn, in contents and
+in paths, with the substituted run redacted in reports,
+and the signing-side scan searches the same form of the
+release key itself. Innocent Atbash prose still ships;
+arbitrary letter substitutions have no canonical form to
+search and are not caught. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -482,7 +494,7 @@ included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
 uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-ROT47, UTF-16 hex); a
+ROT47, Atbash, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

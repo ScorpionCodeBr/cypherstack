@@ -110,6 +110,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "yEnc-encoded",
         "ROT13-encoded",
         "ROT47-encoded",
+        "Atbash-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
