@@ -97,11 +97,14 @@ served.
   post over WebSocket gossip and are refused at the door each round;
   advertising the list would leak what the operator deleted, so the
   small bandwidth cost is accepted on purpose.
-- **No author-signed retract yet.** The review also asks for an
-  author-initiated delete/retract message type. That is a protocol
-  change (what must nodes honour, what stops a stolen key from
-  retracting everything?) and is not decided here; it belongs with
-  key revocation/rotation before any protocol freeze.
+- **Author-signed retract exists** (spec v1 freeze, maintainer
+  decision 2026-12-15): the author signs a tombstone for exactly
+  one of their post CIDs (`cs1-ret-<sha256>`); a verifying node
+  stops serving the post, refuses re-admission, and propagates the
+  tombstone over gossip (`GET /retracts`, `GET /retract/<cid>`,
+  `POST /retract`). Limits: copies already downloaded are not
+  erased, nodes may refuse tombstones, and whoever holds the
+  author key can sign one. There is no retract-everything message.
 - **Revocation statements are deliberately not deletable.** The
   record refuses `cs1-rev-…` IDs: hiding a revocation would let a
   stolen key look active on this node. An operator who must not

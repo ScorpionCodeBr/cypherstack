@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 468 tests, all passing. **No independent security review has been
+has 479 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -619,7 +619,7 @@ open design questions that block a credible v1.0 (full text under
 2. **Deletion that sticks** — the local denylist that now persists
    across restarts and gossip: can it leak, be bypassed, or be
    resurrected through any path (archive, search, offline cache)?
-   Plus the still-undecided author-signed retract.
+   Plus the author-signed retract tombstone, frozen into spec v1 on 2026-12-15.
 3. **Key revocation** — a stolen author key currently means permanent
    impersonation; judge whether any revocation design fits a system
    with no central registry, and its failure modes.
@@ -708,10 +708,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-468 figure assumes all three are present.
+479 figure assumes all three are present.
 
 ```sh
-# Full test suite (468 tests; takes about a minute)
+# Full test suite (479 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

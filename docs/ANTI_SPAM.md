@@ -69,11 +69,12 @@ by node. Local callers can distinguish (`publish_status` returns
   day at up to 50 posts each. The budget slows a flood from
   "unbounded, instantly" to a rate a volunteer can see and react to;
   it does not make spam impossible.
-- **No protocol-wide mechanism exists yet.** Proof-of-work,
-  web-of-trust, stake, or any other network-wide anti-spam mechanism
-  is an undecided maintainer decision. This local half deliberately
-  does not invent or adopt one, and the v1 spec freeze gate stays
-  closed until that decision is made (see `docs/SPEC.md` §9).
+- **The protocol floor is the v1 mechanism** (spec freeze,
+  maintainer decision 2026-12-15): every node enforces at least
+  20 posts/author/hour, 50/day and 100 new authors/day; operators
+  may tighten, never loosen below the floor. Stronger mechanisms
+  (proof-of-work, web-of-trust, stake) are post-v1 options
+  (see `docs/SPEC.md` §9).
 - **Other nodes may accept what this node refuses.** A quota-refused
   post still exists elsewhere, readers of other nodes still see it,
   and gossip will offer it to this node again next round. The

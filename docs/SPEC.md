@@ -1,12 +1,13 @@
 # CypherStack Protocol Specification (v0.1)
 
-Status: **draft, not frozen, implemented in the Python reference
-library and the TypeScript frontend**. The title names the post
-format's protocol version (`version: 1`, §2); later sections also
-specify the v0.2 node protocol and the v0.4 tip/encrypted formats.
-This document is the authority; where code and spec disagree, the
-spec wins and the code is a bug. What still blocks freezing this
-spec at v1 is listed in §9.
+Status: **frozen at v1 (maintainer decision 2026-12-15),
+implemented in the Python reference library and the TypeScript
+frontend**. The title names the post format's protocol version
+(`version: 1`, §2); later sections also specify the v0.2 node
+protocol and the v0.4 tip/encrypted formats. This document is the
+authority; where code and spec disagree, the spec wins and the
+code is a bug. The freeze decisions are recorded in §9; changes
+from here require a new major version.
 
 ## 0. Goals and non-goals
 
@@ -223,8 +224,8 @@ node's deletion removes content from any other node: there is no
 network-wide delete and this mechanism does not create one.
 Revocation statements are not deletable this way, so a stolen key
 cannot be made to look active by hiding its revocation. An
-author-signed retract message is a separate, undecided protocol
-change (see §9). See `docs/DELETION.md`.
+author-signed retract tombstone is a separate, author-key
+mechanism that does propagate (see §9). See `docs/DELETION.md`.
 
 Discovery is local too: there is no global search index. A reader
 searches the posts their own node holds, with an inverted index built
@@ -281,62 +282,69 @@ the *author key* published the ciphertext, not that the body is worth
 paying for; that the title and tags are public; and that a lost key
 means an unreadable body forever.
 
-## 9. Versioning and the v1 freeze gate
+## 9. Versioning and the v1 freeze
 
 - `version: 1` is the only post version so far.
 - Future versions MUST remain able to read and verify v1 posts.
 - Breaking changes require a new major version and a migration note
   in this spec.
-- This spec is **not frozen yet**. Freezing it at v1 — with the
-  compatibility guarantee above applying to everything in it, not
-  just posts — no longer waits on an independent security review:
-  by maintainer decision 2026-12-15, the internal adversarial review
-  (done; its proven findings were fixed with regression tests) plus
-  multi-node emulation substitute for it as the v1.0 gate. The
-  internal review is **not** an independent third-party review —
-  same organisation and model, possibly shared blind spots — and
-  that limit is recorded, not hidden; an external review
-  (`docs/EXTERNAL_REVIEW.md`) remains welcome but is not a gate.
-  What freezing still requires is the maintainer deciding, at
-  least: the protocol-wide anti-spam mechanism, whether an
-  author-signed retract message exists and what stops a stolen key
-  abusing it, and protocol-wide reliable time — or explicitly
-  freezing v1 with the implemented local halves below as the v1
-  semantics and the protocol-wide mechanisms as post-v1 work. The
-  local
-  half of anti-spam is implemented (2026-12-15): a node MAY bound
-  what it stores with a per-author quota and a new-author budget
-  keyed on receipt time, as local policy only — other nodes may
-  accept what it refuses, and Sybil identities are bounded, not
-  eliminated (see `docs/ANTI_SPAM.md`). Whether a protocol-wide
-  mechanism (proof-of-work, web-of-trust, stake) exists at all
-  remains undecided, and that decision is part of this gate. Key
-  revocation/rotation is
-  implemented (2026-12-15): a signed
+- **This spec is frozen at v1** by maintainer decision 2026-12-15,
+  with the compatibility guarantee above applying to everything in
+  it, not just posts. Freezing did not wait on an independent
+  security review: by maintainer decision 2026-12-15, the internal
+  adversarial review (done; its proven findings were fixed with
+  regression tests) plus multi-node emulation substitute for it as
+  the v1.0 gate. The internal review is **not** an independent
+  third-party review — same organisation and model, possibly shared
+  blind spots — and that limit is recorded, not hidden; an external
+  review (`docs/EXTERNAL_REVIEW.md`) remains welcome but is not a
+  gate.
+- **Anti-spam is hybrid** (freeze decision): the protocol floor is
+  a per-author quota (20 posts/hour, 50/day, plain posts and
+  encrypted envelopes sharing the quota) plus a new-author budget
+  (100/day), keyed on node-observed receipt time, that every node
+  MUST enforce at least at that bound. Operator policy layers on
+  top: a node MAY tighten the caps for its community, never loosen
+  them below the floor. Sybil identities are bounded, not
+  eliminated; stronger mechanisms (proof-of-work, web-of-trust,
+  stake) are post-v1 options. See `docs/ANTI_SPAM.md`.
+- **Author-signed retract exists** (freeze decision): the author
+  signs a tombstone naming exactly one of their post CIDs
+  (`cs1-ret-<sha256>`, `version: 1`). A node that verifies it stops
+  serving that post, refuses re-admission, and propagates the
+  tombstone to peers. A tombstone cannot erase copies already
+  downloaded or held by nodes that refuse tombstones, and whoever
+  holds the author key can sign one — the same trust model as
+  publishing. There is no retract-everything message. Local
+  operator deletion remains a separate, local-only mechanism: no
+  HTTP delete endpoint, the denylist is never gossiped, a corrupt
+  denylist fails closed, and there is no network-wide delete. See
+  `docs/DELETION.md`.
+- **Key revocation/rotation freezes as implemented**: a signed
   pre-commitment to a successor key (`commit`) and a signed
   revoke/rotate statement (`revoke`, `cs1-rev-<sha256>`), monotonic
-  per-author `seq`, committed vs uncommitted rotation labelling, and
-  no takedown of the revoked key's posts — see `docs/REVOCATION.md`
-  for the format and the honest limits (above all: a thief holding
-  the key can also revoke, revocation never proves theft, and there
-  is no trusted time or transparency log to settle equivocation).
-  Whether those semantics freeze as-is is part of the gate. The
-  local half of reliable time is implemented (2026-12-15): a node
-  records when it first stored a post (`first_seen`, node-observed,
-  never refreshed by re-publication or gossip), orders by effective
-  time `min(created_at, first_seen)` so a future-dated post cannot
-  pin above earlier arrivals, and measures pruning age from
-  `first_seen` alone so backdating cannot trigger instant
-  age-pruning and future-dating cannot evade it — local policy
-  only, so different nodes may order differently and the claimed
-  date is still what readers see (see `docs/RELIABLE_TIME.md`).
-  Protocol-wide trustworthy time (transparency log, witnessed
-  timestamps) remains undecided and is part of this gate. The
-  tip-profile, encrypted-envelope (§8) and revocation formats
-  already carry explicit `version` fields (only `1` verifies), so
-  they freeze with the rest of this spec; no format in this spec
-  is unversioned. Until the maintainer decisions above are made,
-  freezing would lock in known-open holes.
+  per-author `seq`, committed vs uncommitted rotation labelling,
+  and no takedown of the revoked key's posts — see
+  `docs/REVOCATION.md` for the format and the honest limits (above
+  all: a thief holding the key can also revoke, revocation never
+  proves theft, and there is no trusted time or transparency log
+  to settle equivocation).
+- **Reliable time is hybrid** (freeze decision): the v1 rule is
+  local — a node records when it first stored a post (`first_seen`,
+  node-observed, never refreshed by re-publication or gossip),
+  orders by effective time `min(created_at, first_seen)` so a
+  future-dated post cannot pin above earlier arrivals, and measures
+  pruning age from `first_seen` alone. Signed time receipts are an
+  optional reinforcement: a witness signs that a CID existed by an
+  observed time (`cs1-time-<sha256>`, `version: 1`), and a node MAY
+  tighten its bound with the median of distinct witnesses'
+  receipts; receipts never replace the local bound and are never
+  required. A transparency log remains a post-v1 option. See
+  `docs/RELIABLE_TIME.md`.
+- The tip-profile, encrypted-envelope (§8), revocation, retract
+  and time-receipt formats already carry explicit `version` fields
+  (only `1` verifies), so they freeze with the rest of this spec;
+  no format in this spec is unversioned.
 
 ## 10. Security considerations
 

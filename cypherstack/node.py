@@ -51,6 +51,7 @@ from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import Post, loads_strict_json, normalize_author_hex
 from .pruning import PrunePolicy
+from .retract import RetractStatement
 from .revocation import (KeyStatus, RevocationStatement, resolve_status)
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
@@ -81,6 +82,7 @@ MAX_POST_JSON_BYTES = 2 * 1024 * 1024
 MAX_ENVELOPE_JSON_BYTES = 2 * 1024 * 1024
 MAX_TIPS_JSON_BYTES = 64 * 1024
 MAX_REVOCATION_JSON_BYTES = 16 * 1024
+MAX_RETRACT_JSON_BYTES = 16 * 1024
 
 #: Largest peer listing (``/posts``, ``/tips``, ``/encrypted``) read
 #: in one sync round, and the most items fetched per category per
@@ -301,12 +303,23 @@ class VolunteerNode:
         self._revocations: dict[str, dict[str, RevocationStatement]] = {}
         self._revocations_dir = Path(data_dir) / "revocations"
         self._load_revocations()
+        # Author-signed retract tombstones (spec v1 freeze, see
+        # retract.py / docs/DELETION.md): verified statements under
+        # <data_dir>/retracts/, one per retracted CID. A tombstoned
+        # post is not served and not re-admitted; the tombstone
+        # itself gossips so peers stop serving it too.
+        self._retracts: dict[str, RetractStatement] = {}
+        self._retracts_dir = Path(data_dir) / "retracts"
+        self._load_retracts()
         # Local anti-spam admission (adversarial review C1, local half;
         # see antispam.py / docs/ANTI_SPAM.md): per-author quota plus
         # a new-author budget, keyed on receipt time. Pinned authors
         # are exempt automatically — an operator who pinned an author
         # against pruning has already said they trust that key.
-        base_policy = admission_policy or AdmissionPolicy()
+        # Spec v1 protocol floor: operator policy may tighten the
+        # anti-spam caps, never loosen them below the floor.
+        base_policy = (admission_policy or AdmissionPolicy())\
+            .with_protocol_floor()
         pinned = frozenset(
             normalized for normalized in (
                 normalize_author_hex(author) for author in
@@ -435,6 +448,10 @@ class VolunteerNode:
         if not post.verify():
             return "invalid"
         with self._admission_lock:
+            tombstone = self._retracts.get(post.cid)
+            if tombstone is not None \
+                    and tombstone.author == post.author:
+                return "refused"
             if self.store.has(post.cid):
                 return "present"
             if self.store.refuses(post.cid):
@@ -703,6 +720,55 @@ class VolunteerNode:
         """Author keys with a revocation statement here, sorted."""
         with self._state_lock:
             return sorted(self._revocations)
+
+    # -- author-signed retract tombstones (spec v1 freeze) -------------------
+    def _load_retracts(self) -> None:
+        """Load verified tombstones from <data_dir>/retracts/."""
+        if not self._retracts_dir.is_dir():
+            return
+        for file in self._retracts_dir.glob("*.json"):
+            try:
+                statement = RetractStatement.from_json(
+                    file.read_text(encoding="utf-8"))
+                if statement.verify():
+                    self._retracts[statement.cid] = statement
+            except (ValueError, KeyError, TypeError,
+                    json.JSONDecodeError):
+                continue
+
+    def publish_retract(self, statement: RetractStatement) -> bool:
+        """Accept a tombstone: verify, stop serving, keep to gossip.
+
+        Refused when verification fails, or when this node holds the
+        post and its author differs from the signer (only the author
+        key may retract its own post). A tombstone for a post this
+        node has never seen is still stored, so the post is refused
+        if gossip offers it later.
+        """
+        if not statement.verify():
+            return False
+        with self._state_lock:
+            held = self.store.get(statement.cid)
+            if held is not None and held.author != statement.author:
+                return False
+            if statement.cid in self._retracts:
+                return True
+            _write_json_atomic(
+                self._retracts_dir / f"{statement.cid}.json",
+                statement.to_json())
+            self._retracts[statement.cid] = statement
+            if held is not None:
+                self.store.deny(statement.cid)
+                self._forget_stored_author(held.author)
+            return True
+
+    def get_retract(self, cid: str) -> RetractStatement | None:
+        with self._state_lock:
+            return self._retracts.get(cid)
+
+    def retract_cids(self) -> list[str]:
+        with self._state_lock:
+            return sorted(self._retracts)
 
     # -- encrypted posts (v0.4) ----------------------------------------------
     def _load_encrypted(self) -> None:
@@ -1145,6 +1211,34 @@ class VolunteerNode:
                 for statement in sorted(
                         statements, key=lambda st: (st.seq, st.rid)):
                     self.publish_revocation(statement)
+        except (URLError, OSError, ValueError, json.JSONDecodeError):
+            pass
+        # Retract tombstones replicate the same way (spec v1 freeze):
+        # list retracted CIDs, fetch each tombstone, keep it only if
+        # it verifies and names that CID. Applied after posts, so a
+        # post fetched this round is still tombstoned this round.
+        try:
+            with self._open(f"{peer}/retracts", timeout=10) as resp:
+                ret_listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES)
+                    .decode("utf-8")) or {}
+            ret_cids = _validated_unique(
+                _str_list(ret_listing.get("cids")), is_valid_cid,
+                MAX_SYNC_ITEMS)
+            for cid in ret_cids:
+                if self.get_retract(cid) is not None:
+                    continue
+                try:
+                    with self._open(f"{peer}/retract/{cid}",
+                                    timeout=10) as resp:
+                        statement = RetractStatement.from_json(
+                            _read_limited(resp, MAX_RETRACT_JSON_BYTES)
+                            .decode("utf-8"))
+                except (URLError, OSError, ValueError, KeyError,
+                        TypeError, json.JSONDecodeError):
+                    continue
+                if statement.cid == cid:
+                    self.publish_retract(statement)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
         return new
@@ -1668,6 +1762,15 @@ class VolunteerNode:
                     self._send_json({"authors": node.tip_authors()})
                 elif path == "/revocations":
                     self._send_json({"authors": node.revocation_authors()})
+                elif path == "/retracts":
+                    self._send_json({"cids": node.retract_cids()})
+                elif path.startswith("/retract/"):
+                    statement = node.get_retract(path[len("/retract/"):])
+                    if statement is None:
+                        self._send_json({"error": "unknown retract"},
+                                        status=404)
+                    else:
+                        self._send_json(statement.to_dict())
                 elif path == "/gossip":
                     # WebSocket gossip: GET /gossip with an Upgrade
                     # header becomes a bidirectional gossip session.
@@ -1857,6 +1960,28 @@ class VolunteerNode:
                     else:
                         self._send_json({"error": "verification failed"},
                                         status=400)
+                elif path == "/retract":
+                    if not self._ingress_gate():
+                        return
+                    body = self._read_body(MAX_RETRACT_JSON_BYTES)
+                    if body is None:
+                        return
+                    try:
+                        statement = RetractStatement.from_json(
+                            body.decode("utf-8"))
+                    except (ValueError, KeyError, TypeError,
+                            json.JSONDecodeError):
+                        self._send_json(
+                            {"error": "invalid retract statement"},
+                            status=400)
+                        return
+                    if node.publish_retract(statement):
+                        self._send_json({"stored": True,
+                                         "rid": statement.rid,
+                                         "cid": statement.cid})
+                    else:
+                        self._send_json({"error": "verification failed"},
+                                        status=400)
                 elif path == "/encrypted-post":
                     if not self._ingress_gate():
                         return
@@ -1930,6 +2055,10 @@ class VolunteerNode:
             if other.get_encrypted(post.cid) is None \
                     and other.publish_encrypted(post):
                 new += 1
+        for cid in self.retract_cids():
+            statement = self.get_retract(cid)
+            if statement is not None:
+                other.publish_retract(statement)
         return new
 
 

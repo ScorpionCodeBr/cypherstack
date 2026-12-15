@@ -415,8 +415,9 @@ def test_http_quota_response_is_indistinguishable_and_info(tmp_path, author):
         info = json.loads(raw)
         assert info["admission_policy"] == {
             "max_posts_per_author_per_hour": 1,
-            "max_posts_per_author_per_day": None,
-            "max_new_authors_per_day": None,
+            # Spec v1 protocol floor: disabled caps clamp to floor.
+            "max_posts_per_author_per_day": 50,
+            "max_new_authors_per_day": 100,
             "exempt_authors": 0,
         }
         assert info["quota_refused"] == 1

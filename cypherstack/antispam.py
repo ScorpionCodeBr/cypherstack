@@ -22,14 +22,18 @@ first stored the post — never on the author-asserted ``created_at``.
 Backdating or future-dating a post therefore cannot evade the quota;
 ``created_at`` is not read here at all.
 
-This is **local policy, not protocol consensus**, and it is only the
-local half of the anti-spam answer. Honest limits:
+Spec v1 freeze (maintainer decision 2026-12-15): anti-spam is
+**hybrid**. The defaults below are the **protocol floor** — every
+node enforces at least this bound (see
+:meth:`AdmissionPolicy.with_protocol_floor`, applied by the node);
+an operator may tighten caps for their community, never loosen them
+below the floor. Local policy layers on top of the floor. Honest
+limits:
 
 - Sybil identities are bounded, not eliminated: an attacker who stays
   under the new-author budget still gets a full per-author quota per
-  key, every day. A protocol-wide mechanism (proof-of-work,
-  web-of-trust, stake, ...) is an undecided maintainer decision and is
-  deliberately not invented or adopted here.
+  key, every day. Stronger protocol-wide mechanisms (proof-of-work,
+  web-of-trust, stake) are post-v1 options, not v1 requirements.
 - Other nodes may accept what this node refuses, and gossip will offer
   a quota-refused post again next round; re-downloads are bounded by
   the sync caps, not eliminated. There is no global takedown.
@@ -66,6 +70,13 @@ MAX_TRACKED_AUTHORS = 10_000
 #: author being admitted is always pruned; the sweep keeps authors
 #: who never come back from lingering in memory.
 _PRUNE_INTERVAL_SECONDS = 60.0
+
+
+#: Protocol floor (spec v1 freeze): the loosest admission caps a
+#: conforming node may run. Operators may tighten, never loosen.
+PROTOCOL_FLOOR_MAX_POSTS_PER_AUTHOR_PER_HOUR = 20
+PROTOCOL_FLOOR_MAX_POSTS_PER_AUTHOR_PER_DAY = 50
+PROTOCOL_FLOOR_MAX_NEW_AUTHORS_PER_DAY = 100
 
 
 @dataclass(frozen=True)
@@ -105,6 +116,27 @@ class AdmissionPolicy:
                     f"{author!r}")
             exempt.add(normalized)
         object.__setattr__(self, "exempt_authors", frozenset(exempt))
+
+    def with_protocol_floor(self) -> "AdmissionPolicy":
+        """Clamp this policy to the spec v1 protocol floor.
+
+        ``None`` (disabled) and values looser than the floor become
+        the floor; tighter operator values are kept. Exempt authors
+        are an operator trust decision and are preserved.
+        """
+        def clamp(value, floor):
+            return floor if value is None else min(value, floor)
+        return AdmissionPolicy(
+            max_posts_per_author_per_hour=clamp(
+                self.max_posts_per_author_per_hour,
+                PROTOCOL_FLOOR_MAX_POSTS_PER_AUTHOR_PER_HOUR),
+            max_posts_per_author_per_day=clamp(
+                self.max_posts_per_author_per_day,
+                PROTOCOL_FLOOR_MAX_POSTS_PER_AUTHOR_PER_DAY),
+            max_new_authors_per_day=clamp(
+                self.max_new_authors_per_day,
+                PROTOCOL_FLOOR_MAX_NEW_AUTHORS_PER_DAY),
+            exempt_authors=self.exempt_authors)
 
     @property
     def is_unlimited(self) -> bool:

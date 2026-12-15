@@ -153,24 +153,25 @@ def test_reviewer_package_is_complete() -> None:
     # name what still blocks freezing, so neither silently drifts.
     spec = _normalized(ROOT / "docs" / "SPEC.md")
     for phrase in (
-        "draft, not frozen",
+        "frozen at v1",
         "no HTTP delete endpoint",
         "denylist is never gossiped",
         "fails closed",
         "no network-wide delete",
-        "v1 freeze gate",
-        "anti-spam",
+        "v1 freeze",
+        "Anti-spam is hybrid",
         "author-signed retract",
         "key revocation/rotation",
-        "reliable time",
         # The freeze gate must not silently drift back to waiting on
         # an external reviewer, nor claim the implemented local
         # halves are still undecided: internal review + emulation
         # substitute by maintainer decision, labelled not
         # independent, and every format already carries a version.
-        "no longer waits on an independent security review",
+        "did not wait on an independent",
         "**not** an independent third-party review",
-        "local half of reliable time is implemented",
+        "Reliable time is hybrid",
+        "Anti-spam is hybrid",
+        "Author-signed retract exists",
         "min(created_at, first_seen)",
         "no format in this spec is unversioned",
     ):

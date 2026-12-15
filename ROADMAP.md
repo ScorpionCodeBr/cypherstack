@@ -254,12 +254,13 @@
   revocation statements are deliberately not deletable (hiding one
   would let a stolen key look active), and deletion stays per
   content ID — a different profile from the same author may still
-  be stored. 18 tests in `tests/test_deletion.py`. Still open from
-  C2: the author-signed retract message (protocol change,
-  undecided). Of the other
+  be stored. 18 tests in `tests/test_deletion.py`. The
+  author-signed retract tombstone froze into spec v1 2026-12-15
+  (see `docs/DELETION.md`). Of the other
   three blockers, key revocation/rotation is implemented below
-  (2026-12-15), as are the local halves of anti-spam and reliable
-  time; the protocol-wide parts of both remain open.
+  (2026-12-15), and anti-spam/reliable time froze hybrid into
+  spec v1 the same day (protocol floor + local policy; local rule
+  + optional signed receipts).
 - [x] Key revocation/rotation (adversarial review finding C3 — a
   stolen key meant permanent impersonation). Implemented
   2026-12-15:
@@ -301,10 +302,11 @@
   deletion (over-quota submissions get exactly the stored response,
   no quota oracle), policy + aggregate refusal count in `/info`,
   `run_node.py` flags (`--max-posts-per-author-hour`,
-  `--max-posts-per-author-day`, `--max-new-authors-per-day`; `-1`
-  disables a cap), 19 tests in `tests/test_antispam.py`, see
+  `--max-posts-per-author-day`, `--max-new-authors-per-day`; values looser than the
+  spec v1 protocol floor are clamped to the floor), 19 tests in `tests/test_antispam.py`, see
   `docs/ANTI_SPAM.md`. Still open from C1: the protocol-wide
-  mechanism (proof-of-work / web-of-trust / stake) is an undecided
+  mechanism beyond the v1 protocol floor (proof-of-work /
+  web-of-trust / stake) is a post-v1 option, not an undecided
   maintainer decision — Sybil identities are bounded, not
   eliminated, other nodes may accept what this node refuses, a
   restart resets the windows, and there is no global takedown.
@@ -330,7 +332,7 @@
   (never per-post times) in `/info`, 16 tests in
   `tests/test_reliable_time.py`, see `docs/RELIABLE_TIME.md`. Still
   open from open question 4: protocol-wide trustworthy time
-  (transparency log / witnessed timestamps) is an undecided
+  (transparency log) is a post-v1 option, not an undecided
   maintainer decision — different nodes order differently, the
   claimed date is still displayed, the reader-side feed/frontend
   and encrypted envelopes/tip profiles are not covered yet, and

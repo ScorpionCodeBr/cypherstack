@@ -1,4 +1,4 @@
-# Reliable time: local half
+# Reliable time: hybrid (local rule + signed receipts)
 
 `created_at` is author-asserted. Nothing in a post proves when it
 was written, yet that claim controlled two local decisions on every
@@ -13,10 +13,12 @@ author could therefore:
 - **future-date** a post to evade age pruning long past any honest
   retention window.
 
-This document describes the local half of the answer, implemented
-2026-12-15. It is **local policy, not consensus**: each node orders
-and prunes by what it observed itself, no node's clock binds any
-other node, and nothing here creates trusted or agreed time.
+This document describes the hybrid answer frozen into spec v1
+(maintainer decision 2026-12-15): the local rule below is the v1
+rule, and signed time receipts are an optional reinforcement. It
+is **local policy, not consensus**: each node orders and prunes by
+what it observed itself, no node's clock binds any other node, and
+nothing here creates trusted or agreed time.
 
 ## The mechanism
 
@@ -113,11 +115,13 @@ metadata does not belong inside it.
 - **The node's wall clock can be wrong.** Receipt time is only as
   good as the operator's clock; a clock set far in the future makes
   everything look old. Nothing here is trusted time.
-- **Protocol-wide trustworthy time remains undecided.** A
-  transparency log, witnessed timestamps, or any other network-wide
-  mechanism is a maintainer decision. This local half deliberately
-  does not invent or adopt one, and the v1 spec freeze gate stays
-  closed until that decision is made (see `docs/SPEC.md` §9).
+- **Signed time receipts are the optional reinforcement** (spec v1
+  freeze): a witness signs that a CID existed by an observed time
+  (`cs1-time-<sha256>`); a node may tighten its effective-time
+  bound with the median of distinct witnesses' receipts. Receipts
+  never replace the local bound and are never required; a witness
+  can lie, and the median only bounds one liar. A transparency
+  log remains a post-v1 option (see `docs/SPEC.md` §9).
 
 ## Tests
 
