@@ -134,9 +134,15 @@ title public, node never sees the key — see
 Local deletion that sticks is implemented too: an operator-deleted or
 pruned post is remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
-429 Python tests passing; the frontend production build passes. The
-protocol is implemented in Python and in TypeScript, but it has not
-had an independent security review yet — see [`ROADMAP.md`](ROADMAP.md).
+440 Python tests passing; the frontend production build passes. The
+protocol is implemented in Python and in TypeScript. It has had an
+internal adversarial review (by a separate agent that did not write
+the code under review — not an independent third-party review, a
+recorded limit) and a multi-node emulation on one machine (loss,
+delay, reordering, partitions that heal; see
+[`docs/EMULATION.md`](docs/EMULATION.md) for what that proves and
+what it does not). It has not had an independent security review
+yet — see [`ROADMAP.md`](ROADMAP.md).
 
 **Honest limits:** CypherStack does not protect against endpoint
 compromise, writing-style fingerprinting, or a global passive

@@ -112,7 +112,11 @@
   `scripts/offline_check.py` + `scripts/offline_harness.mjs` (27
   assertions), see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
-  **This is the project's next milestone.** The reviewer package is
+  No longer the next milestone: by maintainer decision
+  2026-12-15 the internal adversarial review + multi-node emulation
+  (see v1.0 below) substitute for it as the v1.0 gate, with the
+  not-independent limit recorded. An external review is still
+  welcome whenever a reviewer appears. The reviewer package is
   ready: `docs/EXTERNAL_REVIEW.md` (scope, threat model, reading
   list, code map, run commands, what to review first — anti-spam,
   deletion that sticks, key revocation, reliable time — a copy-paste
@@ -175,6 +179,24 @@
 
 ## v1.0 — The commons, stable
 
+- [x] Internal adversarial review + multi-node emulation (the v1.0
+  substitute, by maintainer decision 2026-12-15, for an external
+  review and a hardware field test, neither of which will happen
+  before v1.0). The internal review was done by a separate agent
+  that did not write the code under review; its proven findings were
+  fixed with regression tests. It is **not** an independent
+  third-party review — same organisation and model, possibly shared
+  blind spots — and that limit is recorded, not hidden; an external
+  review remains welcome (package: `docs/EXTERNAL_REVIEW.md`) but is
+  not a v1.0 gate. Emulation implemented 2026-12-15:
+  `cypherstack/emulation.py` (real nodes gossiping through a
+  modelled network: seeded loss, delay, reordering, duplication,
+  partitions that heal, offline nodes, in-flight tampering; every
+  delivery through the real publish door), `scripts/emulate.py`,
+  11 tests, see `docs/EMULATION.md` for exactly what it proves
+  (convergence, propagation, partition behaviour under modelled
+  conditions) and does not prove (real networks, hardware,
+  adversaries, scale, adoption).
 - [ ] Protocol spec frozen at v1 with a compatibility guarantee for v1
   posts.
 - [ ] 100+ volunteer nodes across 20+ countries (measured by the
