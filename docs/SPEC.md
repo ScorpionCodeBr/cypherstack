@@ -288,10 +288,18 @@ means an unreadable body forever.
   compatibility guarantee above applying to everything in it, not
   just posts — requires the independent security review
   (`docs/EXTERNAL_REVIEW.md`) to answer, and the maintainer to
-  decide, at least: anti-spam, whether an author-signed retract
-  message exists and what stops a stolen key abusing it, and
-  reliable time (author-asserted `created_at` currently drives
-  ordering and pruning eligibility). Key revocation/rotation is
+  decide, at least: the protocol-wide anti-spam mechanism, whether
+  an author-signed retract message exists and what stops a stolen
+  key abusing it, and reliable time (author-asserted `created_at`
+  currently drives ordering and pruning eligibility). The local
+  half of anti-spam is implemented (2026-12-15): a node MAY bound
+  what it stores with a per-author quota and a new-author budget
+  keyed on receipt time, as local policy only — other nodes may
+  accept what it refuses, and Sybil identities are bounded, not
+  eliminated (see `docs/ANTI_SPAM.md`). Whether a protocol-wide
+  mechanism (proof-of-work, web-of-trust, stake) exists at all
+  remains undecided, and that decision is part of this gate. Key
+  revocation/rotation is
   implemented (2026-12-15): a signed
   pre-commitment to a successor key (`commit`) and a signed
   revoke/rotate statement (`revoke`, `cs1-rev-<sha256>`), monotonic

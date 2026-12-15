@@ -31,6 +31,7 @@ deletion is an operator action on the machine (``delete_post``, or
 from __future__ import annotations
 
 import collections
+import dataclasses
 import json
 import os
 import queue
@@ -44,6 +45,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from urllib.error import URLError
 
+from .antispam import AdmissionLedger, AdmissionPolicy
 from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import Post, loads_strict_json, normalize_author_hex
@@ -238,6 +240,7 @@ class VolunteerNode:
     def __init__(self, name: str, data_dir: str | Path,
                  port: int = DEFAULT_PORT,
                  prune_policy: PrunePolicy | None = None,
+                 admission_policy: AdmissionPolicy | None = None,
                  tls_cert: str | Path | None = None,
                  tls_key: str | Path | None = None,
                  tls_cafile: str | Path | None = None,
@@ -294,6 +297,37 @@ class VolunteerNode:
         self._revocations: dict[str, dict[str, RevocationStatement]] = {}
         self._revocations_dir = Path(data_dir) / "revocations"
         self._load_revocations()
+        # Local anti-spam admission (adversarial review C1, local half;
+        # see antispam.py / docs/ANTI_SPAM.md): per-author quota plus
+        # a new-author budget, keyed on receipt time. Pinned authors
+        # are exempt automatically — an operator who pinned an author
+        # against pruning has already said they trust that key.
+        base_policy = admission_policy or AdmissionPolicy()
+        pinned = frozenset(
+            normalized for normalized in (
+                normalize_author_hex(author) for author in
+                (prune_policy.pinned_authors if prune_policy else ()))
+            if normalized is not None)
+        if pinned - base_policy.exempt_authors:
+            base_policy = dataclasses.replace(
+                base_policy,
+                exempt_authors=base_policy.exempt_authors | pinned)
+        self.admission_policy = base_policy
+        self._admission = AdmissionLedger(base_policy)
+        # Serializes check-quota-then-store so two concurrent
+        # publishes cannot both slip past a cap, and quota is only
+        # consumed by a post that is actually newly stored.
+        self._admission_lock = threading.RLock()
+        # Stored-content count per author (posts + envelopes), seeded
+        # from disk, so "new author" means no stored content here and
+        # a restart does not charge established authors as new.
+        self._author_content_counts: collections.Counter = \
+            collections.Counter()
+        for post in self.store.all():
+            self._author_content_counts[post.author] += 1
+        for envelope in self._encrypted.values():
+            self._author_content_counts[envelope.author] += 1
+        self._admission.seed_known(self._author_content_counts)
         # Live WebSocket subscribers: one queue per open /gossip session
         # that asked to be pushed new posts. publish() drops a post's
         # JSON into every queue; the session thread sends it on. A
@@ -363,24 +397,67 @@ class VolunteerNode:
         """Accept a post into this node (verified at the store door).
 
         Returns True when the post is stored here afterwards (newly
-        or already), False when it was refused or invalid. Only a
-        *newly* stored post is pushed to live WebSocket subscribers:
-        re-publishing a known post must not re-push it to everyone
-        (F3 — one valid post was an unbounded amplifier).
+        or already), False when it was refused, over the local
+        anti-spam quota, or invalid. Only a *newly* stored post is
+        pushed to live WebSocket subscribers: re-publishing a known
+        post must not re-push it to everyone (F3 — one valid post was
+        an unbounded amplifier).
         """
         return self.publish_status(post) in ("new", "present")
 
     def publish_status(self, post: Post) -> str:
-        """Publish and report "new"/"present"/"refused"/"invalid".
+        """Publish and report "new"/"present"/"refused"/"quota"/"invalid".
 
-        The HTTP door uses this to answer a valid-but-refused post
-        exactly like a stored one, so the response cannot be used as
-        a denylist oracle (F5); local callers may still distinguish.
+        The HTTP door uses this to answer a valid-but-refused (or
+        over-quota) post exactly like a stored one, so the response
+        cannot be used as a denylist/quota oracle (F5); local callers
+        may still distinguish.
+
+        Order matters for the quota (see antispam.py): verify first,
+        so an invalid post stays "invalid" and consumes nothing; an
+        already-present or denylist-refused post consumes nothing;
+        only a post that will actually be newly stored is charged,
+        under a lock held across check + store so concurrent
+        publishes cannot both slip past a cap. Receipt time — never
+        the author-asserted ``created_at`` — keys the windows.
         """
-        status = self.store.put_status(post)
-        if status == "new":
-            self._notify_ws_subscribers(post)
-        return status
+        if not post.verify():
+            return "invalid"
+        with self._admission_lock:
+            if self.store.has(post.cid):
+                return "present"
+            if self.store.refuses(post.cid):
+                return "refused"
+            admitted_at = time.time()
+            is_new_author = self._is_new_author(post.author)
+            if not self._admission.admit(
+                    post.author, is_new_author=is_new_author,
+                    now=admitted_at):
+                return "quota"
+            status = self.store.put_status(post)
+            if status != "new":
+                # A deletion landed between the check and the store:
+                # quota is consumed only by posts actually stored.
+                self._admission.rollback(
+                    post.author, is_new_author=is_new_author,
+                    now=admitted_at)
+                return status
+            self._author_content_counts[post.author] += 1
+        self._notify_ws_subscribers(post)
+        return "new"
+
+    def _is_new_author(self, author: str) -> bool:
+        """True when this node holds no post or envelope by ``author``
+        and has not admitted them within the day window (caller holds
+        the admission lock)."""
+        return (self._author_content_counts.get(author, 0) == 0
+                and not self._admission.is_known(author))
+
+    @property
+    def quota_refused(self) -> int:
+        """Aggregate posts/envelopes refused by the local anti-spam
+        quota since startup (counts only, never which authors)."""
+        return self._admission.refused_count
 
     def _notify_ws_subscribers(self, post: Post) -> None:
         """Hand a newly stored post to every live WebSocket subscriber."""
@@ -608,21 +685,55 @@ class VolunteerNode:
 
     def publish_encrypted(self, post: EncryptedPost) -> bool:
         """Accept an encrypted envelope into this node (verified at the
-        door). Returns False when the envelope fails verification.
+        door). Returns False when the envelope fails verification or
+        is over the local anti-spam quota.
 
         A stored envelope is written to <data_dir>/encrypted/<cid>.json.
         The node never sees the plaintext or the decryption key: both
         stay with the author and the readers who hold the key.
         """
+        return self.publish_encrypted_status(post) in ("new", "present")
+
+    def publish_encrypted_status(self, post: EncryptedPost) -> str:
+        """Publish an envelope; report "new"/"present"/"quota"/"invalid".
+
+        Envelopes count against the same per-author quota as plain
+        posts (otherwise the quota would be trivially bypassed by
+        sealing spam). An already-present envelope is a no-op that
+        consumes nothing; an invalid one stays "invalid". The HTTP
+        door answers "quota" exactly like "stored", as it does for
+        plain posts (no quota oracle).
+        """
         if not post.verify():
-            return False
-        with self._state_lock:
-            if post.cid in self._encrypted:
-                return True  # already stored; addressing makes it a no-op
-            _write_json_atomic(
-                self._encrypted_dir / f"{post.cid}.json", post.to_json())
-            self._encrypted[post.cid] = post
-            return True
+            return "invalid"
+        with self._admission_lock:
+            with self._state_lock:
+                if post.cid in self._encrypted:
+                    return "present"
+            admitted_at = time.time()
+            is_new_author = self._is_new_author(post.author)
+            if not self._admission.admit(
+                    post.author, is_new_author=is_new_author,
+                    now=admitted_at):
+                return "quota"
+            try:
+                with self._state_lock:
+                    if post.cid in self._encrypted:
+                        self._admission.rollback(
+                            post.author, is_new_author=is_new_author,
+                            now=admitted_at)
+                        return "present"
+                    _write_json_atomic(
+                        self._encrypted_dir / f"{post.cid}.json",
+                        post.to_json())
+                    self._encrypted[post.cid] = post
+            except BaseException:
+                self._admission.rollback(
+                    post.author, is_new_author=is_new_author,
+                    now=admitted_at)
+                raise
+            self._author_content_counts[post.author] += 1
+            return "new"
 
     def get_encrypted(self, cid: str) -> EncryptedPost | None:
         with self._state_lock:
@@ -661,7 +772,23 @@ class VolunteerNode:
         policy = policy if policy is not None else self.prune_policy
         if policy is None or policy.is_empty:
             return []
-        return self.store.prune(policy, now=now, archive_path=archive_path)
+        with self._admission_lock:
+            authors = {post.cid: post.author for post in self.store.all()}
+            pruned = self.store.prune(
+                policy, now=now, archive_path=archive_path)
+            for cid in pruned:
+                self._forget_stored_author(authors.get(cid))
+            return pruned
+
+    def _forget_stored_author(self, author: str | None) -> None:
+        """Drop one stored-content count (caller holds admission lock)."""
+        if author is None:
+            return
+        remaining = self._author_content_counts.get(author, 0) - 1
+        if remaining > 0:
+            self._author_content_counts[author] = remaining
+        else:
+            self._author_content_counts.pop(author, None)
 
     # -- local deletion (operator action, never a network command) ----------
     def delete_post(self, cid: str) -> bool:
@@ -674,7 +801,12 @@ class VolunteerNode:
         there is no network-wide delete. Returns True if the CID was
         newly denied. Raises ValueError for a malformed CID.
         """
-        return self.store.deny(cid)
+        with self._admission_lock:
+            post = self.store.get(cid)
+            newly = self.store.deny(cid)
+            if post is not None:
+                self._forget_stored_author(post.author)
+            return newly
 
     def undelete_post(self, cid: str) -> bool:
         """Lift a local deletion. The post itself is not fetched here;
@@ -807,7 +939,9 @@ class VolunteerNode:
                 continue
             if post.cid != cid:
                 continue  # served a different post than asked for
-            if self.store.put_new(post):
+            # Same admission door as direct publication: gossip is
+            # how spam amplifies, so quota applies here too.
+            if self.publish_status(post) == "new":
                 new += 1
         # Tip profiles replicate the same way (v0.4, see docs/TIPS.md):
         # list the authors with a profile, fetch each profile, keep it
@@ -989,7 +1123,7 @@ class VolunteerNode:
                     post = Post.from_dict(message["post"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if self.store.put_new(post):
+                if self.publish_status(post) == "new":
                     new += 1
             elif kind == "done":
                 break
@@ -1081,10 +1215,11 @@ class VolunteerNode:
         """
         subscriber: queue.Queue | None = None
         idle_since = time.monotonic()
-        # Valid posts accepted from this peer (new, already held, or
-        # silently refused). Counting only *new* ones would let a
-        # peer probe the denylist by sending one post and reading
-        # the ack (F5); invalid posts are not counted.
+        # Valid posts accepted from this peer (new, already held,
+        # silently refused, or over the local quota). Counting only
+        # *new* ones would let a peer probe the denylist (or the
+        # quota) by sending one post and reading the ack (F5);
+        # invalid posts are not counted.
         accepted_from_peer = 0
         received_posts = 0
         received_messages = 0
@@ -1439,6 +1574,12 @@ class VolunteerNode:
                         info["onion_url"] = node.onion_url
                     if node.prune_policy is not None:
                         info["prune_policy"] = node.prune_policy.to_dict()
+                    # Local anti-spam honesty: the policy numbers and
+                    # an aggregate refusal count, never which authors
+                    # were refused (see docs/ANTI_SPAM.md).
+                    info["admission_policy"] = \
+                        node.admission_policy.to_dict()
+                    info["quota_refused"] = node.quota_refused
                     # Local-deletion honesty, counts only: readers can
                     # tell this node deletes/prunes, but *which* CIDs
                     # were deleted is the operator's business and is
@@ -1494,11 +1635,13 @@ class VolunteerNode:
                         self._send_json({"error": "invalid post"}, status=400)
                         return
                     # A valid post this node refuses (deleted/pruned
-                    # here) gets exactly the stored response (F5):
-                    # answering 400 only for refused posts let anyone
-                    # holding the post enumerate, node by node, who
-                    # deleted what. "stored" here means accepted at
-                    # the door; local policy may silently drop it.
+                    # here, or over the local anti-spam quota) gets
+                    # exactly the stored response (F5): answering 400
+                    # only for refused posts let anyone holding the
+                    # post enumerate, node by node, who deleted what
+                    # (or whose quota is full). "stored" here means
+                    # accepted at the door; local policy may silently
+                    # drop it.
                     if node.publish_status(post) == "invalid":
                         self._send_json({"error": "verification failed"},
                                         status=400)
@@ -1557,11 +1700,16 @@ class VolunteerNode:
                         self._send_json({"error": "invalid encrypted post"},
                                         status=400)
                         return
-                    if node.publish_encrypted(envelope):
-                        self._send_json({"stored": True, "cid": envelope.cid})
-                    else:
+                    # Over-quota envelopes get exactly the stored
+                    # response, like plain posts (no quota oracle);
+                    # only a verification failure is a 400.
+                    if node.publish_encrypted_status(envelope) \
+                            == "invalid":
                         self._send_json({"error": "verification failed"},
                                         status=400)
+                    else:
+                        self._send_json({"stored": True,
+                                         "cid": envelope.cid})
                 elif path == "/sync":
                     # Unauthenticated by design (anyone may ask a node
                     # to gossip), but single-flight with a cooldown:

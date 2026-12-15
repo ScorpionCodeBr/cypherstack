@@ -211,7 +211,8 @@
   author-signed retract message (protocol change, undecided) and
   local deletion for encrypted envelopes/tip profiles. Of the other
   three blockers, key revocation/rotation is implemented below
-  (2026-12-15); anti-spam and trustworthy time remain open.
+  (2026-12-15) and so is the local half of anti-spam;
+  trustworthy time remains open.
 - [x] Key revocation/rotation (adversarial review finding C3 — a
   stolen key meant permanent impersonation). Implemented
   2026-12-15:
@@ -236,6 +237,30 @@
   exists), revocation never proves theft, `seq`/timestamps are
   author-asserted with no trusted time or transparency log, and the
   frontend does not handle revocation yet (follow-up).
+- [x] Anti-spam, local half (adversarial review finding C1 — free
+  identities plus gossip amplification meant one spammer could fill
+  every volunteer's disk). Implemented 2026-12-15, local policy
+  only: `cypherstack/antispam.py` (per-author quota of 20 newly
+  stored posts per sliding hour / 50 per sliding day, plain posts
+  and encrypted envelopes sharing the quota; a new-author budget of
+  100 brand-new author keys per sliding day bounding how fast fresh
+  Sybil keys can each claim a full quota; pinned authors exempt;
+  windows keyed on node-observed receipt time, never the
+  author-asserted `created_at`, so backdating cannot evade them;
+  quota consumed only by posts actually newly stored — invalid,
+  already-present and denylist-refused posts consume nothing),
+  enforced on every ingress path (direct HTTP, HTTP gossip pulls,
+  WebSocket gossip both ways), silent at the door like local
+  deletion (over-quota submissions get exactly the stored response,
+  no quota oracle), policy + aggregate refusal count in `/info`,
+  `run_node.py` flags (`--max-posts-per-author-hour`,
+  `--max-posts-per-author-day`, `--max-new-authors-per-day`; `-1`
+  disables a cap), 19 tests in `tests/test_antispam.py`, see
+  `docs/ANTI_SPAM.md`. Still open from C1: the protocol-wide
+  mechanism (proof-of-work / web-of-trust / stake) is an undecided
+  maintainer decision — Sybil identities are bounded, not
+  eliminated, other nodes may accept what this node refuses, a
+  restart resets the windows, and there is no global takedown.
 
 ## Principles that do not change
 

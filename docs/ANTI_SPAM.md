@@ -1,0 +1,125 @@
+# Anti-spam: local admission policy
+
+Identities are free and publishing is free, so spam is not a
+hypothetical: one person with many fresh keys could fill every
+volunteer's disk, and gossip would faithfully amplify the flood
+(adversarial review finding C1). This document describes what a node
+does about that today, and — just as important — what it does not do.
+
+## What exists
+
+All of this is **local policy**: each operator's node decides what it
+stores. Nothing here is protocol consensus, and no node's refusal
+removes a post from any other node. There is no global takedown.
+
+Bounds that were already in place (internal adversarial review
+2026-12-15, F1/F2/F3/F7):
+
+- **Direct-ingress rate limit**: 120 posts/tips/envelopes per minute
+  over HTTP, global across all authors (the node keeps no reader
+  addresses to key on, by design).
+- **Size caps**: per-post and per-envelope document limits, plus a
+  2 MiB wire cap on each request/response body.
+- **Sync caps**: at most 1000 items fetched per category per gossip
+  round, 1000 posts per WebSocket session, bounded listings, bounded
+  subscriber queues, at most 100 peers.
+
+Added 2026-12-15, the per-author half (`cypherstack/antispam.py`):
+
+- **Per-author quota**: one author key may newly store at most
+  **20 posts per sliding hour** and **50 per sliding day** on this
+  node. Plain posts and encrypted envelopes share the quota, so
+  sealing spam in an envelope does not bypass it. Every ingress path
+  counts the same way: direct HTTP publication, HTTP gossip pulls,
+  WebSocket gossip (client and server side), and local `push_to`.
+- **New-author budget**: at most **100 brand-new author keys** may
+  start publishing on this node per sliding day. "New" means the node
+  holds no post or envelope by that key and has not admitted them
+  within the day window. This bounds how fast fresh Sybil identities
+  can each claim a full per-author quota. Authors with stored content
+  are re-seeded as known at startup, so a restart does not charge
+  established authors against the budget.
+- **Exempt authors**: keys the operator trusts are always admitted
+  and never counted. Authors pinned against pruning (`--pin-author`)
+  are exempt automatically.
+
+Quota is consumed only by a post or envelope that is actually newly
+stored. An invalid post, an already-present post, and a post this
+node refuses because the operator deleted or pruned it consume
+nothing, and a refused new author does not consume new-author budget
+(retrying after the window slides can still succeed).
+
+Windows are keyed on **node-observed receipt time** — when this node
+first stored the post — never on the author-asserted `created_at`.
+Backdating or future-dating a post cannot evade the quota.
+
+Refusals are silent at the door, like local deletion: `POST /post`
+and `POST /encrypted-post` answer an over-quota submission with
+exactly the stored response, and the WebSocket gossip acknowledgement
+counts it as accepted, so nobody can probe whose quota is full node
+by node. Local callers can distinguish (`publish_status` returns
+`"quota"`), and `/info` reports the policy numbers plus an aggregate
+`quota_refused` count — never which authors were refused.
+
+## What this does not solve
+
+- **Sybil identities are bounded, not eliminated.** An attacker who
+  stays under the new-author budget still receives a full per-author
+  quota per key, every day: with the defaults, up to 100 new keys a
+  day at up to 50 posts each. The budget slows a flood from
+  "unbounded, instantly" to a rate a volunteer can see and react to;
+  it does not make spam impossible.
+- **No protocol-wide mechanism exists yet.** Proof-of-work,
+  web-of-trust, stake, or any other network-wide anti-spam mechanism
+  is an undecided maintainer decision. This local half deliberately
+  does not invent or adopt one, and the v1 spec freeze gate stays
+  closed until that decision is made (see `docs/SPEC.md` §9).
+- **Other nodes may accept what this node refuses.** A quota-refused
+  post still exists elsewhere, readers of other nodes still see it,
+  and gossip will offer it to this node again next round. The
+  re-download is bounded by the sync caps, not eliminated.
+- **A restart resets the windows.** The ledger is in memory:
+  per-author counts start at zero after a restart (established
+  authors are still recognized as known, so they are not charged as
+  new). An operator restarting in a loop is not protected by the
+  quota during those restarts.
+- **Receipt time is this node's wall clock.** A wrong clock shifts
+  the windows. Nothing here is trusted time, and `created_at` remains
+  author-asserted everywhere else it is used.
+
+## Operator tuning
+
+Defaults are generous for a newsletter commons: a human publishing
+20 posts an hour is already far outside newsletter behaviour, and
+100 brand-new authors a day is a lot of growth for one volunteer
+node. Tune with `scripts/run_node.py` flags:
+
+```sh
+python scripts/run_node.py \
+    --max-posts-per-author-hour 20 \
+    --max-posts-per-author-day 50 \
+    --max-new-authors-per-day 100
+```
+
+For each flag, `-1` disables that cap entirely (your node accepts
+whatever verifies, bounded only by the global ingress/sync caps) and
+`0` admits nothing under that cap (for example,
+`--max-new-authors-per-day 0` freezes the author set to keys already
+known here, plus pinned authors). Values below `-1` are a startup
+error.
+
+Guidance:
+
+- **Small community node**: lower the new-author budget (for example
+  10/day) and pin the authors you actually serve with
+  `--pin-author <hex>`; pinned authors are exempt from the quota and
+  never pruned.
+- **Archive node**: raise or disable the per-author caps (`-1`) if
+  your disk budget allows it, and rely on pruning policy for the
+  disk bound instead. Keep a new-author budget unless you mean to
+  mirror the whole network.
+- **Under an active flood**: drop `--max-new-authors-per-day` to `0`
+  temporarily. Established and pinned authors keep publishing; fresh
+  keys stop landing here until you raise it again.
+- Whatever you choose, `/info` advertises the numbers, so authors
+  and readers can see what this node will and will not store.

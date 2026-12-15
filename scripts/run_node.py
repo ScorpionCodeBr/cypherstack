@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cypherstack.antispam import AdmissionPolicy  # noqa: E402
 from cypherstack.node import VolunteerNode  # noqa: E402
 from cypherstack.pruning import PrunePolicy  # noqa: E402
 
@@ -96,10 +97,46 @@ def main() -> int:
                         help="local deletion: delete this post CID from this node and refuse it from now on, across restarts and gossip (repeatable; this node only, never network-wide)")
     parser.add_argument("--undelete-cid", action="append", default=[],
                         help="lift a previous --delete-cid for this CID; the next gossip round may fetch it again (repeatable)")
+    parser.add_argument("--max-posts-per-author-hour", type=int,
+                        default=None,
+                        help="anti-spam: newly stored posts (incl. encrypted envelopes) one author may add per sliding hour (default: 20; -1 disables the cap, 0 admits none)")
+    parser.add_argument("--max-posts-per-author-day", type=int,
+                        default=None,
+                        help="anti-spam: newly stored posts one author may add per sliding day (default: 50; -1 disables the cap, 0 admits none)")
+    parser.add_argument("--max-new-authors-per-day", type=int,
+                        default=None,
+                        help="anti-spam: brand-new author keys that may start publishing here per sliding day (default: 100; -1 disables the cap, 0 admits no new authors; pinned authors are exempt)")
     args = parser.parse_args()
 
+    def quota(value, default, flag):
+        """CLI quota: unset keeps the default, -1 disables (None),
+        0 or more is the cap, anything below -1 is a startup error."""
+        if value is None:
+            return default
+        if value == -1:
+            return None
+        if value < -1:
+            parser.error(f"{flag} must be -1 (disable) or >= 0")
+        return value
+
+    defaults = AdmissionPolicy()
+    admission_policy = AdmissionPolicy(
+        max_posts_per_author_per_hour=quota(
+            args.max_posts_per_author_hour,
+            defaults.max_posts_per_author_per_hour,
+            "--max-posts-per-author-hour"),
+        max_posts_per_author_per_day=quota(
+            args.max_posts_per_author_day,
+            defaults.max_posts_per_author_per_day,
+            "--max-posts-per-author-day"),
+        max_new_authors_per_day=quota(
+            args.max_new_authors_per_day,
+            defaults.max_new_authors_per_day,
+            "--max-new-authors-per-day"),
+    )
+
     policy = None
-    if args.max_posts is not None or args.max_age_days is not None or args.max_bytes_mb is not None:
+    if args.max_posts is not None or args.max_age_days is not None or args.max_bytes_mb is not None or args.pin_cid or args.pin_author:
         policy = PrunePolicy(
             max_posts=args.max_posts,
             max_bytes=(args.max_bytes_mb * 1024 * 1024
@@ -112,6 +149,7 @@ def main() -> int:
 
     node = VolunteerNode(args.name, args.data, port=args.port,
                          prune_policy=policy,
+                         admission_policy=admission_policy,
                          tls_cert=args.tls_cert, tls_key=args.tls_key,
                          tls_cafile=args.tls_cafile,
                          tor_proxy=args.tor_proxy,
@@ -145,6 +183,8 @@ def main() -> int:
     print(f"  posts:    {node.post_count()}")
     print(f"  peers:    {', '.join(node.peers) if node.peers else '(none yet)'}")
     print("  logging:  none (no IPs, no access log — by design)")
+    print(f"  anti-spam: {node.admission_policy.to_dict()} "
+          "(local policy, receipt-time windows; see docs/ANTI_SPAM.md)")
     if policy is not None:
         archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
         pruned = node.prune(archive_path=archive_path)
