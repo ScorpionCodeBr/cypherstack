@@ -5847,3 +5847,147 @@ def test_byte_array_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_uuencode_xxencode_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Uuencode/xxencode credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings and
+    byte arrays, but not the mail/news-era uuencode/xxencode
+    form a credential travels in from an old archive, a
+    Usenet post or a shell ``uuencode`` backup —
+    length-prefixed lines of 6-bit characters, optionally
+    framed by ``begin``/``end`` — so each pasted into
+    ``docs/notes.md`` matched no pattern and shipped inside
+    the signed release, one mechanical decode from raw.
+    Blocks of consecutive lines whose length character and
+    encoded length agree now decode and are searched the
+    same way, in contents and in paths alike, with the
+    block redacted in reports, and the release-key leak
+    scan searches the same form. Trailing spaces a mailer
+    stripped from a uu line, and the backtick some encoders
+    write for a zero, read as the zeros they encode.
+    Innocent uuencoded attachments still ship: decoding is
+    not itself a finding. The token and its encodings are
+    built at runtime so this shipped test file does not
+    itself carry one, raw or encoded.
+    """
+    import base64
+
+    xx_alphabet = (
+        b"+-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        b"abcdefghijklmnopqrstuvwxyz"
+    )
+
+    def encode(data: bytes, alphabet: bytes | None = None) -> bytes:
+        lines = []
+        for start in range(0, len(data), 45):
+            chunk = data[start : start + 45]
+            padded = chunk + b"\x00" * (-len(chunk) % 3)
+            values = []
+            for index in range(0, len(padded), 3):
+                number = int.from_bytes(
+                    padded[index : index + 3], "big"
+                )
+                values += [
+                    number >> 18 & 63,
+                    number >> 12 & 63,
+                    number >> 6 & 63,
+                    number & 63,
+                ]
+            if alphabet is None:
+                lines.append(
+                    bytes([len(chunk) + 32])
+                    + bytes(value + 32 for value in values)
+                )
+            else:
+                lines.append(
+                    bytes([alphabet[len(chunk)]])
+                    + bytes(alphabet[value] for value in values)
+                )
+        return b"\n".join(lines)
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        encode(b"hello world, an innocent attachment body"),
+        encode(
+            b"hello world, an innocent attachment body",
+            xx_alphabet,
+        ),
+        b"begin 644 notes.txt\n"
+        + encode(b"meeting notes, nothing secret here")
+        + b"\n`\nend",
+        # Nineteen bytes is under the shortest credential.
+        encode(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        encode(token),
+        encode(token, xx_alphabet),
+        b"begin 644 notes.txt\n" + encode(token) + b"\n`\nend",
+        # Trailing spaces a mailer stripped, and backticks
+        # written for the zeros they encode.
+        encode(token).rstrip(b" "),
+        encode(token).replace(b" ", b"`"),
+        # Longer than one line: the token spans the block.
+        encode(b"backup " + token + b" end"),
+        encode(b"x" * 50 + b"\n" + token, xx_alphabet),
+        base64.b64encode(encode(token)),
+        encode(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, the encoded forms refuse and are
+    # redacted in the report the same way; an innocent
+    # encoded name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    for encoded_name in (
+        encode(token).decode(),
+        encode(token, xx_alphabet).decode(),
+    ):
+        planted = tmp_path / "docs" / f"{encoded_name}.md"
+        planted.write_text("# innocent contents\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert encoded_name not in str(exc.value)
+        assert token.decode() not in str(exc.value)
+        planted.unlink()
+    innocent_name = encode(
+        b"innocent attachment body here", xx_alphabet
+    ).decode()
+    (
+        tmp_path / "docs" / f"{innocent_name}.md"
+    ).write_text("# notes\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the same form: the
+    # raw key bytes or the hex, uu/xx-encoded, is the key,
+    # one decode from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        encode(bytes.fromhex(key_hex)),
+        encode(key_hex.encode()),
+        encode(key_hex.encode(), xx_alphabet),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

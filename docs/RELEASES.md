@@ -341,7 +341,18 @@ read as both decimals and hex pairs) and searched with the
 same patterns, in contents and in paths, with the run redacted
 in reports, and the signing-side scan searches the same form
 of the release key itself. Innocent lookup tables and test
-vectors still ship. The same
+vectors still ship. The same material
+uuencode/xxencode-encoded — the mail/news-era form from an
+old archive, a Usenet post or a shell `uuencode` backup,
+length-prefixed lines of 6-bit characters, optionally framed
+by `begin`/`end` — refuses the same way: blocks of
+consecutive lines whose length character and encoded length
+agree are decoded (trailing spaces a mailer stripped, and
+backticks written for zeros, read as the zeros they encode)
+and searched with the same patterns, in contents and in
+paths, with the block redacted in reports, and the
+signing-side scan searches the same form of the release key
+itself. Innocent uuencoded attachments still ship. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -411,7 +422,7 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
-UTF-16 hex); a
+uuencode/xxencode, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

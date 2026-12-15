@@ -177,7 +177,8 @@ What happens:
   would ship — its name included — is also scanned for the
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x`/decimal byte array, base64/base32
-  line-wrapped or not, base58/Crockford/Z85, UTF-16 hex): the hex pasted
+  line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
+  UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
@@ -286,6 +287,13 @@ What happens:
   comma-separated hex pairs) refuses the same way, and the
   signing-side scan searches the same form of the release key
   itself; innocent lookup tables and test vectors still ship.
+  The same material uuencode/xxencode-encoded (the
+  mail/news-era form from an old archive, a Usenet post or a
+  shell `uuencode` backup: length-prefixed lines of 6-bit
+  characters, optionally framed by `begin`/`end`) refuses
+  the same way, and the signing-side scan searches the same
+  form of the release key itself; innocent uuencoded
+  attachments still ship.
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

@@ -1920,6 +1920,20 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # hex pairs, since the text alone does not say which. Decoding
 # is not itself a finding: an innocent lookup table, palette
 # or test vector whose decoding matches nothing still ships.
+#
+# Uuencode/xxencode refuse too: the mail/news-era encodings a
+# credential is still pasted in from an old archive, a Usenet
+# post or a shell ``uuencode`` backup — length-prefixed lines
+# of 6-bit characters, optionally framed by ``begin``/``end``
+# lines the body does not need. Neither matched a pattern
+# above. A block of consecutive lines whose length character
+# and encoded length agree is decoded and searched the same
+# way; trailing spaces a mailer stripped from a uu line (and
+# the backtick some encoders write for a zero) are read as
+# the zeros they encode, and characters past the length the
+# line declares are ignored, as decoders ignore them.
+# Decoding is not itself a finding: an innocent uuencoded
+# attachment whose decoding matches nothing still ships.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -2254,8 +2268,112 @@ def _byte_array_candidates(window: bytes):
         yield from _byte_array_decodings(match.group())
 
 
+# A uu/xx line: a length character (1-45 bytes follow) and
+# the encoded characters, at a line start — or after a slash,
+# so a block named into a path is found in its segment. The
+# uu alphabet is space to underscore (backtick for zero in
+# some encoders); the xx alphabet is ``+-0-9A-Za-z``, whose
+# length characters run ``+`` to ``h``.
+_UU_LINE_RE = re.compile(rb"(?m)(?:^|(?<=/))[!-M][ -`]{4,60}")
+_XX_LINE_RE = re.compile(
+    rb"(?m)(?:^|(?<=/))[+\-0-9A-Za-h][+\-0-9A-Za-z]{4,60}"
+)
+_XX_ALPHABET = (
+    b"+-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    b"abcdefghijklmnopqrstuvwxyz"
+)
+_XX_VALUES = {char: index for index, char in enumerate(_XX_ALPHABET)}
+
+
+def _uu_xx_line_decoding(
+    line: bytes, xx: bool
+) -> tuple[bytes, int] | None:
+    """Decoded bytes and consumed length of one uu/xx line.
+
+    ``None`` if the line is not one. The consumed length
+    stops at the declared encoded length, so characters
+    past it (a ``.md`` after a block named into a path, a
+    trailing comment) are not part of the block.
+    """
+    if xx:
+        count = _XX_VALUES[line[0]]
+    else:
+        count = line[0] - 32
+    if not 1 <= count <= 45:
+        return None
+    expected = (count + 2) // 3 * 4
+    rest = line[1:]
+    if xx:
+        # No trailing character is strippable in xxencode, so
+        # a short line is not one; characters past the
+        # declared length are ignored, as decoders ignore them.
+        if len(rest) < expected:
+            return None
+        values = [_XX_VALUES[char] for char in rest[:expected]]
+    else:
+        # A mailer strips trailing spaces, which encode zero;
+        # a short line is padded with the zeros it lost.
+        values = [(char - 32) & 63 for char in rest[:expected]]
+        values += [0] * (expected - len(values))
+    decoded = bytearray()
+    for index in range(0, expected, 4):
+        first, second, third, fourth = values[index : index + 4]
+        decoded += bytes(
+            (
+                (first << 2 | second >> 4) & 255,
+                (second << 4 | third >> 2) & 255,
+                (third << 6 | fourth) & 255,
+            )
+        )
+    return bytes(decoded[:count]), 1 + min(len(rest), expected)
+
+
+def _uu_xx_blocks(window: bytes):
+    """``(start, end, decoded)`` of every uu/xx block.
+
+    A block is consecutive lines (a credential longer than
+    one line's 45 bytes spans them, so the lines decode
+    together); a block decoding to fewer than 20 bytes is
+    under the shortest credential and is not yielded.
+    """
+    for pattern, xx in ((_UU_LINE_RE, False), (_XX_LINE_RE, True)):
+        block: list[tuple[int, int, bytes]] = []
+
+        def flush():
+            if block and sum(len(part) for _, _, part in block) >= 20:
+                yield (
+                    block[0][0],
+                    block[-1][1],
+                    b"".join(part for _, _, part in block),
+                )
+
+        for match in pattern.finditer(window):
+            line = _uu_xx_line_decoding(match.group(), xx)
+            if line is None:
+                yield from flush()
+                block = []
+                continue
+            decoded, consumed = line
+            if block:
+                newline = window.find(b"\n", block[-1][0])
+                if newline == -1 or match.start() != newline + 1:
+                    yield from flush()
+                    block = []
+            block.append(
+                (match.start(), match.start() + consumed, decoded)
+            )
+        yield from flush()
+
+
+def _uu_xx_candidates(window: bytes):
+    """Decoded bytes of every uu/xx block in ``window``."""
+    for _start, _end, decoded in _uu_xx_blocks(window):
+        yield decoded
+
+
 def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
+    yield from _uu_xx_candidates(window)
     yield from _byte_array_candidates(window)
     for match in _B64_CANDIDATE_RE.finditer(window):
         decoded = _decode_base64_candidate(match.group())
@@ -2731,6 +2849,40 @@ def _unicode_folded_carries_credential(
     return False
 
 
+def _redact_uu_xx_credentials(data: bytes) -> bytes:
+    """Replace uu/xx blocks that decode to a credential.
+
+    The uu/xx counterpart of ``_redact_encoded_credentials``:
+    a path named with a uuencoded token must not be
+    re-published in the refusal report one decode away from
+    raw. Only a block whose decoding actually carries a
+    credential is replaced, so an innocent uuencoded name
+    still prints as itself.
+    """
+    spans = [
+        (start, end)
+        for start, end, decoded in _uu_xx_blocks(data)
+        if _decoded_carries_credential(decoded, 0)
+    ]
+    if not spans:
+        return data
+    spans.sort()
+    merged: list[list[int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces = []
+    position = 0
+    for start, end in merged:
+        pieces.append(data[position:start])
+        pieces.append(b"<redacted-private-key>")
+        position = end
+    pieces.append(data[position:])
+    return b"".join(pieces)
+
+
 def _redact_encoded_credentials(data: bytes) -> bytes:
     """Replace encoded runs that decode to a credential.
 
@@ -2840,7 +2992,8 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # runs follow for the same reason: each is also a candidate
     # run in an older alphabet (a base58 run is alphanumeric, a
     # Z85 run is mostly ascii85 characters).
-    redacted = _BYTE_ARRAY_RE.sub(replace_byte_array, data)
+    redacted = _redact_uu_xx_credentials(data)
+    redacted = _BYTE_ARRAY_RE.sub(replace_byte_array, redacted)
     redacted = _Z85_CANDIDATE_RE.sub(replace_z85, redacted)
     redacted = _B58_CANDIDATE_RE.sub(replace_base58, redacted)
     for pattern in _CROCKFORD_CANDIDATE_RES:
@@ -3365,7 +3518,8 @@ def private_key_leak_paths(
     ``bytes([...])`` / ``Uint8Array`` printout form), base64
     (standard and URL-safe, padded or not, line-wrapped or not), base32 and
     base32hex (padded or not), base85 and ascii85, base58,
-    Crockford base32, and Z85, UTF-16 hex,
+    Crockford base32, Z85, and uuencode/xxencode (the raw
+    bytes or the hex, length-prefixed lines), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -3448,9 +3602,9 @@ def private_key_leak_paths(
         # The escape-decoded and Unicode-folded views search in
         # turn, so a percent-escaped fullwidth hex and a
         # fullwidth percent-escape both resolve, and a byte
-        # array's decoding is searched the same way (the raw
-        # bytes as decimals, the hex as char codes); depth
-        # bounds the nesting.
+        # array's or uu/xx block's decoding is searched the
+        # same way (the raw bytes as decimals, the hex as
+        # char codes); depth bounds the nesting.
         return (
             any(
                 carries(view, depth + 1)
@@ -3463,6 +3617,10 @@ def private_key_leak_paths(
             or any(
                 carries(decoded, depth + 1)
                 for decoded in _byte_array_candidates(data)
+            )
+            or any(
+                carries(decoded, depth + 1)
+                for decoded in _uu_xx_candidates(data)
             )
         )
 
