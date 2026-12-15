@@ -1875,9 +1875,12 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # Escape encodings refuse too: percent-encoding (a token in a
 # URL or a form dump), quoted-printable (a token in a mail
 # archive or an .eml backup), ``\uXXXX`` / ``\xXX`` escapes (a
-# token in a JSON or JS string dump), numeric HTML entities (a
-# token in a saved web page), and separator hex (spaced, coloned
-# or dashed byte pairs, the fingerprint form). Each is one
+# token in a JSON or JS string dump), octal escapes (a token in
+# a C string or a shell ``$'...'`` / ``printf`` backup), numeric
+# and named HTML entities (a token in a saved web page, its
+# underscore written ``&lowbar;``), and separator hex
+# (spaced, coloned or dashed byte pairs, the fingerprint
+# form). Each is one
 # mechanical decode away from raw, exactly like base64, so the
 # window is also searched in its escape-decoded view — and that
 # view's base64/hex runs are decoded in turn, so an escaped
@@ -2059,6 +2062,59 @@ _UNICODE_ESCAPE_RE = re.compile(
 _HTML_ENTITY_RE = re.compile(
     rb"&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));"
 )
+_OCTAL_ESCAPE_RE = re.compile(rb"\\([0-7]{1,3})")
+# Named HTML entities for the ASCII punctuation a credential is
+# built from: a saved page that writes the underscore as
+# ``&lowbar;`` (or a dot as ``&period;``, a slash as ``&sol;``)
+# breaks every prefix pattern exactly as the numeric form does.
+_NAMED_ENTITIES = {
+    b"Tab": b"\t",
+    b"NewLine": b"\n",
+    b"excl": b"!",
+    b"quot": b'"',
+    b"QUOT": b'"',
+    b"num": b"#",
+    b"dollar": b"$",
+    b"percnt": b"%",
+    b"amp": b"&",
+    b"AMP": b"&",
+    b"apos": b"'",
+    b"lpar": b"(",
+    b"rpar": b")",
+    b"ast": b"*",
+    b"midast": b"*",
+    b"plus": b"+",
+    b"comma": b",",
+    b"period": b".",
+    b"sol": b"/",
+    b"colon": b":",
+    b"semi": b";",
+    b"lt": b"<",
+    b"LT": b"<",
+    b"equals": b"=",
+    b"gt": b">",
+    b"GT": b">",
+    b"quest": b"?",
+    b"commat": b"@",
+    b"lsqb": b"[",
+    b"lbrack": b"[",
+    b"bsol": b"\\",
+    b"rsqb": b"]",
+    b"rbrack": b"]",
+    b"Hat": b"^",
+    b"lowbar": b"_",
+    b"grave": b"`",
+    b"DiacriticalGrave": b"`",
+    b"lcub": b"{",
+    b"lbrace": b"{",
+    b"vert": b"|",
+    b"verbar": b"|",
+    b"VerticalLine": b"|",
+    b"rcub": b"}",
+    b"rbrace": b"}",
+    b"tilde": b"~",
+}
+_NAMED_ENTITY_RE = re.compile(rb"&([A-Za-z][A-Za-z0-9]{1,31});")
 _SEPARATOR_HEX_RE = re.compile(
     rb"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{2}[ :\-]){19,}"
     rb"[0-9a-fA-F]{2}(?![0-9a-fA-F])"
@@ -2069,9 +2125,10 @@ def _escape_decoded_view(window: bytes) -> bytes | None:
     """``window`` with escape encodings decoded, or ``None``.
 
     Percent-encoding, quoted-printable (soft line breaks
-    included), ``\\uXXXX`` / ``\\UXXXXXXXX`` / ``\\xXX`` escapes
-    and numeric HTML entities, applied in one pass each so a
-    doubly-escaped form (``%3D5F`` for ``_``) also resolves.
+    included), ``\\uXXXX`` / ``\\UXXXXXXXX`` / ``\\xXX`` and
+    octal escapes, and numeric and named HTML entities, applied
+    in one pass each so a doubly-escaped form (``%3D5F`` for
+    ``_``) also resolves.
     Non-ASCII code points become a space: every credential
     pattern is ASCII, and a space cannot join two halves of a
     token the raw text kept apart. ``None`` when the window
@@ -2079,7 +2136,7 @@ def _escape_decoded_view(window: bytes) -> bytes | None:
     marker checks.
     """
     if not any(
-        marker in window for marker in (b"%", b"=", b"\\", b"&#")
+        marker in window for marker in (b"%", b"=", b"\\", b"&")
     ):
         return None
     view = _PERCENT_ESCAPE_RE.sub(
@@ -2104,6 +2161,18 @@ def _escape_decoded_view(window: bytes) -> bytes | None:
         return bytes([value]) if value < 128 else b" "
 
     view = _HTML_ENTITY_RE.sub(unentity, view)
+    view = _NAMED_ENTITY_RE.sub(
+        lambda match: _NAMED_ENTITIES.get(
+            match.group(1), match.group()
+        ),
+        view,
+    )
+
+    def unoctal(match: re.Match[bytes]) -> bytes:
+        value = int(match.group(1), 8)
+        return bytes([value]) if value < 128 else b" "
+
+    view = _OCTAL_ESCAPE_RE.sub(unoctal, view)
     return view if view != window else None
 
 
@@ -2154,6 +2223,7 @@ def _encoded_carries_credential(window: bytes) -> bool:
 
 
 _ESCAPE_REGION_BYTES = 4096
+_PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e\t\r\n]{32,}")
 
 
 def _escape_decoded_regions(window: bytes):
@@ -2169,7 +2239,12 @@ def _escape_decoded_regions(window: bytes):
     overlap: a credential whose only escape sits more than
     4 KiB from its far end could escape; a fully or partly
     escaped token carries escapes throughout or at its
-    structural characters, well inside that span.
+    structural characters, well inside that span. A region
+    with no printable run of 32 characters is not searched
+    either: an escape-encoded credential is itself such a
+    run, while the ``%XX`` / ``\\137`` byte coincidences
+    inside a binary file (the logo alone produced regions
+    covering most of a megabyte) are not a pasted token.
     """
     spans = []
     for pattern in (
@@ -2178,6 +2253,8 @@ def _escape_decoded_regions(window: bytes):
         _QP_SOFT_BREAK_RE,
         _UNICODE_ESCAPE_RE,
         _HTML_ENTITY_RE,
+        _NAMED_ENTITY_RE,
+        _OCTAL_ESCAPE_RE,
     ):
         spans.extend(
             (match.start(), match.end())
@@ -2195,7 +2272,10 @@ def _escape_decoded_regions(window: bytes):
         else:
             regions.append([low, high])
     for low, high in regions:
-        view = _escape_decoded_view(window[low:high])
+        region = window[low:high]
+        if not _PRINTABLE_RUN_RE.search(region):
+            continue
+        view = _escape_decoded_view(region)
         if view is not None:
             yield view
 
@@ -2291,8 +2371,10 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
 
 _ESCAPE_RUN_RE = re.compile(
     rb"(?:%[0-9a-fA-F]{2}|=[0-9a-fA-F]{2}"
-    rb"|\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})"
+    rb"|\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
+    rb"|[0-7]{1,3})"
     rb"|&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});"
+    rb"|&[A-Za-z][A-Za-z0-9]{1,31};"
     rb"|[A-Za-z0-9_-])+"
 )
 
@@ -2312,7 +2394,7 @@ def _redact_escape_credentials(data: bytes) -> bytes:
     def replace_run(match: re.Match[bytes]) -> bytes:
         run = match.group()
         if not any(
-            marker in run for marker in (b"%", b"=", b"\\", b"&#")
+            marker in run for marker in (b"%", b"=", b"\\", b"&")
         ):
             return run
         view = _escape_decoded_view(run)
@@ -2364,9 +2446,11 @@ def _redact_escape_credentials(data: bytes) -> bytes:
 # de-interleavings of the window (both parities / all four
 # phases, since the note need not start at offset 0), so those
 # views are searched too — but only when the window actually
-# carries the NUL padding such text has, so plain source files
-# pay for one search and sparse-NUL binaries are not
-# de-interleaved into phantom text.
+# carries the NUL padding such text has and the view holds a
+# printable run of 32 characters (the credential itself is
+# one), so plain source files pay for one search and binaries
+# are not de-interleaved into phantom text at pattern-search
+# cost over every stride.
 _SCAN_CHUNK_BYTES = 1024 * 1024
 _SCAN_OVERLAP_BYTES = 128 * 1024
 
@@ -2381,12 +2465,15 @@ def _window_carries_credential(window: bytes) -> bool:
     if window.count(b"\x00") < 16:
         return False
     return any(
-        _PRIVATE_KEY_BLOCK_RE.search(view)
-        or (
-            _mostly_printable(view)
-            and (
-                _encoded_carries_credential(view)
-                or _escape_carries_credential(view)
+        _PRINTABLE_RUN_RE.search(view)
+        and (
+            _PRIVATE_KEY_BLOCK_RE.search(view)
+            or (
+                _mostly_printable(view)
+                and (
+                    _encoded_carries_credential(view)
+                    or _escape_carries_credential(view)
+                )
             )
         )
         for stride in (2, 4)
@@ -2741,8 +2828,9 @@ def private_key_leak_paths(
     base32hex (padded or not), base85 and ascii85, UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
-    escapes, numeric HTML entities — the forms the hex takes in
-    a URL, a mail archive, a JSON dump or a saved web page). The
+    and octal escapes, numeric and named HTML entities — the
+    forms the hex takes in a URL, a mail archive, a JSON dump
+    or a saved web page). The
     path itself is
     searched too: a file *named* with the key ships it in the
     manifest. Files are streamed with an overlap, so a match

@@ -5248,3 +5248,93 @@ def test_base32_base85_encoded_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_octal_and_named_entity_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Octal escapes and named entities refuse like raw ones.
+
+    Regression: the escape-decoded view handled percent,
+    quoted-printable, ``\\uXXXX`` / ``\\xXX`` and numeric HTML
+    entities, but not the other two mechanical escape forms a
+    credential travels in — octal escapes (a C string or a
+    shell ``$'...'`` / ``printf`` backup, the underscore as
+    ``\\137``) and named HTML entities (a saved web page
+    writing the underscore as ``&lowbar;``) — so each pasted
+    into ``docs/notes.md`` matched no pattern and shipped
+    inside the signed release, one mechanical decode from
+    raw. Both now decode in the same view, in contents and
+    in paths alike, with the escaped run redacted in reports,
+    and the release-key leak scan searches the same view.
+    Innocent octal and entities — a chmod mode, an ``&amp;``,
+    a copyright sign — still ship: decoding is not itself a
+    finding. Tokens are built by concatenation and escaped at
+    runtime so this shipped test file does not itself carry
+    one, raw or escaped.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = ("ghp_" + "A1" * 18).encode()
+    for innocent in (
+        b"chmod \\0644 notes, backreference \\1, mode \\755",
+        b"fish &amp; chips &copy; 2026, a &lowbar; b",
+        b"see https://example.com/?a=1&amp;b=2",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    escaped_forms = (
+        b"".join(b"\\%03o" % char for char in token),
+        b"ghp\\137" + b"A1" * 18,
+        b"ghp&lowbar;" + b"A1" * 18,
+        base64.b64encode(
+            b"".join(b"\\%03o" % char for char in token)
+        ),
+        b"".join(
+            b"\\%03o" % char
+            for char in base64.b64encode(token)
+        ),
+    )
+    for escaped in escaped_forms:
+        notes.write_bytes(b"# backup\n" + escaped + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or escaped.
+        assert token.decode() not in str(exc.value)
+        assert escaped.decode().strip() not in str(exc.value)
+
+    # Named into a path, the escaped form refuses and is
+    # redacted in the report the same way; an innocent entity
+    # in a name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    escaped_name = "ghp&lowbar;" + "A1" * 18
+    planted = tmp_path / "docs" / f"{escaped_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(
+        ValueError, match="private-key/credential material"
+    ) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert escaped_name not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    planted.unlink()
+    (tmp_path / "docs" / "fish&amp;chips.md").write_text("# notes\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the escape-decoded
+    # view too: the key's hex octal-escaped in a note is the
+    # key, one decode from raw.
+    key_hex = "ab" * 32
+    notes.write_bytes(
+        b"backup: "
+        + b"".join(b"\\%03o" % char for char in key_hex.encode())
+        + b"\n"
+    )
+    assert private_key_leak_paths(
+        tmp_path, ["docs/notes.md"], key_hex
+    ) == ["docs/notes.md"]

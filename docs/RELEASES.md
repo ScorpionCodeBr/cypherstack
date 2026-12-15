@@ -303,9 +303,10 @@ included) — refuses the same way, and the signing-side scan
 searches the same encodings of the release key itself. The same material escape-encoded — percent-encoding
 (a token in a URL or form dump), quoted-printable (a mail
 archive), `\uXXXX` / `\xXX` escapes (a JSON or JS string
-dump), numeric HTML entities (a saved web page), separator
-hex (spaced, coloned or dashed byte pairs) — refuses the same
-way: each window is also searched in escape-decoded regions
+dump), octal escapes (a C string or shell backup), numeric
+and named HTML entities (a saved web page, its underscore
+written `&lowbar;`), separator hex (spaced, coloned or
+dashed byte pairs) — refuses the same way: each window is also searched in escape-decoded regions
 around each escape, whose base64/hex runs decode in turn, in
 contents and in paths, with the escaped run redacted in
 reports. Innocent

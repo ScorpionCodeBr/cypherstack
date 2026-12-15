@@ -168,8 +168,11 @@ def init_key(path: Path, repo_root: Path | None = None) -> int:
         )
         return 1
     # A restrictive umask may have made the mode stricter than 0600;
-    # pin it exactly before any key bytes are written.
-    os.fchmod(fd, 0o600)
+    # pin it exactly before any key bytes are written. POSIX only:
+    # os.fchmod does not exist on Windows, where the maintainer's
+    # home directory ACL is the protection (see _key_directory_error).
+    if os.name == "posix":
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as key_file:
         key_file.write(identity.private_key_hex + "\n")
         key_file.flush()
