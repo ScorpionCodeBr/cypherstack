@@ -1,0 +1,193 @@
+# Key revocation and rotation
+
+An author identity is an Ed25519 key. Before this feature, a stolen
+key meant permanent impersonation: the thief could publish as the
+author forever, and the author had no signed way to say "that key is
+no longer me" (internal adversarial review, finding C3). Key
+revocation and rotation close that hole as far as it can be closed
+without a central authority — which is not all the way, and the
+limits below say exactly where it stops.
+
+A revocation statement is a separate signed document, not a post: the
+post format does not change, v1 posts verify exactly as before, and a
+reader who never looks at revocation sees nothing different.
+
+## The two statements
+
+While the key is still safe, the author generates a successor key
+offline, backs it up, and publishes a **pre-commitment** — only the
+SHA-256 hash of the successor public key, so the successor itself
+stays secret until it is needed:
+
+```json
+{
+  "version": 1,
+  "author": "<author public key, hex>",
+  "kind": "commit",
+  "seq": 1,
+  "created_at": 1700000000,
+  "successor_commit": "<sha256 of the successor's raw 32 key bytes, hex>",
+  "rid": "cs1-rev-<sha256 of the canonical statement>",
+  "signature": "<Ed25519 signature over the RID, hex>"
+}
+```
+
+When the key is retired — lost, stolen, or simply rotated as hygiene —
+the author publishes a **revoke** statement, optionally naming the
+successor key:
+
+```json
+{
+  "version": 1,
+  "author": "<author public key, hex>",
+  "kind": "revoke",
+  "seq": 2,
+  "created_at": 1700000000,
+  "successor": "<successor public key, hex, or null>",
+  "rid": "cs1-rev-<sha256 of the canonical statement>",
+  "signature": "<Ed25519 signature over the RID, hex>"
+}
+```
+
+Both mirror the post/tip trust model (`docs/SPEC.md` §2.1): signed
+with the author's Ed25519 key, content-addressed (`cs1-rev-<sha256>`
+of the canonical form — sorted keys, no whitespace, UTF-8), signature
+over the content ID, verified at the node's door. A forged or altered
+statement is dropped, never stored, never served, never rendered.
+
+## Committed vs uncommitted
+
+- A revoke naming a successor that matches an **earlier** `commit`
+  statement from the same author (lower `seq`, hash matches) is a
+  **committed rotation**. The successor was chosen while the key was
+  safe, before anything went wrong. This is the strong form.
+- A revoke with no matching earlier commitment is **uncommitted**:
+  recorded, shown to readers, and labelled as such. Anyone holding
+  the key could have signed it — including a thief rotating readers
+  to a key the thief controls. Verify an uncommitted successor
+  out-of-band before trusting it.
+- A revoke with `"successor": null` retires the key with no
+  successor. It is always uncommitted in the sense above: there is
+  no successor to have committed to.
+
+Revocation never proves theft, and nothing in this protocol claims
+it does. It proves a statement was signed by the key. Pre-commitment
+is what separates "the author planned this successor" from "whoever
+holds the key says so".
+
+## Rules
+
+- **Strict form.** Exactly the fields above for each kind, canonical
+  lowercase hex keys, `version: 1`, unknown fields rejected, no type
+  coercion. The successor must be a 32-byte Ed25519 public key in
+  hex and must differ from the author key; a commitment must be
+  64 lowercase hex chars and must not be a commitment to the author
+  key itself.
+- **Monotonic sequence.** `seq` is a per-author sequence number
+  starting at 1. A node keeps at most two statements per author —
+  the newest `commit` and the newest `revoke` — and each is replaced
+  only by a strictly higher `seq`; an equal or older `seq` never
+  replaces the stored statement, so a replayed old statement cannot
+  overwrite a newer one. (Keeping the newest of each kind, rather
+  than only the newest overall, is what lets a node still check a
+  rotation against the pre-commitment after the revoke arrives.)
+- **A revoke is terminal.** A `commit` with a higher `seq` than the
+  stored revoke is refused: it could only erase the pre-commitment
+  evidence, never un-revoke the key. A `commit` with a lower `seq`
+  is still accepted after the revoke, so a pre-commitment that
+  gossips in late can upgrade an uncommitted rotation to committed.
+- **A committed rotation is final on a node that has seen it.** Once
+  the stored statements resolve to a committed rotation, no further
+  statement for that author is accepted there — a later uncommitted
+  revoke is exactly what a thief holding the old key would sign.
+- **Sane timestamps.** `created_at` must not be negative or more
+  than a day in the future, the same bound as posts and tip profiles
+  (future-pinning, findings F7/F8). A far-future statement is refused
+  for now; gossip offers it again and it verifies once real time
+  catches up.
+- **Not a takedown.** Posts from a revoked key are neither refused
+  nor deleted, by any node, ever. There is no global takedown in
+  CypherStack, and post timestamps are author-asserted, so "posts
+  after the revocation" cannot be judged reliably anyway. Status is
+  queryable and shown; what a reader does with it is their call.
+
+## Node behaviour
+
+- Storage under `<data_dir>/revocations/`, one file per slot
+  (`<author>.commit.json`, `<author>.revoke.json`), reloaded and
+  re-verified at startup; a damaged file is skipped, never trusted.
+- Routes: `POST /revocation` submits a statement (stored only if it
+  verifies and advances the author's state; otherwise 400),
+  `GET /author/<hex>/revocation` returns the resolved status plus
+  the stored statements (404 when the node knows none for that key —
+  which is not proof none exists elsewhere), and `GET /revocations`
+  lists author keys with a statement on the node. `/info` reports
+  `"revocations": true`.
+- HTTP gossip replicates statements the same way it replicates tip
+  profiles: list `/revocations`, fetch each author's statements,
+  apply them oldest-`seq` first, keep only what verifies and
+  advances state. **WebSocket gossip does not carry revocation
+  statements yet** — the same limitation as tips and encrypted
+  posts; a WebSocket-only peer learns about a revocation on its next
+  HTTP round, or not at all if it never makes one.
+- The publication page (`GET /author/<hex>`) shows an escaped banner
+  when the key is revoked or rotated: what happened, a link to the
+  successor key's publication page when there is one, and whether
+  the rotation is committed or uncommitted. A published
+  pre-commitment (key not yet revoked) is noted too. The posts
+  themselves remain listed. A revoked key with no posts still gets a
+  page, so readers following the old key learn where the author
+  went.
+
+## Author workflow
+
+1. Generate a successor identity offline and back it up like the
+   current key. Do not publish under it yet.
+2. Publish a `commit` statement for it now, while the current key is
+   safe (`create_commit_statement(identity, successor_pubkey, seq)`
+   in `cypherstack/revocation.py`). Re-commit with a higher `seq`
+   if you ever change the planned successor; note that rotating to a
+   successor whose commitment was superseded resolves as
+   uncommitted — conservative by design.
+3. If the key is lost, stolen, or due for rotation, publish a
+   `revoke` naming the successor (`create_revoke_statement(...)`)
+   with the next `seq`, then publish under the successor key.
+4. If the key is stolen before any commitment exists, revoke anyway:
+   an uncommitted rotation is weaker evidence, but it is still a
+   signed, replicating warning that the old key is retired, and
+   readers can verify the successor through any other channel they
+   trust.
+
+## Honest limits
+
+- **A thief can revoke too.** Holding the key is holding the pen:
+  a thief can revoke to silence the author, or rotate uncommitted
+  to a key they control. Pre-commitment is the only thing that
+  distinguishes the author's successor from the thief's, and only
+  for readers/nodes that receive the commitment.
+- **No trusted time, no transparency log.** `seq` and `created_at`
+  are author-asserted; a thief can mint statements with any `seq`.
+  A node that first sees a thief's high-`seq` uncommitted revoke may
+  keep it over the author's later statement, and two nodes can
+  honestly disagree about a key's status until gossip converges —
+  or, in an equivocation race, disagree about which statement was
+  "first" with no protocol way to settle it. Committed rotation
+  narrows this; it does not eliminate it.
+- **Revocation does not reach backwards.** Posts the thief already
+  published under the key stay published and signature-valid; the
+  banner warns readers, it does not rewrite history. Readers who
+  never sync, and nodes that never receive the statement, keep
+  trusting the old key.
+- **The successor is a new identity.** Followers, tip profiles, and
+  reputation do not transfer automatically; the successor must
+  re-publish its own tip profile and readers must choose to follow
+  the new key. The banner link helps them find it, nothing more.
+- **Successor checks are syntactic.** A successor key is checked for
+  canonical form and difference from the author key, not for proof
+  that anyone holds its private key. Committing to a key whose
+  backup is then lost rotates readers to a dead identity.
+- **No frontend yet.** The Python reference core, node routes,
+  gossip, and the publication-page banner are implemented; the
+  React reader/writer does not create, display, or follow revocation
+  statements yet. That is the follow-up, along with WebSocket gossip
+  carriage.

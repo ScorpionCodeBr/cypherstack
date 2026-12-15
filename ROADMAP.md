@@ -209,9 +209,33 @@
   in `/info`, operator CLI `--delete-cid`/`--undelete-cid` (no HTTP
   delete endpoint, by design), 14 tests in `tests/test_deletion.py`, see `docs/DELETION.md`. Still open from C2: the
   author-signed retract message (protocol change, undecided) and
-  local deletion for encrypted envelopes/tip profiles. The other
-  three blockers — anti-spam, key revocation/rotation, trustworthy
-  time — remain open.
+  local deletion for encrypted envelopes/tip profiles. Of the other
+  three blockers, key revocation/rotation is implemented below
+  (2026-12-15); anti-spam and trustworthy time remain open.
+- [x] Key revocation/rotation (adversarial review finding C3 — a
+  stolen key meant permanent impersonation). Implemented
+  2026-12-15:
+  `cypherstack/revocation.py` (signed statements, `cs1-rev-<sha256>`
+  content ID, Ed25519 signature over the RID, same canonical-JSON
+  trust model as posts/tips; `commit` pre-commitment to a successor
+  key's SHA-256 hash published while the key is safe, `revoke`
+  retiring the key with an optional successor; a rotation matching
+  an earlier commitment is *committed*, any other revoke is recorded
+  but labelled *uncommitted*; monotonic per-author `seq`, equal/older
+  never replaces; far-future statements refused, F7/F8), node storage
+  under `<data_dir>/revocations/` (newest commit + newest revoke per
+  author, reload at startup), HTTP routes `POST /revocation`,
+  `GET /author/<hex>/revocation`, `GET /revocations`, HTTP gossip
+  replication (WebSocket gossip does not carry revocation statements
+  yet), escaped revoked/rotated banner with successor link and
+  committed/uncommitted label on the publication page, 25 tests in
+  `tests/test_revocation.py`, see `docs/REVOCATION.md`. Posts from a
+  revoked key are not refused or deleted — revocation is a queryable
+  status, never a takedown. Honest limits stated in the doc: a thief
+  holding the key can also revoke/rotate (that is why pre-commitment
+  exists), revocation never proves theft, `seq`/timestamps are
+  author-asserted with no trusted time or transparency log, and the
+  frontend does not handle revocation yet (follow-up).
 
 ## Principles that do not change
 

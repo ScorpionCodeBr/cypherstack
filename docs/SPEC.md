@@ -159,6 +159,9 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | POST   | `/encrypted-post` | Submit a signed encrypted envelope (v0.4). Stored only if it verifies; otherwise 400. See `docs/ENCRYPTED_POSTS.md`. |
 | GET    | `/encrypted/<cid>` | The signed envelope, or 404. |
 | GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |
+| POST   | `/revocation` | Submit a signed key revocation/rotation statement. Stored only if it verifies and advances the author's state; otherwise 400. See `docs/REVOCATION.md`. |
+| GET    | `/author/<hex>/revocation` | The author's resolved key status plus stored statements, or 404. See `docs/REVOCATION.md`. |
+| GET    | `/revocations` | `{"authors": [...]}` — author keys with a revocation statement on this node. |
 | POST   | `/sync`       | Trigger a gossip round with known peers. Rate-limited (cooldown; 429 inside it). |
 
 A node may run as a Tor onion service and gossip with `.onion` peers
@@ -235,6 +238,11 @@ Encrypted envelopes replicate over HTTP gossip the same way (list
 WebSocket gossip does not carry them yet. The decryption key is never
 replicated — it is never on a node. See `docs/ENCRYPTED_POSTS.md`.
 
+Key revocation/rotation statements replicate over HTTP gossip the
+same way (list `/revocations`, fetch each author's statements, apply
+oldest-`seq` first, keep only what verifies and advances state);
+WebSocket gossip does not carry them yet. See `docs/REVOCATION.md`.
+
 ## 8. Paid subscriptions (tips and encrypted posts implemented in v0.4; no paywall enforcement)
 
 **Voluntary tips are implemented (v0.4).** A post is always
@@ -281,9 +289,18 @@ means an unreadable body forever.
   just posts — requires the independent security review
   (`docs/EXTERNAL_REVIEW.md`) to answer, and the maintainer to
   decide, at least: anti-spam, whether an author-signed retract
-  message exists and what stops a stolen key abusing it, key
-  revocation/rotation, and reliable time (author-asserted
-  `created_at` currently drives ordering and pruning eligibility).
+  message exists and what stops a stolen key abusing it, and
+  reliable time (author-asserted `created_at` currently drives
+  ordering and pruning eligibility). Key revocation/rotation is
+  implemented (2026-12-15): a signed
+  pre-commitment to a successor key (`commit`) and a signed
+  revoke/rotate statement (`revoke`, `cs1-rev-<sha256>`), monotonic
+  per-author `seq`, committed vs uncommitted rotation labelling, and
+  no takedown of the revoked key's posts — see `docs/REVOCATION.md`
+  for the format and the honest limits (above all: a thief holding
+  the key can also revoke, revocation never proves theft, and there
+  is no trusted time or transparency log to settle equivocation).
+  Whether those semantics freeze as-is is part of the review.
   Until those are decided, freezing would lock in known-open holes;
   the tip-profile and encrypted-envelope formats (§8) likewise get
   explicit version fields or a stated no-version rationale at
@@ -292,8 +309,11 @@ means an unreadable body forever.
 ## 10. Security considerations
 
 - Private keys are the crown jewels: loss means loss of the pseudonym;
-  theft means impersonation. Clients MUST warn on export and MUST
-  never transmit a private key.
+  theft means impersonation until the author revokes/rotates
+  (`docs/REVOCATION.md`) — and a thief holding the key can revoke
+  too, which is why pre-committing to a successor while the key is
+  safe matters. Clients MUST warn on export and MUST never transmit
+  a private key.
 - Nodes MUST verify every post before storing or serving it.
 - Clients MUST verify every post before displaying it, even if it came
   from a "trusted" node — trust the signature, not the server.

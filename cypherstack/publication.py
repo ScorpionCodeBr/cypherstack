@@ -90,6 +90,10 @@ def tips_url(base_url: str, author_pubkey_hex: str) -> str:
     return f"{publication_url(base_url, author_pubkey_hex)}/tips"
 
 
+def revocation_url(base_url: str, author_pubkey_hex: str) -> str:
+    return f"{publication_url(base_url, author_pubkey_hex)}/revocation"
+
+
 # -- dates -------------------------------------------------------------------
 
 def _safe_datetime(timestamp: int) -> datetime | None:
@@ -180,9 +184,63 @@ def _locked_note() -> str:
 
 # -- publication page (HTML) ---------------------------------------------------
 
+def _revocation_banner(revocation, base_url: str) -> str:
+    """Escaped revocation/rotation banner, or "" when there is none.
+
+    ``revocation`` is a status dict as produced by
+    :meth:`cypherstack.revocation.KeyStatus.to_dict` (duck-typed, so
+    this module does not import the revocation module). Only the
+    fixed states render; a successor is linked only when it is a
+    canonical author key, and every interpolated value is escaped.
+    The wording never claims the key was stolen: revocation proves a
+    statement was signed by the key, not who held it — which is why
+    committed and uncommitted rotations are labelled differently.
+    """
+    if not isinstance(revocation, dict):
+        return ""
+    state = revocation.get("state")
+    if state == "committed":
+        return (
+            '    <p class="revocation"><strong>Key pre-commitment '
+            "published.</strong> This author key has published a "
+            "commitment to a successor key (hash only; the successor "
+            "is not yet revealed). The key itself is not revoked."
+            "</p>\n")
+    if state not in ("revoked", "rotated"):
+        return ""
+    successor = revocation.get("successor")
+    committed = bool(revocation.get("committed"))
+    if state == "rotated" and is_canonical_author(successor):
+        strength = (
+            "This rotation matches a successor commitment the author "
+            "published with an earlier sequence number — a committed "
+            "rotation." if committed else
+            "This rotation does not match any earlier successor "
+            "commitment — an uncommitted rotation. Anyone holding "
+            "this key could have signed it, so verify the successor "
+            "out-of-band before trusting it.")
+        return (
+            '    <p class="revocation"><strong>This key has been '
+            "revoked and rotated.</strong> The author key is retired; "
+            "the successor key is "
+            f'<a href="{_esc(publication_url(base_url, successor))}">'
+            f"{_esc(author_pseudonym(successor))}</a> "
+            f"(<code>{_esc(successor)}</code>). {_esc(strength)} "
+            "Posts below remain readable: revocation is not a "
+            "takedown, and post timestamps are author-asserted.</p>\n")
+    return (
+        '    <p class="revocation"><strong>This key has been '
+        "revoked.</strong> The author key is retired with no "
+        "successor named. Anyone holding the key could have signed "
+        "the revocation, so treat new posts from this key with "
+        "suspicion. Posts below remain readable: revocation is not "
+        "a takedown, and post timestamps are author-asserted.</p>\n")
+
+
 def render_publication_page(author_pubkey_hex: str, posts: list[Post],
                             base_url: str, limit: int = MAX_ITEMS,
-                            tips=None, encrypted=None) -> str:
+                            tips=None, encrypted=None,
+                            revocation=None) -> str:
     """Stable, shareable HTML page for one author's publication.
 
     Lists the author's verified posts, newest first, each linking to
@@ -195,7 +253,12 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
     verified :class:`~cypherstack.encrypted.EncryptedPost`) is given,
     each envelope is listed as a locked entry — title, date, and a
     note that the key is required — never the ciphertext, never the
-    plaintext. Returns the full HTML document.
+    plaintext. When ``revocation`` (a key-status dict, see
+    ``docs/REVOCATION.md``) reports the key revoked or rotated, an
+    escaped banner says so, links the successor key when there is
+    one, and labels the rotation committed or uncommitted; the posts
+    themselves are still listed — revocation is not a takedown.
+    Returns the full HTML document.
     """
     recent = _sorted_recent(posts, limit)
     locked = _sorted_recent_encrypted(encrypted or [], limit)
@@ -266,7 +329,7 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
 <a href="{_esc(rss_url(base_url, author_pubkey_hex))}">RSS</a> ·
 <a href="{_esc(atom_url(base_url, author_pubkey_hex))}">Atom</a></p>
 <p><a href="{_esc(page_url)}">Permanent link to this page</a></p>
-{tips_section}{listing}
+{_revocation_banner(revocation, base_url)}{tips_section}{listing}
 {count_note}
 <hr>
 <p><small>Published on CypherStack — signed, content-addressed, no

@@ -48,6 +48,7 @@ from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import Post, loads_strict_json, normalize_author_hex
 from .pruning import PrunePolicy
+from .revocation import (KeyStatus, RevocationStatement, resolve_status)
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
@@ -73,6 +74,7 @@ DEFAULT_PORT = 8777
 MAX_POST_JSON_BYTES = 2 * 1024 * 1024
 MAX_ENVELOPE_JSON_BYTES = 2 * 1024 * 1024
 MAX_TIPS_JSON_BYTES = 64 * 1024
+MAX_REVOCATION_JSON_BYTES = 16 * 1024
 
 #: Largest peer listing (``/posts``, ``/tips``, ``/encrypted``) read
 #: in one sync round, and the most items fetched per category per
@@ -282,6 +284,16 @@ class VolunteerNode:
         self._encrypted: dict[str, EncryptedPost] = {}
         self._encrypted_dir = Path(data_dir) / "encrypted"
         self._load_encrypted()
+        # Key revocation/rotation statements (v1.0 milestone, see
+        # docs/REVOCATION.md): at most the newest commit and the
+        # newest revoke per author key, kept in memory and on disk
+        # under <data_dir>/revocations/. A statement is stored only
+        # after verification. Posts from a revoked key are NOT
+        # refused or deleted — revocation is a status readers can
+        # query, never a takedown.
+        self._revocations: dict[str, dict[str, RevocationStatement]] = {}
+        self._revocations_dir = Path(data_dir) / "revocations"
+        self._load_revocations()
         # Live WebSocket subscribers: one queue per open /gossip session
         # that asked to be pushed new posts. publish() drops a post's
         # JSON into every queue; the session thread sends it on. A
@@ -480,6 +492,101 @@ class VolunteerNode:
         """Author keys with a tip profile on this node, sorted."""
         with self._state_lock:
             return sorted(self._tips)
+
+    # -- key revocation / rotation -------------------------------------------
+    def _load_revocations(self) -> None:
+        """Load verified statements from <data_dir>/revocations/.
+
+        A damaged or unverified file is skipped, never trusted — the
+        same rule as the post store's loader. One file per slot
+        (``<author>.commit.json`` / ``<author>.revoke.json``); if
+        duplicates ever appear, the higher seq wins.
+        """
+        if not self._revocations_dir.is_dir():
+            return
+        for file in self._revocations_dir.glob("*.json"):
+            try:
+                statement = RevocationStatement.from_json(
+                    file.read_text(encoding="utf-8"))
+                if not statement.verify():
+                    continue
+                slots = self._revocations.setdefault(statement.author, {})
+                existing = slots.get(statement.kind)
+                if existing is None or statement.seq > existing.seq:
+                    slots[statement.kind] = statement
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                continue
+
+    def publish_revocation(self, statement: RevocationStatement) -> bool:
+        """Accept a revocation statement into this node (verified at
+        the door). Returns False when it fails verification or does
+        not advance the author's state.
+
+        The node keeps at most two statements per author — the newest
+        ``commit`` and the newest ``revoke`` — each slot replaced
+        only by a strictly higher ``seq``; an equal or older seq
+        never replaces the stored statement (the tips pattern), so a
+        replayed old statement cannot overwrite a newer one. Two
+        further rules keep a committed rotation from being talked
+        away afterwards:
+
+        - a revoke is terminal: a commit with a higher seq than the
+          stored revoke is refused (it could only erase the
+          pre-commitment evidence, never un-revoke the key);
+        - once the stored statements resolve to a *committed*
+          rotation, no further statement for that author is
+          accepted — a later uncommitted revoke is exactly what a
+          thief holding the old key would sign.
+
+        A commit older than the stored revoke is still accepted, so
+        a pre-commitment that gossips in late can upgrade an
+        uncommitted rotation to committed. A stored statement is
+        written to ``<data_dir>/revocations/<author>.<kind>.json``.
+        """
+        if not statement.verify():
+            return False
+        with self._state_lock:
+            slots = self._revocations.get(statement.author, {})
+            current = resolve_status(list(slots.values()),
+                                     author=statement.author)
+            if current.state == "rotated" and current.committed:
+                return False  # committed rotation is final here
+            existing = slots.get(statement.kind)
+            if existing is not None and statement.seq <= existing.seq:
+                return False
+            revoke = slots.get("revoke")
+            if statement.kind == "commit" and revoke is not None \
+                    and statement.seq > revoke.seq:
+                return False  # terminal: no post-revoke commitments
+            _write_json_atomic(
+                self._revocations_dir
+                / f"{statement.author}.{statement.kind}.json",
+                statement.to_json())
+            slots = dict(slots)
+            slots[statement.kind] = statement
+            self._revocations[statement.author] = slots
+            return True
+
+    def get_revocation_statements(
+            self, author_pubkey_hex: str) -> list[RevocationStatement]:
+        """Stored statements for an author, oldest seq first."""
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is None:
+            return []
+        with self._state_lock:
+            slots = self._revocations.get(author, {})
+            return sorted(slots.values(), key=lambda s: (s.seq, s.rid))
+
+    def revocation_status(self, author_pubkey_hex: str) -> KeyStatus:
+        """Resolved key status for an author (active when unknown)."""
+        author = normalize_author_hex(author_pubkey_hex) or ""
+        return resolve_status(self.get_revocation_statements(author),
+                              author=author)
+
+    def revocation_authors(self) -> list[str]:
+        """Author keys with a revocation statement here, sorted."""
+        with self._state_lock:
+            return sorted(self._revocations)
 
     # -- encrypted posts (v0.4) ----------------------------------------------
     def _load_encrypted(self) -> None:
@@ -761,6 +868,50 @@ class VolunteerNode:
                     continue
                 if envelope.cid == cid:
                     self.publish_encrypted(envelope)
+        except (URLError, OSError, ValueError, json.JSONDecodeError):
+            pass
+        # Revocation statements replicate the same way (see
+        # docs/REVOCATION.md): list the authors with a statement,
+        # fetch each author's statements, keep them only if they
+        # verify and advance the stored state. Statements are
+        # applied oldest-seq first, so a pre-commitment lands before
+        # the revoke that relies on it. A failure here syncs no
+        # statements, and never affects the post count returned.
+        # (WebSocket gossip does not carry revocation statements
+        # yet — same limitation as tips and encrypted posts.)
+        try:
+            with self._open(f"{peer}/revocations", timeout=10) as resp:
+                rev_listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES)
+                    .decode("utf-8")) or {}
+            authors = _validated_unique(
+                _str_list(rev_listing.get("authors")), is_author_hex,
+                MAX_SYNC_ITEMS)
+            for author in authors:
+                try:
+                    with self._open(
+                            f"{peer}/author/{author}/revocation",
+                            timeout=10) as resp:
+                        payload = _json_object(
+                            _read_limited(resp, MAX_REVOCATION_JSON_BYTES)
+                            .decode("utf-8")) or {}
+                except (URLError, OSError, ValueError, KeyError,
+                        TypeError, json.JSONDecodeError):
+                    continue
+                raw_statements = payload.get("statements")
+                if not isinstance(raw_statements, list):
+                    continue
+                statements = []
+                for entry in raw_statements[:2]:
+                    try:
+                        statement = RevocationStatement.from_dict(entry)
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if statement.author == author:
+                        statements.append(statement)
+                for statement in sorted(
+                        statements, key=lambda st: (st.seq, st.rid)):
+                    self.publish_revocation(statement)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
         return new
@@ -1096,13 +1247,18 @@ class VolunteerNode:
                     return
                 posts = node.store.by_author(author)
                 encrypted = node.encrypted_by_author(author)
-                if not posts and not encrypted:
+                status = node.revocation_status(author)
+                if not posts and not encrypted \
+                        and status.state == "active":
                     self._send_json({"error": "not found"}, status=404)
                     return
                 self._send_text(
-                    render_publication_page(author, posts, node.base_url,
-                                            tips=node.get_tips(author),
-                                            encrypted=encrypted),
+                    render_publication_page(
+                        author, posts, node.base_url,
+                        tips=node.get_tips(author), encrypted=encrypted,
+                        revocation=(status.to_dict()
+                                    if status.state != "active"
+                                    else None)),
                     "text/html; charset=utf-8")
 
             def _serve_tips(self, author: str) -> None:
@@ -1120,6 +1276,27 @@ class VolunteerNode:
                     self._send_json({"error": "not found"}, status=404)
                     return
                 self._send_json(profile.to_dict())
+
+            def _serve_revocation(self, author: str) -> None:
+                """GET /author/<hex>/revocation: key status + statements.
+
+                A malformed key, or a key with no statement on this
+                node, is a 404 — this node knows no revocation for
+                it (which is not proof none exists elsewhere).
+                """
+                author = normalize_author_hex(author) or ""
+                if not is_author_hex(author):
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                statements = node.get_revocation_statements(author)
+                if not statements:
+                    self._send_json({"error": "not found"}, status=404)
+                    return
+                self._send_json({
+                    "author": author,
+                    "status": node.revocation_status(author).to_dict(),
+                    "statements": [st.to_dict() for st in statements],
+                })
 
             def _serve_feed(self, author: str, kind: str) -> None:
                 """GET /author/<hex>/feed.xml (RSS) or /atom.xml (Atom).
@@ -1165,6 +1342,10 @@ class VolunteerNode:
                         author = rest[: -len("/tips")]
                         self._serve_tips(author)
                         return
+                    if rest.endswith("/revocation"):
+                        author = rest[: -len("/revocation")]
+                        self._serve_revocation(author)
+                        return
                     if "/" not in rest:
                         self._serve_publication_page(rest)
                         return
@@ -1207,6 +1388,8 @@ class VolunteerNode:
                         self._send_json(envelope.to_dict())
                 elif path == "/tips":
                     self._send_json({"authors": node.tip_authors()})
+                elif path == "/revocations":
+                    self._send_json({"authors": node.revocation_authors()})
                 elif path == "/gossip":
                     # WebSocket gossip: GET /gossip with an Upgrade
                     # header becomes a bidirectional gossip session.
@@ -1247,6 +1430,7 @@ class VolunteerNode:
                         "websocket": True,
                         "publications": True,
                         "tips": True,
+                        "revocations": True,
                         "encrypted_posts": True,
                         "version": "cypherstack/0.1",
                     }
@@ -1337,6 +1521,29 @@ class VolunteerNode:
                     else:
                         self._send_json({"error": "verification failed"},
                                         status=400)
+                elif path == "/revocation":
+                    if not self._ingress_gate():
+                        return
+                    body = self._read_body(MAX_REVOCATION_JSON_BYTES)
+                    if body is None:
+                        return
+                    try:
+                        statement = RevocationStatement.from_json(
+                            body.decode("utf-8"))
+                    except (ValueError, KeyError, TypeError,
+                            json.JSONDecodeError):
+                        self._send_json(
+                            {"error": "invalid revocation statement"},
+                            status=400)
+                        return
+                    if node.publish_revocation(statement):
+                        self._send_json({
+                            "stored": True, "rid": statement.rid,
+                            "status": node.revocation_status(
+                                statement.author).to_dict()})
+                    else:
+                        self._send_json({"error": "verification failed"},
+                                        status=400)
                 elif path == "/encrypted-post":
                     if not self._ingress_gate():
                         return
@@ -1389,7 +1596,8 @@ class VolunteerNode:
 
     # -- local push (used by the demo and tests, no HTTP needed) -------------
     def push_to(self, other: "VolunteerNode") -> int:
-        """Copy every post, tip profile, and encrypted envelope we hold
+        """Copy every post, tip profile, revocation statement, and
+        encrypted envelope we hold
         into another node object. Returns new items copied."""
         new = 0
         for post in self.store.all():
@@ -1397,6 +1605,9 @@ class VolunteerNode:
                 new += 1
         for profile in self._tips.values():
             other.publish_tips(profile)
+        for author in self.revocation_authors():
+            for statement in self.get_revocation_statements(author):
+                other.publish_revocation(statement)
         for post in self._encrypted.values():
             if other.get_encrypted(post.cid) is None \
                     and other.publish_encrypted(post):
@@ -1501,6 +1712,43 @@ def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
             kwargs["context"] = load_client_context(cafile)
         req = Request(f"{node_url.rstrip('/')}/tips",
                       data=profile.to_json().encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                      method="POST")
+        with urlopen(req, **kwargs) as resp:
+            return resp.status == 200
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def publish_revocation_statement(node_url: str,
+                                 statement: RevocationStatement,
+                                 timeout: int = 10,
+                                 cafile: str | Path | None = None,
+                                 tor_proxy: str | None = None) -> bool:
+    """Publish a revocation statement to a remote node over HTTP(S).
+
+    Same transport rules as :func:`publish_post`: ``https://`` peers
+    are certificate-verified (system trust store, or ``cafile`` for a
+    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
+    the publish fails closed. Returns True only when the node stored
+    the statement (a statement that does not advance the author's
+    state there answers 400, like a stale tip profile).
+    """
+    try:
+        if is_onion_url(node_url):
+            proxy = parse_proxy(tor_proxy) if tor_proxy else None
+            with open_onion_url(
+                    f"{node_url.rstrip('/')}/revocation", proxy=proxy,
+                    cafile=cafile, timeout=timeout,
+                    data=statement.to_json().encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST") as resp:
+                return resp.status == 200
+        kwargs: dict = {"timeout": timeout}
+        if node_url.startswith("https://"):
+            kwargs["context"] = load_client_context(cafile)
+        req = Request(f"{node_url.rstrip('/')}/revocation",
+                      data=statement.to_json().encode("utf-8"),
                       headers={"Content-Type": "application/json"},
                       method="POST")
         with urlopen(req, **kwargs) as resp:
