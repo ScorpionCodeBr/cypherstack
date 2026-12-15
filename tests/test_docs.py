@@ -146,3 +146,21 @@ def test_reviewer_package_is_complete() -> None:
     roadmap = _normalized(ROOT / "ROADMAP.md")
     assert "next milestone" in roadmap
     assert "whenever he chooses" in roadmap
+    # The spec is the declared authority and the freeze is the other
+    # half of the current milestone: it must state the implemented
+    # local-deletion mechanism (review question 2 judges it) and
+    # name what still blocks freezing, so neither silently drifts.
+    spec = _normalized(ROOT / "docs" / "SPEC.md")
+    for phrase in (
+        "draft, not frozen",
+        "no HTTP delete endpoint",
+        "denylist is never gossiped",
+        "fails closed",
+        "no network-wide delete",
+        "v1 freeze gate",
+        "anti-spam",
+        "author-signed retract",
+        "key revocation/rotation",
+        "reliable time",
+    ):
+        assert phrase in spec, phrase

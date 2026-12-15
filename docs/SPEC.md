@@ -1,8 +1,12 @@
 # CypherStack Protocol Specification (v0.1)
 
-Status: **draft, implemented in the Python reference library and the
-TypeScript frontend**. This document is the authority; where code and
-spec disagree, the spec wins and the code is a bug.
+Status: **draft, not frozen, implemented in the Python reference
+library and the TypeScript frontend**. The title names the post
+format's protocol version (`version: 1`, §2); later sections also
+specify the v0.2 node protocol and the v0.4 tip/encrypted formats.
+This document is the authority; where code and spec disagree, the
+spec wins and the code is a bug. What still blocks freezing this
+spec at v1 is listed in §9.
 
 ## 0. Goals and non-goals
 
@@ -202,6 +206,20 @@ Pruning removes a post from one node only and never deletes it from
 the network; pinned posts and pinned authors are never pruned. See
 `docs/STORAGE_PRUNING.md`.
 
+Local deletion is likewise an operator decision, never a network
+command: an operator MAY delete a post from their own node (for any
+reason, including a legal order in their jurisdiction) and record
+its CID in a persistent local denylist, so gossip — HTTP or
+WebSocket — and direct publication cannot bring it back, across
+restarts. There is deliberately no HTTP delete endpoint, the
+denylist is never gossiped or advertised (``/info`` reports counts
+only, never which CIDs), a corrupt denylist record fails closed
+(the node refuses to start rather than forget deletions), and no
+node's deletion removes the post from any other node: there is no
+network-wide delete and this mechanism does not create one. An
+author-signed retract message is a separate, undecided protocol
+change (see §9). See `docs/DELETION.md`.
+
 Discovery is local too: there is no global search index. A reader
 searches the posts their own node holds, with an inverted index built
 in memory from the local store (terms, quoted phrases, prefix terms;
@@ -252,12 +270,24 @@ the *author key* published the ciphertext, not that the body is worth
 paying for; that the title and tags are public; and that a lost key
 means an unreadable body forever.
 
-## 9. Versioning
+## 9. Versioning and the v1 freeze gate
 
-- `version: 1` is the only version in v0.1.
+- `version: 1` is the only post version so far.
 - Future versions MUST remain able to read and verify v1 posts.
 - Breaking changes require a new major version and a migration note
   in this spec.
+- This spec is **not frozen yet**. Freezing it at v1 — with the
+  compatibility guarantee above applying to everything in it, not
+  just posts — requires the independent security review
+  (`docs/EXTERNAL_REVIEW.md`) to answer, and the maintainer to
+  decide, at least: anti-spam, whether an author-signed retract
+  message exists and what stops a stolen key abusing it, key
+  revocation/rotation, and reliable time (author-asserted
+  `created_at` currently drives ordering and pruning eligibility).
+  Until those are decided, freezing would lock in known-open holes;
+  the tip-profile and encrypted-envelope formats (§8) likewise get
+  explicit version fields or a stated no-version rationale at
+  freeze time, not before the review judges them.
 
 ## 10. Security considerations
 
