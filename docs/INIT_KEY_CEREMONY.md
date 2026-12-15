@@ -178,7 +178,7 @@ What happens:
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
-  base45, BinHex 4.0, yEnc, ROT13, ROT47, Atbash,
+  base45, BinHex 4.0, yEnc, ROT13, ROT47, Atbash, UTF-7,
   UTF-16 hex):
   the hex pasted into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
@@ -329,7 +329,12 @@ What happens:
   letter substitution, the alphabet reversed) refuses
   the same way, and the signing-side scan searches the
   same form of the release key itself; innocent Atbash
-  prose still ships.
+  prose still ships. The same material UTF-7-encoded
+  (the shifted-sequence form an old mail archive carries)
+  refuses the same way, and the signing-side scan
+  searches the same form of the release key itself;
+  innocent shifted prose still ships, and a sequence
+  broken by line-wrapping whitespace is not rejoined.
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

@@ -6761,3 +6761,114 @@ def test_atbash_credentials_refuse_by_content(
         )
         == []
     )
+
+
+def test_utf7_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """UTF-7 credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies, yEnc bodies, ROT13, ROT47 and Atbash, but not
+    UTF-7 — the shifted-sequence encoding an old mail
+    archive or a backup note exported from one carries,
+    ``+`` then base64 of UTF-16BE then ``-``, so the token
+    arrived as an opaque base64 run whose decoding is
+    NUL-interleaved text no pattern matches — so one pasted
+    into ``docs/notes.md`` shipped inside the signed
+    release, one mechanical decode from raw. Canonical
+    shifted sequences now decode in contents and in paths
+    alike, joined with the direct-set text around them (an
+    encoder may leave a prefix literal or split the token
+    across sequences), with the shifted run redacted in
+    reports, and the release-key leak scan searches the
+    same form. Innocent shifted prose still ships: decoding
+    is not itself a finding. Honest limit, stated in the
+    docs: a sequence broken by line-wrapping whitespace is
+    not rejoined. The token and its encodings are built at
+    runtime so this shipped test file does not itself carry
+    one, raw or shifted.
+    """
+    import base64
+
+    def utf7(data: bytes) -> bytes:
+        return (
+            b"+"
+            + base64.b64encode(
+                data.decode().encode("utf-16-be")
+            ).rstrip(b"=")
+            + b"-"
+        )
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        utf7("hello world, an innocent backup note".encode()),
+        # A truncated token is under the shortest credential.
+        utf7(token[:19]),
+        # Ordinary plus signs are not shifted sequences.
+        b"a+b and c+d, see the +appendix for details",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        b"backup " + utf7(token) + b"\n",
+        # The whole note shifted, token in a sentence.
+        utf7(b"the token is " + token + b" keep it safe"),
+        # Direct-set prefix left literal, the rest shifted.
+        b"ghp" + utf7(b"_" + b"A1" * 18),
+        # Split across a short sequence and a long one.
+        utf7(b"ghp_") + utf7(b"A1" * 18),
+        base64.b64encode(utf7(token)),
+        utf7(base64.b64encode(token)),
+        # Embedded in binary padding: the sequence is still
+        # found in the window.
+        bytes(range(256)) * 400 + utf7(token),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or shifted.
+        assert token.decode() not in str(exc.value)
+        assert utf7(token).decode() not in str(exc.value)
+
+    # Named into a path, the shifted form is redacted
+    # in the report the same way.
+    notes.write_text("# notes\n")
+    planted = tmp_path / "docs" / (utf7(token).decode() + ".md")
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert utf7(token).decode() not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex in a shifted sequence, or a shifted encoding of
+    # the raw bytes, is the key, one decode from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        utf7(key_hex.encode()),
+        utf7(key_hex.upper().encode()),
+        utf7(base64.b64encode(bytes.fromhex(key_hex))),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    notes.write_bytes(utf7(b"hello world, an innocent note"))
+    assert (
+        private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        )
+        == []
+    )

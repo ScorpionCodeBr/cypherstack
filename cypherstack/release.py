@@ -2848,8 +2848,97 @@ def _yenc_candidates(window: bytes):
         yield decoded
 
 
+# A UTF-7 shifted sequence (RFC 2152): ``+`` then base64 of
+# UTF-16BE text, ended by ``-`` or by any character outside
+# the base64 alphabet. The ``+-`` literal-plus form is far
+# under the length floor. A credential of the shortest
+# pattern's length shifted whole is over 50 base64 chars;
+# 24 also covers an encoder that leaves a direct-set prefix
+# (``ghp``) literal and shifts only the rest.
+_UTF7_SEQUENCE_RE = re.compile(rb"\+([A-Za-z0-9+/]{24,})-?")
+_UTF7_SHORT_SEQUENCE_RE = re.compile(rb"\+([A-Za-z0-9+/]{4,})-?")
+_UTF7_CONTEXT_BYTES = 256
+
+
+def _utf7_sequences(window: bytes, short: bool = False):
+    """``(start, end, decoded)`` of every UTF-7 sequence.
+
+    Only canonical sequences count: the base64 must decode
+    to valid UTF-16BE whose re-encoding is the sequence
+    itself, so an ordinary ``+`` followed by a long
+    identifier or a base64 value's tail is not mistaken
+    for shifted text. The decoded text is UTF-8 bytes.
+    ``short`` lowers the length floor for the region
+    around an anchor sequence, where an encoder may have
+    split a credential across a short sequence and a long
+    one; alone, a short sequence is under any credential
+    and ``+`` plus a few base64 chars is ordinary text.
+    """
+    pattern = _UTF7_SHORT_SEQUENCE_RE if short else _UTF7_SEQUENCE_RE
+    for match in pattern.finditer(window):
+        candidate = match.group(1)
+        if len(candidate) % 4 == 1:
+            continue
+        padded = candidate + b"=" * (-len(candidate) % 4)
+        try:
+            raw = base64.b64decode(padded, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if len(raw) % 2:
+            continue
+        try:
+            text = raw.decode("utf-16-be")
+        except UnicodeDecodeError:
+            continue
+        if base64.b64encode(raw).rstrip(b"=") != candidate:
+            continue
+        yield match.start(), match.end(), text.encode("utf-8")
+
+
+def _utf7_candidates(window: bytes):
+    """Decoded bytes of every UTF-7 sequence in ``window``.
+
+    Each sequence's decoded text alone, and the region
+    around grouped sequences with every sequence in it
+    decoded in place — an encoder may leave part of a
+    credential in the direct set and shift only the rest,
+    or split it across two sequences, and only the joined
+    region carries the whole token. Innocent shifted
+    prose decodes to innocent prose: decoding is not
+    itself a finding.
+    """
+    sequences = list(_utf7_sequences(window))
+    if not sequences:
+        return
+    for _start, _end, decoded in sequences:
+        yield decoded
+    groups: list[list[tuple[int, int, bytes]]] = [[sequences[0]]]
+    for sequence in sequences[1:]:
+        if sequence[0] - groups[-1][-1][1] <= _UTF7_CONTEXT_BYTES:
+            groups[-1].append(sequence)
+        else:
+            groups.append([sequence])
+    for group in groups:
+        region_start = max(0, group[0][0] - _UTF7_CONTEXT_BYTES)
+        region_end = min(
+            len(window), group[-1][1] + _UTF7_CONTEXT_BYTES
+        )
+        raw_region = window[region_start:region_end]
+        region = bytearray()
+        position = 0
+        for start, end, decoded in _utf7_sequences(
+            raw_region, short=True
+        ):
+            region += raw_region[position:start]
+            region += decoded
+            position = end
+        region += raw_region[position:]
+        yield bytes(region)
+
+
 def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
+    yield from _utf7_candidates(window)
     yield from _yenc_candidates(window)
     yield from _uu_xx_candidates(window)
     yield from _byte_array_candidates(window)
@@ -3491,6 +3580,44 @@ def _redact_rotated_credentials(data: bytes, carries) -> bytes:
     return _ROT13_RUN_RE.sub(replace_run, data)
 
 
+def _redact_utf7_credentials(data: bytes) -> bytes:
+    """Replace UTF-7 sequences that decode to a credential.
+
+    The UTF-7 counterpart of ``_redact_yenc_credentials``:
+    a path named with a shifted sequence must not be
+    re-published in the refusal report one decode away
+    from raw. A sequence is replaced when its decoded
+    text carries a credential, or when the joined region
+    around it does (part of the token left in the direct
+    set), so an innocent shifted name still prints as
+    itself.
+    """
+    sequences = list(_utf7_sequences(data))
+    if not sequences:
+        return data
+    joined_carries = any(
+        _decoded_carries_credential(decoded, 0)
+        for decoded in _utf7_candidates(data)
+    )
+    if joined_carries:
+        # A credential split across a short sequence and
+        # an anchor: neither half is re-published.
+        sequences = list(_utf7_sequences(data, short=True))
+    pieces = []
+    position = 0
+    for start, end, decoded in sequences:
+        if joined_carries or _decoded_carries_credential(
+            decoded, 0
+        ):
+            pieces.append(data[position:start])
+            pieces.append(b"<redacted-private-key>")
+            position = end
+    if not pieces:
+        return data
+    pieces.append(data[position:])
+    return b"".join(pieces)
+
+
 def _redact_yenc_credentials(data: bytes) -> bytes:
     """Replace yEnc blocks that decode to a credential.
 
@@ -3693,11 +3820,17 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # substituted token is also a candidate run in the
     # older alphabets, and the report must not re-publish
     # it in the planted form.
+    # UTF-7 before the older alphabets for the same
+    # reason: a shifted sequence is a ``+`` and a base64
+    # run, and the report must not re-publish it in the
+    # planted form.
     redacted = _redact_atbash_credentials(
         _redact_rot47_credentials(
             _redact_rot13_credentials(
                 _redact_uu_xx_credentials(
-                    _redact_yenc_credentials(data)
+                    _redact_yenc_credentials(
+                        _redact_utf7_credentials(data)
+                    )
                 )
             )
         )
@@ -4277,7 +4410,8 @@ def private_key_leak_paths(
     encoding of it, letter-rotated to slip past scanners),
     ROT47 (the same over the printable range), Atbash (the
     hex, or an encoding of it, in the reversed alphabet),
-    UTF-16 hex,
+    UTF-7 (the hex, or an encoding of it, in a shifted
+    sequence from an old mail archive), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -4463,6 +4597,13 @@ def private_key_leak_paths(
                     atbashed,
                 )
                 for decoded in _yenc_candidates(data)
+            )
+            or any(
+                carries(
+                    decoded, depth + 1, rotated13, rotated47,
+                    atbashed,
+                )
+                for decoded in _utf7_candidates(data)
             )
             or (
                 not rotated13

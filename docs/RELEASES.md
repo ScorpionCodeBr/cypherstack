@@ -424,6 +424,19 @@ and the signing-side scan searches the same form of the
 release key itself. Innocent Atbash prose still ships;
 arbitrary letter substitutions have no canonical form to
 search and are not caught. The same
+material UTF-7-encoded — the shifted-sequence form an old
+mail archive or a backup note exported from one carries,
+`+` then base64 of UTF-16BE text then `-`, so the token
+arrives as an opaque base64 run whose decoding is
+NUL-interleaved text no pattern matches — refuses the
+same way: canonical shifted sequences decode, joined with
+the direct-set text around them (an encoder may leave a
+prefix literal or split the token across sequences), in
+contents and in paths, with the shifted run redacted in
+reports, and the signing-side scan searches the same form
+of the release key itself. Innocent shifted prose still
+ships; a sequence broken by line-wrapping whitespace is
+not rejoined. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -494,7 +507,7 @@ included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
 uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-ROT47, Atbash, UTF-16 hex); a
+ROT47, Atbash, UTF-7, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

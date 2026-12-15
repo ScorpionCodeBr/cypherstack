@@ -111,6 +111,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "ROT13-encoded",
         "ROT47-encoded",
         "Atbash-encoded",
+        "UTF-7-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
