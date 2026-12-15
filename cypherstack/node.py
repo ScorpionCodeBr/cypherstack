@@ -55,6 +55,7 @@ from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
 from .store import ContentStore, is_valid_cid
+from .timekeeping import TIMEKEEPING_POLICY
 from .tips import TipProfile
 from .tls import is_loopback_host, load_client_context, load_server_context
 from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
@@ -510,6 +511,10 @@ class VolunteerNode:
         return self.store.get(cid)
 
     def list_posts(self) -> list[Post]:
+        """Stored posts, newest first by effective time
+        (``min(created_at, first_seen)`` — a future-dated post
+        cannot pin above earlier arrivals on this node; see
+        ``docs/RELIABLE_TIME.md``)."""
         return self.store.all()
 
     def post_count(self) -> int:
@@ -1586,6 +1591,15 @@ class VolunteerNode:
                     # never advertised.
                     info["denied_posts"] = len(node.store.denied_cids())
                     info["pruned_posts"] = len(node.store.pruned_cids())
+                    # Reliable-time honesty: which clock orders and
+                    # prunes here, plus how many posts carry a
+                    # receipt record — never the per-post times
+                    # (see docs/RELIABLE_TIME.md).
+                    info["timekeeping"] = {
+                        "policy": TIMEKEEPING_POLICY,
+                        "tracked_posts":
+                            node.store.first_seen_count(),
+                    }
                     self._send_json(info)
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)

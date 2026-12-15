@@ -209,8 +209,12 @@ def test_pruned_posts_leave_the_search_index(author):
         # A past "new" post: far-future created_at no longer verifies
         # (F8), so the fixture cannot live in 2027 any more.
         new = _post(author, "New mesh post", "mesh", created_at=1_700_000_000)
-        store.put(old)
-        store.put(new)
+        # Receipt times are injected to match the fixture's era:
+        # pruning age is measured from node-observed first_seen,
+        # never the author-asserted created_at (RELIABLE_TIME.md),
+        # so the old post must have been *received* long ago too.
+        store.put(old, now=1000)
+        store.put(new, now=1_700_000_000)
         pruned = store.prune(PrunePolicy(max_age_seconds=100),
                              now=1_700_000_000)
         assert pruned == [old.cid]

@@ -233,8 +233,8 @@
   author-signed retract message (protocol change, undecided) and
   local deletion for encrypted envelopes/tip profiles. Of the other
   three blockers, key revocation/rotation is implemented below
-  (2026-12-15) and so is the local half of anti-spam;
-  trustworthy time remains open.
+  (2026-12-15), as are the local halves of anti-spam and reliable
+  time; the protocol-wide parts of both remain open.
 - [x] Key revocation/rotation (adversarial review finding C3 — a
   stolen key meant permanent impersonation). Implemented
   2026-12-15:
@@ -283,6 +283,33 @@
   maintainer decision — Sybil identities are bounded, not
   eliminated, other nodes may accept what this node refuses, a
   restart resets the windows, and there is no global takedown.
+
+- [x] Reliable time, local half (adversarial-review open question 4
+  — the author-asserted `created_at` controlled feed order and
+  pruning eligibility, so future-dating pinned a post above
+  earlier arrivals, backdating got it age-pruned on arrival, and
+  future-dating evaded age pruning). Implemented 2026-12-15, local
+  policy only: `cypherstack/timekeeping.py` plus a persisted
+  node-observed `first_seen` receipt record (`first_seen.json`
+  beside `denylist.json`, recorded on first successful store,
+  never refreshed by re-put/gossip, removed on deny/prune;
+  pre-existing posts stamped at load time, a corrupt record
+  resetting conservatively instead of bricking the node — unlike
+  the fail-closed denylist, forgetting a receipt time only delays
+  pruning). Ordering uses effective time
+  `min(created_at, first_seen)`, so a future-dated post cannot pin
+  above earlier arrivals while an honest old post keeps its claimed
+  date; pruning age is measured from `first_seen` alone, so
+  backdating cannot trigger instant age-pruning and future-dating
+  cannot evade it past receipt + `max_age`; policy + tracked count
+  (never per-post times) in `/info`, 16 tests in
+  `tests/test_reliable_time.py`, see `docs/RELIABLE_TIME.md`. Still
+  open from open question 4: protocol-wide trustworthy time
+  (transparency log / witnessed timestamps) is an undecided
+  maintainer decision — different nodes order differently, the
+  claimed date is still displayed, the reader-side feed/frontend
+  and encrypted envelopes/tip profiles are not covered yet, and
+  there is no consensus time.
 
 ## Principles that do not change
 

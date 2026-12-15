@@ -36,6 +36,23 @@ parsed raises instead of being silently ignored, because silently
 forgetting a deletion is exactly the failure this file exists to
 prevent. The operator fixes or removes the file by hand.
 
+Reliable time, local half (adversarial-review open question 4): the
+author-asserted ``created_at`` used to control ordering and pruning
+age, so future-dating pinned a post above earlier arrivals,
+backdating got a post age-pruned the day it arrived, and
+future-dating evaded age pruning. The store therefore persists a
+node-observed first-seen receipt time per CID in ``first_seen.json``
+(``cypherstack/timekeeping.py``): ordering uses
+``min(created_at, first_seen)`` and pruning age is measured from
+``first_seen``. This is local policy, not consensus — other nodes
+saw the post at other times and order it by their own receipt. A
+corrupt ``first_seen.json`` deliberately does *not* fail closed the
+way the denylist does: forgetting a deletion resurrects a post the
+operator removed on purpose, while forgetting a receipt time only
+resets it to load time, which is conservative (nothing becomes
+prune-eligible early; ordering falls back toward arrival). Bricking
+a volunteer node over a clock record would be the worse failure.
+
 Concurrency (internal adversarial review 2026-12-15, F4): the node
 server is multithreaded and deletion is an operator action, so
 ``put`` racing ``deny`` is a real interleaving, not a theoretical
@@ -54,16 +71,23 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .post import Post, normalize_author_hex
 from .search import SearchIndex
+from .timekeeping import effective_time as _effective_time
 
 #: Local deletion record, kept beside the post files. It does not match
 #: the ``cs1-*.json`` post glob, so the loader never mistakes it for a
 #: post.
 DENYLIST_FILE = "denylist.json"
 DENYLIST_FORMAT = "cypherstack-denylist/1"
+
+#: Node-observed first-seen receipt record, beside the denylist. It
+#: does not match the ``cs1-*.json`` post glob either.
+FIRST_SEEN_FILE = "first_seen.json"
+FIRST_SEEN_FORMAT = "cypherstack-first-seen/1"
 
 _CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
 
@@ -76,7 +100,11 @@ def is_valid_cid(cid: object) -> bool:
 class ContentStore:
     """A directory-backed store of verified posts, indexed by CID."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path,
+                 now: int | float | None = None) -> None:
+        # ``now`` is injectable load time (tests); posts already on
+        # disk with no first-seen record are stamped with it.
+        load_now = int(time.time() if now is None else now)
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._posts: dict[str, Post] = {}
@@ -91,8 +119,11 @@ class ContentStore:
         # loaded, served, or re-gossiped.
         self._denied: set[str] = set()
         self._pruned: set[str] = set()
+        self._first_seen: dict[str, int] = {}
         self._load_denylist()
+        self._load_first_seen()
         self._load_all()
+        self._reconcile_first_seen(load_now)
 
     # -- persistence --------------------------------------------------------
     def _file_for(self, cid: str) -> Path:
@@ -173,6 +204,98 @@ class ContentStore:
                 pass
             raise
 
+    # -- node-observed first-seen record (reliable time, local half) ------
+    def _load_first_seen(self) -> None:
+        """Load receipt times; a corrupt record resets, never bricks.
+
+        Unlike the denylist (fail closed — forgetting a deletion
+        resurrects a post), forgetting a receipt time is safe:
+        ``_reconcile_first_seen`` stamps every held post with load
+        time, which only delays age pruning and orders by arrival.
+        Individual malformed entries are dropped the same way, so
+        one bad line cannot discard every other post's history.
+        """
+        file = self.path / FIRST_SEEN_FILE
+        if not file.exists():
+            return
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) \
+                    or data.get("format") != FIRST_SEEN_FORMAT \
+                    or not isinstance(data.get("first_seen"), dict):
+                raise ValueError("unknown format")
+        except (ValueError, json.JSONDecodeError, OSError):
+            self._first_seen = {}
+            return
+        for cid, stamp in data["first_seen"].items():
+            if is_valid_cid(cid) and isinstance(stamp, int) \
+                    and not isinstance(stamp, bool) and stamp >= 0:
+                self._first_seen[cid] = stamp
+
+    def _save_first_seen(self) -> None:
+        """Persist receipt times atomically (tmp file + rename),
+        like the denylist, so a crash mid-write cannot leave a
+        truncated record (which would reset conservatively anyway).
+        Caller holds the lock (or is still in ``__init__``)."""
+        payload = {
+            "format": FIRST_SEEN_FORMAT,
+            "first_seen": dict(sorted(self._first_seen.items())),
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.path, prefix=f"{FIRST_SEEN_FILE}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, sort_keys=True) + "\n")
+            os.replace(tmp_name, self.path / FIRST_SEEN_FILE)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def _reconcile_first_seen(self, load_now: int) -> None:
+        """Align the record with the posts actually held at startup.
+
+        Records for CIDs no longer held (denied/pruned/removed, or a
+        crash between unlinking a post and saving this record) are
+        dropped. Held posts with no record — a pre-existing store
+        from before this policy, an archive restore, a hand copy, a
+        corrupt record — are stamped with load time: conservative,
+        because nothing becomes age-prune-eligible early. The
+        reconciled record is persisted so the stamp survives the
+        next restart instead of sliding forward at every start.
+        """
+        held = set(self._posts)
+        reconciled = {cid: stamp for cid, stamp
+                      in self._first_seen.items() if cid in held}
+        for cid in held:
+            reconciled.setdefault(cid, load_now)
+        if reconciled != self._first_seen:
+            self._first_seen = reconciled
+            if reconciled or (self.path / FIRST_SEEN_FILE).exists():
+                self._save_first_seen()
+
+    def first_seen(self, cid: str) -> int | None:
+        """When this node first stored ``cid`` (Unix seconds), or
+        None if it holds no such post. Node-observed receipt time,
+        never the author-asserted ``created_at``."""
+        with self._lock:
+            return self._first_seen.get(cid)
+
+    def first_seen_count(self) -> int:
+        """How many held posts have a receipt record (for /info;
+        counts only, never the per-post times)."""
+        with self._lock:
+            return len(self._first_seen)
+
+    def effective_time(self, post: Post) -> int:
+        """The timestamp ``post`` orders by on this node:
+        ``min(created_at, first_seen)`` (see timekeeping.py)."""
+        with self._lock:
+            return _effective_time(post.created_at,
+                                   self._first_seen.get(post.cid))
+
     def refuses(self, cid: str) -> bool:
         """True if this node will not store ``cid``: the operator
         deleted it, or pruning removed it and no operator action has
@@ -199,6 +322,10 @@ class ContentStore:
     def _remove(self, cid: str) -> bool:
         """Drop a stored post from memory, index, and disk."""
         present = self._posts.pop(cid, None) is not None
+        if self._first_seen.pop(cid, None) is not None:
+            # Denied/pruned/removed posts keep no receipt record; if
+            # the post ever returns it is a fresh first sighting.
+            self._save_first_seen()
         self._index.remove(cid)
         try:
             self._file_for(cid).unlink(missing_ok=True)
@@ -249,7 +376,8 @@ class ContentStore:
             return True
 
     # -- write --------------------------------------------------------------
-    def put_status(self, post: Post) -> str:
+    def put_status(self, post: Post,
+                   now: int | float | None = None) -> str:
         """Store a post; return "new", "present", "refused", or "invalid".
 
         Verification (hashing a maximal post) runs *outside* the
@@ -275,9 +403,13 @@ class ContentStore:
                 post.to_json(), encoding="utf-8")
             self._posts[post.cid] = post
             self._index.add(post)
+            self._first_seen[post.cid] = int(
+                time.time() if now is None else now)
+            self._save_first_seen()
             return "new"
 
-    def put(self, post: Post) -> bool:
+    def put(self, post: Post,
+            now: int | float | None = None) -> bool:
         """Store a post after verifying it. Returns False if rejected.
 
         Rejection reasons: the operator deleted this CID from this
@@ -286,16 +418,17 @@ class ContentStore:
         post is never written to disk. A post already stored returns
         True — content addressing makes re-putting it a no-op.
         """
-        return self.put_status(post) in ("new", "present")
+        return self.put_status(post, now=now) in ("new", "present")
 
-    def put_new(self, post: Post) -> bool:
+    def put_new(self, post: Post,
+                now: int | float | None = None) -> bool:
         """Like :meth:`put`, but True only when newly stored.
 
         Gossip accounting and live-push notification must use this:
         counting or re-pushing a duplicate is how one valid post
         amplified into unbounded subscriber traffic (F3).
         """
-        return self.put_status(post) == "new"
+        return self.put_status(post, now=now) == "new"
 
     # -- read ---------------------------------------------------------------
     def get(self, cid: str) -> Post | None:
@@ -307,11 +440,21 @@ class ContentStore:
             return cid in self._posts
 
     def all(self) -> list[Post]:
-        """All stored posts, newest first."""
+        """All stored posts, newest first by effective time.
+
+        Effective time is ``min(created_at, first_seen)``: a
+        future-dated post cannot pin above posts this node received
+        earlier, and an honest old post keeps its claimed date.
+        Ties break by CID, so the order is stable and total.
+        """
         with self._lock:
             posts = list(self._posts.values())
-        return sorted(posts, key=lambda p: (p.created_at, p.cid),
-                      reverse=True)
+            seen = dict(self._first_seen)
+        return sorted(
+            posts,
+            key=lambda p: (_effective_time(p.created_at,
+                                           seen.get(p.cid)), p.cid),
+            reverse=True)
 
     def by_author(self, author_pubkey_hex: str) -> list[Post]:
         """This author's posts. Input is normalised (F9): an uppercase
@@ -369,7 +512,9 @@ class ContentStore:
         from .pruning import select_for_prune, write_archive
 
         with self._lock:
-            selected = select_for_prune(self.all(), policy, now)
+            selected = select_for_prune(
+                self.all(), policy, now,
+                first_seen=dict(self._first_seen))
             if not selected:
                 return []
             if archive_path is not None:
