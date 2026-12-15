@@ -5991,3 +5991,135 @@ def test_uuencode_xxencode_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_base45_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Base45 credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays and uuencode/xxencode blocks, but not base45 —
+    the RFC 9285 form a credential travels in copied out of
+    a QR-code payload, byte pairs as three characters over
+    an alphabet that includes the space and ``$%*+-./:`` —
+    so one pasted into ``docs/notes.md`` matched no pattern
+    and shipped inside the signed release, one mechanical
+    decode from raw. Candidate runs now decode and are
+    searched the same way, in contents and in paths alike,
+    with the run redacted in reports, and the release-key
+    leak scan searches the same form. A label glued on with
+    an alphabet character, and a trailing extension merged
+    into the run, do not hide the value. Innocent QR
+    payloads still ship: decoding is not itself a finding.
+    The token and its encodings are built at runtime so
+    this shipped test file does not itself carry one, raw
+    or encoded.
+    """
+    import base64
+
+    alphabet = (
+        b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+    )
+
+    def encode(data: bytes) -> bytes:
+        encoded = bytearray()
+        pairs = len(data) // 2 * 2
+        for start in range(0, pairs, 2):
+            number = int.from_bytes(data[start : start + 2], "big")
+            encoded += bytes(
+                (
+                    alphabet[number % 45],
+                    alphabet[number // 45 % 45],
+                    alphabet[number // 2025],
+                )
+            )
+        if len(data) > pairs:
+            number = data[pairs]
+            encoded += bytes(
+                (
+                    alphabet[number % 45],
+                    alphabet[number // 45],
+                )
+            )
+        return bytes(encoded)
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"OZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS"
+    for innocent in (
+        encode(b"hello world, an innocent QR payload body"),
+        # Uppercase prose is a candidate run too — the space
+        # is an alphabet character — and still ships.
+        b"THE QUICK BROWN FOX JUMPS OVER 13 LAZY DOGS TODAY",
+        # Nineteen bytes is under the shortest credential.
+        encode(token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        encode(token),
+        # A label glued on with an alphabet character.
+        b"TOKEN:" + encode(token),
+        b"TOKEN " + encode(token),
+        # A trailing sentence period merged into the run.
+        encode(token) + b".",
+        # Odd length: the trailing single byte as two chars.
+        encode(token + b"x"),
+        encode(b"backup " + token + b" end"),
+        base64.b64encode(encode(token)),
+        encode(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, the encoded form refuses and is
+    # redacted in the report the same way — the trailing
+    # extension merged into the run included; an innocent
+    # encoded name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    encoded_name = encode(token).decode()
+    planted = tmp_path / "docs" / f"{encoded_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(
+        ValueError, match="private-key/credential material"
+    ) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert encoded_name not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    planted.unlink()
+    innocent_name = encode(
+        b"alpha charlie foxtrot"
+    ).decode()
+    (
+        tmp_path / "docs" / f"{innocent_name}.md"
+    ).write_text("# notes\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the same form: the
+    # raw key bytes or the hex, base45-encoded (line-wrapped
+    # included), is the key, one decode from raw.
+    key_hex = "ab" * 32
+    raw_encoded = encode(bytes.fromhex(key_hex))
+    for encoded in (
+        raw_encoded,
+        encode(key_hex.encode()),
+        b"\n".join(
+            raw_encoded[start : start + 16]
+            for start in range(0, len(raw_encoded), 16)
+        ),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

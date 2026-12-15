@@ -178,7 +178,7 @@ What happens:
   private key itself (raw bytes, hex in any case with optional
   separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
-  UTF-16 hex): the hex pasted
+  base45, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
@@ -294,6 +294,12 @@ What happens:
   the same way, and the signing-side scan searches the same
   form of the release key itself; innocent uuencoded
   attachments still ship.
+  The same material base45-encoded (the RFC 9285 form
+  copied out of a QR-code payload, a label glued on with
+  an alphabet character and a trailing extension merged
+  into the run included) refuses the same way, and the
+  signing-side scan searches the same form of the release
+  key itself; innocent QR payloads still ship.
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

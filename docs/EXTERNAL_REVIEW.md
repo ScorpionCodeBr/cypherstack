@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 363 tests, all passing. **No independent security review has been
+has 364 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -164,7 +164,7 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   for the private key itself (raw bytes, hex in any case with
   optional separators between bytes or as a `0x`/decimal byte array,
   base64/base32 line-wrapped or not, base58/Crockford/Z85,
-  uuencode/xxencode, UTF-16 hex), so the
+  uuencode/xxencode, base45, UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
   naming paths only, never the key; that is this key in those
   encodings, not a general secret scanner, and an unsigned cut
@@ -339,6 +339,14 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   paths, with the block redacted in reports, and the
   signing-side scan searches the same form of the release
   key itself; innocent uuencoded attachments still ship.
+  The same material base45-encoded (the RFC 9285 form
+  copied out of a QR-code payload: byte pairs as three
+  characters over an alphabet that includes the space and
+  `$%*+-./:`, a label glued on with an alphabet character
+  and a trailing extension merged into the run included)
+  refuses the same way, and the signing-side scan searches
+  the same form of the release key itself; innocent QR
+  payloads still ship.
   The content
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
@@ -552,10 +560,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-363 figure assumes all three are present.
+364 figure assumes all three are present.
 
 ```sh
-# Full test suite (363 tests; takes about a minute)
+# Full test suite (364 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

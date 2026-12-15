@@ -1934,6 +1934,19 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # line declares are ignored, as decoders ignore them.
 # Decoding is not itself a finding: an innocent uuencoded
 # attachment whose decoding matches nothing still ships.
+#
+# Base45 refuses too: the RFC 9285 form a credential travels
+# in copied out of a QR-code payload (the alphabet QR codes
+# carry most densely, space and ``$%*+-./:`` included) —
+# byte pairs as three characters, a trailing single byte as
+# two. It matched no pattern above either. Candidate runs
+# are decoded and searched the same way; a label glued on
+# with an alphabet character (``TOKEN:<value>``, a path
+# segment, a space) is tried from after the separator too,
+# and a trailing extension or sentence period merged into
+# the run is trimmed back to a length base45 can have.
+# Decoding is not itself a finding: an innocent QR payload
+# whose decoding matches nothing still ships.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -1968,6 +1981,11 @@ _CROCKFORD_CANDIDATE_RES = (
 _Z85_CANDIDATE_RE = re.compile(
     rb"[0-9A-Za-z.\-:+=^!/*?&<>()\[\]{}@%$#]{40,}"
 )
+# 20 bytes — the shortest credential above — is 30 base45
+# characters. The space is an alphabet character, so a run
+# can span the words of an uppercase line; decoding such a
+# run is cheap and only a decoded match is a finding.
+_B45_CANDIDATE_RE = re.compile(rb"[0-9A-Z $%*+\-./:]{30,}")
 _BASE58_ALPHABET = (
     b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 )
@@ -1976,6 +1994,7 @@ _Z85_ALPHABET = (
     b"0123456789abcdefghijklmnopqrstuvwxyz"
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
 )
+_B45_ALPHABET = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 _PRINTABLE_BYTES = bytes(range(32, 127)) + b"\t\r\n"
 
 
@@ -2192,6 +2211,95 @@ def _z85_decodings(candidate: bytes):
             decoded = _decode_z85_candidate(run[:end])
             if decoded is not None:
                 yield start, start + end, decoded
+
+
+def _decode_base45_candidate(candidate: bytes) -> bytes | None:
+    # Base45 encodes a byte pair as three characters and a
+    # trailing single byte as two, so a run whose length is
+    # one more than a multiple of three is not base45, and a
+    # group whose value exceeds the bytes it encodes is not
+    # either.
+    if len(candidate) % 3 == 1:
+        return None
+    values = {char: i for i, char in enumerate(_B45_ALPHABET)}
+    decoded = bytearray()
+    triples = len(candidate) // 3 * 3
+    for start in range(0, triples, 3):
+        first, second, third = candidate[start : start + 3]
+        number = (
+            values[first] + values[second] * 45 + values[third] * 2025
+        )
+        if number > 0xFFFF:
+            return None
+        decoded += number.to_bytes(2, "big")
+    if len(candidate) > triples:
+        first, second = candidate[triples:]
+        number = values[first] + values[second] * 45
+        if number > 0xFF:
+            return None
+        decoded.append(number)
+    return bytes(decoded)
+
+
+def _encode_base45(data: bytes) -> bytes:
+    encoded = bytearray()
+    pairs = len(data) // 2 * 2
+    for start in range(0, pairs, 2):
+        number = int.from_bytes(data[start : start + 2], "big")
+        encoded += bytes(
+            (
+                _B45_ALPHABET[number % 45],
+                _B45_ALPHABET[number // 45 % 45],
+                _B45_ALPHABET[number // 2025],
+            )
+        )
+    if len(data) > pairs:
+        number = data[pairs]
+        encoded += bytes(
+            (_B45_ALPHABET[number % 45], _B45_ALPHABET[number // 45])
+        )
+    return bytes(encoded)
+
+
+def _base45_decodings(candidate: bytes):
+    """Decoded bytes of a base45 run and its label suffixes.
+
+    ``:``, ``/`` and the space are alphabet characters, so a
+    label glued to the value (``TOKEN:<value>``, an uppercase
+    path segment, ``TOKEN <value>``) merges into the run and
+    shifts every group; the suffix after such a separator
+    near the start is decoded too. A trailing extension or
+    sentence period merges the same way (``<value>.md`` —
+    the dot is an alphabet character), so the run trimmed
+    back by a character or two, to a length base45 can have,
+    is decoded too. Yields ``(start, end, decoded)`` so
+    redaction can keep whatever surrounded the run.
+    """
+    starts = [0]
+    if len(candidate) <= 64 * 1024:
+        for index, char in enumerate(candidate[:64]):
+            if char in b":/ " and index + 1 < len(candidate):
+                starts.append(index + 1)
+                if len(starts) >= 5:
+                    break
+    for start in starts:
+        run = candidate[start:]
+        for trim in range(3):
+            end = len(run) - trim
+            if end < 30 or end % 3 == 1:
+                continue
+            decoded = _decode_base45_candidate(run[:end])
+            if decoded is not None:
+                yield start, start + end, decoded
+
+
+def _base45_candidates(window: bytes):
+    """Decoded bytes of every base45 run in ``window``."""
+    for match in _B45_CANDIDATE_RE.finditer(window):
+        for _start, _end, decoded in _base45_decodings(
+            match.group()
+        ):
+            yield decoded
 
 
 # A byte value as a dump writes it: ``0x`` hex, ``0o`` octal or
@@ -2445,6 +2553,7 @@ def _encoded_candidates(window: bytes):
     for match in _Z85_CANDIDATE_RE.finditer(window):
         for _start, _end, decoded in _z85_decodings(match.group()):
             yield decoded
+    yield from _base45_candidates(window)
 
 
 _PERCENT_ESCAPE_RE = re.compile(rb"%([0-9a-fA-F]{2})")
@@ -2976,6 +3085,17 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
                 )
         return run
 
+    def replace_base45(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        for start, end, decoded in _base45_decodings(run):
+            if _decoded_carries_credential(decoded, 0):
+                return (
+                    run[:start]
+                    + b"<redacted-private-key>"
+                    + run[end:]
+                )
+        return run
+
     def replace_byte_array(match: re.Match[bytes]) -> bytes:
         if any(
             _decoded_carries_credential(decoded, 0)
@@ -2984,15 +3104,18 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
             return b"<redacted-private-key>"
         return match.group()
 
-    # Byte-array runs go first: a bare-hex-pair run is also a
-    # candidate in older alphabets once its commas are read as
-    # separators, and redacting the run that actually decodes
-    # to the credential keeps the report from re-publishing it
-    # in the form it was planted in. The Z85/base58/Crockford
+    # Base45 and byte-array runs go first: a base45 run is
+    # mostly uppercase, digits and spaces, and a bare-hex-pair
+    # run is also a candidate in older alphabets once its
+    # commas are read as separators, and redacting the run
+    # that actually decodes to the credential keeps the
+    # report from re-publishing it in the form it was planted
+    # in. The Z85/base58/Crockford
     # runs follow for the same reason: each is also a candidate
     # run in an older alphabet (a base58 run is alphanumeric, a
     # Z85 run is mostly ascii85 characters).
     redacted = _redact_uu_xx_credentials(data)
+    redacted = _B45_CANDIDATE_RE.sub(replace_base45, redacted)
     redacted = _BYTE_ARRAY_RE.sub(replace_byte_array, redacted)
     redacted = _Z85_CANDIDATE_RE.sub(replace_z85, redacted)
     redacted = _B58_CANDIDATE_RE.sub(replace_base58, redacted)
@@ -3518,8 +3641,9 @@ def private_key_leak_paths(
     ``bytes([...])`` / ``Uint8Array`` printout form), base64
     (standard and URL-safe, padded or not, line-wrapped or not), base32 and
     base32hex (padded or not), base85 and ascii85, base58,
-    Crockford base32, Z85, and uuencode/xxencode (the raw
-    bytes or the hex, length-prefixed lines), UTF-16 hex,
+    Crockford base32, Z85, uuencode/xxencode (the raw
+    bytes or the hex, length-prefixed lines), and base45
+    (the raw bytes or the hex, line-wrapped or not), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -3577,6 +3701,7 @@ def private_key_leak_paths(
             _encode_crockford(raw),
             _encode_crockford(raw).lower(),
             _encode_z85(raw),
+            _encode_base45(raw),
         }
     ]
     exact = {
@@ -3602,9 +3727,9 @@ def private_key_leak_paths(
         # The escape-decoded and Unicode-folded views search in
         # turn, so a percent-escaped fullwidth hex and a
         # fullwidth percent-escape both resolve, and a byte
-        # array's or uu/xx block's decoding is searched the
-        # same way (the raw bytes as decimals, the hex as
-        # char codes); depth bounds the nesting.
+        # array's, uu/xx block's or base45 run's decoding is
+        # searched the same way (the raw bytes as decimals,
+        # the hex as char codes); depth bounds the nesting.
         return (
             any(
                 carries(view, depth + 1)
@@ -3621,6 +3746,10 @@ def private_key_leak_paths(
             or any(
                 carries(decoded, depth + 1)
                 for decoded in _uu_xx_candidates(data)
+            )
+            or any(
+                carries(decoded, depth + 1)
+                for decoded in _base45_candidates(data)
             )
         )
 

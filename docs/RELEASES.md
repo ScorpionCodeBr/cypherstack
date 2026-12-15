@@ -353,6 +353,14 @@ and searched with the same patterns, in contents and in
 paths, with the block redacted in reports, and the
 signing-side scan searches the same form of the release key
 itself. Innocent uuencoded attachments still ship. The same
+material base45-encoded — the RFC 9285 form copied out of a
+QR-code payload, byte pairs as three characters over an
+alphabet that includes the space and `$%*+-./:`, a label
+glued on with an alphabet character and a trailing
+extension merged into the run included — refuses the same
+way, and the signing-side scan searches the same form of
+the release key itself. Innocent QR payloads still ship.
+The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -422,7 +430,7 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
-uuencode/xxencode, UTF-16 hex); a
+uuencode/xxencode, base45, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan
