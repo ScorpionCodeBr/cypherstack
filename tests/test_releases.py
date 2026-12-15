@@ -5615,3 +5615,106 @@ def test_base58_crockford_z85_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_modern_escape_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Braced, CSS and semicolon-less escapes refuse like raw.
+
+    Regression: the escape-decoded view handled percent,
+    quoted-printable, ``\\uXXXX`` / ``\\xXX``, octal escapes
+    and semicolon-terminated HTML entities, but not the other
+    mechanical escape forms a credential travels in — the ES6
+    braced code-point escape (a token in a JS/TS string dump,
+    its underscore written ``\\u{5f}``), CSS escapes (a token
+    in a saved stylesheet or page style, its underscore
+    written ``\\5f `` with the consumed space terminator or
+    padded ``\\00005f``), and a numeric HTML entity without
+    its semicolon (a browser still decodes ``&#95``) — so each
+    pasted into ``docs/notes.md`` matched no pattern and
+    shipped inside the signed release, one mechanical decode
+    from raw. The CSS reading of a backslash is ambiguous
+    with the octal one, so both views are searched. All three
+    forms now refuse in contents and in paths alike, with the
+    escaped run redacted in reports, and the release-key leak
+    scan searches the same views. Innocent braced, CSS and
+    entity escapes still ship: decoding is not itself a
+    finding. Tokens are built by concatenation and escaped at
+    runtime so this shipped test file does not itself carry
+    one, raw or escaped.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        b"const s = '\\u{1F600} \\u{48}\\u{69}';",
+        b".a::before { content: '\\201C hello \\201D'; }",
+        b"fish &#38 chips &#169 2026, a &#95 b",
+        b"pattern \\d+ \\w* \\s \\bword\\b",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    escaped_forms = (
+        b"ghp\\u{5f}" + b"A1" * 18,
+        b"".join(b"\\u{%x}" % char for char in token),
+        b"ghp\\5f " + b"A1" * 18,
+        b"ghp\\00005f" + b"A1" * 18,
+        b"".join(b"\\%x " % char for char in token),
+        b"ghp&#95" + b"A1" * 18,
+        base64.b64encode(b"ghp\\5f " + b"A1" * 18),
+        b"".join(
+            b"\\u{%x}" % char
+            for char in base64.b64encode(token)
+        ),
+    )
+    for escaped in escaped_forms:
+        notes.write_bytes(b"# backup\n" + escaped + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or escaped.
+        assert token.decode() not in str(exc.value)
+        assert escaped.decode().strip() not in str(exc.value)
+
+    # Named into a path, each escaped form refuses and is
+    # redacted in the report the same way; an innocent entity
+    # in a name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    for escaped_name in (
+        "ghp\\u{5f}" + "A1" * 18,
+        "ghp\\00005f" + "A1" * 18,
+        "ghp\\5f " + "A1" * 18,
+        "ghp&#95" + "A1" * 18,
+    ):
+        planted = tmp_path / "docs" / f"{escaped_name}.md"
+        planted.write_text("# innocent contents\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert escaped_name not in str(exc.value)
+        assert token.decode() not in str(exc.value)
+        planted.unlink()
+    (tmp_path / "docs" / "fish&#38chips.md").write_text("# notes\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the same views: the
+    # key's hex braced- or CSS-escaped in a note is the key,
+    # one decode from raw.
+    key_hex = "ab" * 32
+    for escaped in (
+        b"".join(
+            b"\\u{%x}" % char for char in key_hex.encode()
+        ),
+        b"".join(b"\\%x " % char for char in key_hex.encode()),
+    ):
+        notes.write_bytes(b"backup: " + escaped + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

@@ -309,9 +309,13 @@ character included) — refuses the same way, and the
 signing-side scan searches the same encodings of the release
 key itself. The same material escape-encoded — percent-encoding
 (a token in a URL or form dump), quoted-printable (a mail
-archive), `\uXXXX` / `\xXX` escapes (a JSON or JS string
-dump), octal escapes (a C string or shell backup), numeric
-and named HTML entities (a saved web page, its underscore
+archive), `\uXXXX` / `\u{...}` / `\xXX` escapes (a JSON or
+JS string dump), octal escapes (a C string or shell backup),
+CSS escapes (a saved stylesheet, its underscore written
+`\5f ` or `\00005f`; the CSS and octal readings of a
+backslash are searched as separate views), numeric (with or
+without the semicolon a browser still decodes past) and
+named HTML entities (a saved web page, its underscore
 written `&lowbar;`), separator hex (spaced, coloned or
 dashed byte pairs) — refuses the same way: each window is also searched in escape-decoded regions
 around each escape, whose base64/hex runs decode in turn, in

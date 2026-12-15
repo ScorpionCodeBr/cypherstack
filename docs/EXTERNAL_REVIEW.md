@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 360 tests, all passing. **No independent security review has been
+has 361 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -302,8 +302,9 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   character included) — refuses the same way, and the
   signing-side scan searches the same encodings of the release
   key itself. The same material escape-encoded (percent-encoding, quoted-printable,
-  `\uXXXX` / `\xXX` and octal escapes, numeric and named
-  HTML entities, separator hex) refuses the same way: each
+  `\uXXXX` / `\u{...}` / `\xXX`, octal and CSS escapes,
+  numeric (semicolon or not) and named HTML entities,
+  separator hex) refuses the same way: each
   window is also searched in escape-decoded regions around
   each escape, whose base64/hex runs decode in turn, in
   contents and in paths, with the escaped run
@@ -529,10 +530,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-360 figure assumes all three are present.
+361 figure assumes all three are present.
 
 ```sh
-# Full test suite (360 tests; takes about a minute)
+# Full test suite (361 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

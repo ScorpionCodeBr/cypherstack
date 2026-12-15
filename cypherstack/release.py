@@ -1884,10 +1884,14 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 #
 # Escape encodings refuse too: percent-encoding (a token in a
 # URL or a form dump), quoted-printable (a token in a mail
-# archive or an .eml backup), ``\uXXXX`` / ``\xXX`` escapes (a
-# token in a JSON or JS string dump), octal escapes (a token in
-# a C string or a shell ``$'...'`` / ``printf`` backup), numeric
-# and named HTML entities (a token in a saved web page, its
+# archive or an .eml backup), ``\uXXXX`` / ``\u{...}`` / ``\xXX``
+# escapes (a token in a JSON or JS string dump — the braced
+# form is the ES6 code-point escape), octal escapes (a token in
+# a C string or a shell ``$'...'`` / ``printf`` backup), CSS
+# escapes (a token in a saved stylesheet or page style, its
+# underscore written ``\5f `` or ``\00005f``), numeric
+# (semicolon or not — a browser still decodes ``&#95``) and
+# named HTML entities (a token in a saved web page, its
 # underscore written ``&lowbar;``), and separator hex
 # (spaced, coloned or dashed byte pairs, the fingerprint
 # form). Each is one
@@ -2237,12 +2241,31 @@ _PERCENT_ESCAPE_RE = re.compile(rb"%([0-9a-fA-F]{2})")
 _QP_ESCAPE_RE = re.compile(rb"=([0-9a-fA-F]{2})")
 _QP_SOFT_BREAK_RE = re.compile(rb"=\r?\n")
 _UNICODE_ESCAPE_RE = re.compile(
-    rb"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))"
+    rb"\\(?:u\{([0-9a-fA-F]{1,6})\}"
+    rb"|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2}))"
 )
+# The semicolon is optional: HTML parsers consume a numeric
+# character reference without one (a parse error, but decoded),
+# so a saved page writing the underscore ``&#95`` still renders
+# the raw token.
 _HTML_ENTITY_RE = re.compile(
-    rb"&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));"
+    rb"&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));?"
 )
 _OCTAL_ESCAPE_RE = re.compile(rb"\\([0-7]{1,3})")
+# A CSS escape is a backslash, 1-6 hex digits, and one optional
+# whitespace terminator (CRLF counts as one) that is consumed,
+# not part of the value: ``\5f `` and ``\00005f`` are both the
+# underscore. It is ambiguous with the octal form (``\137`` is
+# ``_`` in a C string, U+0137 in CSS), so the two are decoded
+# in separate views and both are searched. The trigger that
+# opens a region requires at least two hex digits, so the
+# one-digit ``\f`` / ``\a`` of ordinary source does not open
+# one; a credential's CSS escapes are written with two digits,
+# padded, or space-terminated, all of which trigger.
+_CSS_ESCAPE_RE = re.compile(
+    rb"\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\f\r])?"
+)
+_CSS_TRIGGER_RE = re.compile(rb"\\[0-9a-fA-F]{2,6}")
 # Named HTML entities for the ASCII punctuation a credential is
 # built from: a saved page that writes the underscore as
 # ``&lowbar;`` (or a dot as ``&period;``, a slash as ``&sol;``)
@@ -2301,12 +2324,17 @@ _SEPARATOR_HEX_RE = re.compile(
 )
 
 
-def _escape_decoded_view(window: bytes) -> bytes | None:
+def _escape_decoded_view(
+    window: bytes, css: bool = False
+) -> bytes | None:
     """``window`` with escape encodings decoded, or ``None``.
 
     Percent-encoding, quoted-printable (soft line breaks
-    included), ``\\uXXXX`` / ``\\UXXXXXXXX`` / ``\\xXX`` and
-    octal escapes, and numeric and named HTML entities, applied
+    included), ``\\uXXXX`` / ``\\u{...}`` / ``\\UXXXXXXXX`` /
+    ``\\xXX`` escapes, numeric and named HTML entities, and —
+    depending on ``css`` — octal escapes or CSS escapes (the
+    two readings of a backslash followed by digits, searched
+    as separate views), applied
     in one pass each so a doubly-escaped form (``%3D5F`` for
     ``_``) also resolves.
     Non-ASCII code points become a space: every credential
@@ -2348,12 +2376,31 @@ def _escape_decoded_view(window: bytes) -> bytes | None:
         view,
     )
 
-    def unoctal(match: re.Match[bytes]) -> bytes:
-        value = int(match.group(1), 8)
-        return bytes([value]) if value < 128 else b" "
+    if css:
 
-    view = _OCTAL_ESCAPE_RE.sub(unoctal, view)
+        def uncss(match: re.Match[bytes]) -> bytes:
+            value = int(match.group(1), 16)
+            return bytes([value]) if value < 128 else b" "
+
+        view = _CSS_ESCAPE_RE.sub(uncss, view)
+    else:
+
+        def unoctal(match: re.Match[bytes]) -> bytes:
+            value = int(match.group(1), 8)
+            return bytes([value]) if value < 128 else b" "
+
+        view = _OCTAL_ESCAPE_RE.sub(unoctal, view)
     return view if view != window else None
+
+
+def _escape_decoded_views(window: bytes):
+    """Both escape-decoded views of ``window``, deduplicated."""
+    seen = set()
+    for css in (False, True):
+        view = _escape_decoded_view(window, css=css)
+        if view is not None and view not in seen:
+            seen.add(view)
+            yield view
 
 
 def _separator_hex_candidates(window: bytes):
@@ -2383,14 +2430,14 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     # credential. One extra level; each level is smaller. The
     # escape-decoded view is searched the same way, so a base64
     # value that decodes to a percent-escaped token refuses.
-    view = _escape_decoded_view(data)
-    if view is not None and (
+    if any(
         _PRIVATE_KEY_BLOCK_RE.search(view)
         or _unicode_folded_carries_credential(view, depth)
         or any(
             _decoded_carries_credential(decoded, depth + 1)
             for decoded in _encoded_candidates(view)
         )
+        for view in _escape_decoded_views(data)
     ):
         return True
     return any(
@@ -2444,6 +2491,7 @@ def _escape_decoded_regions(window: bytes):
         _HTML_ENTITY_RE,
         _NAMED_ENTITY_RE,
         _OCTAL_ESCAPE_RE,
+        _CSS_TRIGGER_RE,
     ):
         spans.extend(
             (match.start(), match.end())
@@ -2467,6 +2515,13 @@ def _escape_decoded_regions(window: bytes):
         view = _escape_decoded_view(region)
         if view is not None:
             yield view
+        # The CSS reading of the same backslashes, searched
+        # beside the octal one; only where a CSS-shaped escape
+        # actually sits, so ordinary regions pay for one view.
+        if _CSS_TRIGGER_RE.search(region):
+            css_view = _escape_decoded_view(region, css=True)
+            if css_view is not None and css_view != view:
+                yield css_view
 
 
 def _escape_carries_credential(
@@ -2703,9 +2758,17 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
 
 _ESCAPE_RUN_RE = re.compile(
     rb"(?:%[0-9a-fA-F]{2}|=[0-9a-fA-F]{2}"
-    rb"|\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
+    # A CSS escape, its consumed space terminator included, so
+    # a run named ``ghp\5f A1...`` is one run, not two halves
+    # neither of which decodes to the credential alone. It is
+    # tried before the octal alternative, which would match
+    # the ``\5`` and leave the space to break the run; the
+    # run is checked in both views either way.
+    rb"|\\[0-9a-fA-F]{2,6}(?:\r\n|[ \t\n\f\r])?"
+    rb"|\\(?:u\{[0-9a-fA-F]{1,6}\}"
+    rb"|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}"
     rb"|[0-7]{1,3})"
-    rb"|&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});"
+    rb"|&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});?"
     rb"|&[A-Za-z][A-Za-z0-9]{1,31};"
     rb"|[A-Za-z0-9_-])+"
 )
@@ -2729,10 +2792,10 @@ def _redact_escape_credentials(data: bytes) -> bytes:
             marker in run for marker in (b"%", b"=", b"\\", b"&")
         ):
             return run
-        view = _escape_decoded_view(run)
-        if view is not None and (
+        if any(
             _PRIVATE_KEY_BLOCK_RE.search(view)
             or _encoded_carries_credential(view)
+            for view in _escape_decoded_views(run)
         ):
             return b"<redacted-private-key>"
         return run
@@ -3198,8 +3261,9 @@ def private_key_leak_paths(
     base32hex (padded or not), base85 and ascii85, base58,
     Crockford base32, and Z85, UTF-16 hex,
     and the escape-decoded view of each window
-    (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
-    and octal escapes, numeric and named HTML entities — the
+    (percent-encoding, quoted-printable, ``\\uXXXX`` /
+    ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
+    and named HTML entities — the
     forms the hex takes in a URL, a mail archive, a JSON dump
     or a saved web page), and the Unicode-folded view of each
     window (the hex in fullwidth characters, or with invisible

@@ -267,8 +267,9 @@ What happens:
   glued on with an alphabet character included) refuses the
   same way, and the signing-side scan searches the same
   encodings of the release key itself. The same material escape-encoded (percent-encoding, quoted-printable,
-  `\uXXXX` / `\xXX` and octal escapes, numeric and named
-  HTML entities, separator hex) refuses the same way: each
+  `\uXXXX` / `\u{...}` / `\xXX`, octal and CSS escapes,
+  numeric (semicolon or not) and named HTML entities,
+  separator hex) refuses the same way: each
   window is also searched in
   escape-decoded regions around each escape, with the escaped
   run redacted in reports; innocent escapes still ship. The same
