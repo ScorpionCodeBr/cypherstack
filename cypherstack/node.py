@@ -52,7 +52,8 @@ from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import Post, loads_strict_json, normalize_author_hex
 from .pruning import PrunePolicy
 from .retract import RetractStatement
-from .revocation import (KeyStatus, RevocationStatement, resolve_status)
+from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
+                         KeyStatus, RevocationStatement, resolve_status)
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
@@ -94,6 +95,14 @@ MAX_SYNC_ITEMS = 1000
 
 #: Most posts accepted/sent in one WebSocket gossip session (F1/F3).
 MAX_WS_POSTS_PER_SESSION = 1000
+
+#: Most revocation statements accepted/sent in one WebSocket gossip
+#: session, and most summaries read from a peer's hello/have list.
+#: Statements are small and capped at two per author locally, but a
+#: peer may claim any number — one session stays bounded work, and
+#: the next session continues (the HTTP sync bound, F1/F2).
+MAX_WS_REVOCATIONS_PER_SESSION = 1000
+MAX_WS_REVOCATION_SUMMARIES = 2000
 
 #: Live-push queue per WebSocket subscriber. A subscriber that never
 #: reads is dropped when its queue fills instead of accumulating the
@@ -172,6 +181,44 @@ def _validated_unique(items, is_valid, cap: int) -> list[str]:
         out.append(item)
         if len(out) >= cap:
             break
+    return out
+
+
+def _revocation_summaries(statements) -> list[dict]:
+    """Wire summaries of stored statements for a hello/have list:
+    enough for a peer to tell which statements it lacks or holds an
+    older seq of, without sending every statement every round."""
+    return [{"author": st.author, "kind": st.kind, "seq": st.seq,
+             "rid": st.rid} for st in statements]
+
+
+def _parse_revocation_summaries(value) -> dict[tuple[str, str], int]:
+    """Validated {(author, kind): seq} from a peer's summary list.
+
+    Peer JSON is untrusted: malformed entries are dropped, never
+    fatal, and only canonical author keys, known kinds and in-range
+    integer seqs survive. A summary is only a hint about what to
+    send — the statement itself is verified at the door as always,
+    so a lying summary can at worst make us send (or withhold) a
+    statement the next round corrects."""
+    out: dict[tuple[str, str], int] = {}
+    if not isinstance(value, list):
+        return out
+    for entry in value[:MAX_WS_REVOCATION_SUMMARIES]:
+        if not isinstance(entry, dict):
+            continue
+        author = entry.get("author")
+        kind = entry.get("kind")
+        seq = entry.get("seq")
+        if (not isinstance(author, str)
+                or normalize_author_hex(author) != author
+                or kind not in REVOCATION_KINDS
+                or not isinstance(seq, int) or isinstance(seq, bool)
+                or not 1 <= seq <= MAX_SEQ):
+            continue
+        key = (author, kind)
+        if seq > out.get(key, 0):
+            out[key] = seq
     return out
 
 
@@ -489,7 +536,11 @@ class VolunteerNode:
 
     def _notify_ws_subscribers(self, post: Post) -> None:
         """Hand a newly stored post to every live WebSocket subscriber."""
-        payload = json.dumps({"type": "post", "post": post.to_dict()})
+        self._notify_ws_payload(
+            json.dumps({"type": "post", "post": post.to_dict()}))
+
+    def _notify_ws_payload(self, payload: str) -> None:
+        """Hand one gossip payload to every live WebSocket subscriber."""
         with self._ws_lock:
             subscribers = list(self._ws_subscribers)
         for subscriber in subscribers:
@@ -698,7 +749,14 @@ class VolunteerNode:
             slots = dict(slots)
             slots[statement.kind] = statement
             self._revocations[statement.author] = slots
-            return True
+        # A newly stored statement is pushed live to WebSocket
+        # subscribers, like a newly stored post: a stolen-key
+        # revocation should not wait for the next gossip round.
+        # Only state-advancing statements reach here, so a replayed
+        # old statement cannot re-push itself to everyone (F3).
+        self._notify_ws_payload(json.dumps(
+            {"type": "revocation", "statement": statement.to_dict()}))
+        return True
 
     def get_revocation_statements(
             self, author_pubkey_hex: str) -> list[RevocationStatement]:
@@ -769,6 +827,25 @@ class VolunteerNode:
     def retract_cids(self) -> list[str]:
         with self._state_lock:
             return sorted(self._retracts)
+
+    def _all_revocation_statements(self) -> list[RevocationStatement]:
+        """Every stored statement, sorted by (author, kind)."""
+        with self._state_lock:
+            return sorted(
+                (st for slots in self._revocations.values()
+                 for st in slots.values()),
+                key=lambda st: (st.author, st.kind))
+
+    def _revocations_peer_lacks(
+            self, peer_summaries: dict[tuple[str, str], int]
+    ) -> list[RevocationStatement]:
+        """Stored statements the peer lacks or holds an older seq of,
+        capped per session. A commit older than the peer's revoke is
+        still sent: it can upgrade an uncommitted rotation to
+        committed, exactly as in HTTP gossip."""
+        return [st for st in self._all_revocation_statements()
+                if st.seq > peer_summaries.get((st.author, st.kind), 0)
+                ][:MAX_WS_REVOCATIONS_PER_SESSION]
 
     # -- encrypted posts (v0.4) ----------------------------------------------
     def _load_encrypted(self) -> None:
@@ -1176,8 +1253,8 @@ class VolunteerNode:
         # applied oldest-seq first, so a pre-commitment lands before
         # the revoke that relies on it. A failure here syncs no
         # statements, and never affects the post count returned.
-        # (WebSocket gossip does not carry revocation statements
-        # yet — same limitation as tips and encrypted posts.)
+        # (WebSocket gossip carries them too — see _ws_sync_exchange;
+        # tips and encrypted posts are still HTTP-gossip only.)
         try:
             with self._open(f"{peer}/revocations", timeout=10) as resp:
                 rev_listing = _json_object(
@@ -1283,19 +1360,27 @@ class VolunteerNode:
                           timeout: int = 10) -> int:
         """Run the hello/have/post exchange over an open connection.
 
-        Sends our CID list, stores every post the peer sends that we
-        lack (verified at the store door, as always), then sends the
-        posts the peer lacks. Returns new posts stored. Leaves the
-        connection open for the caller — for a live subscription, or
-        to say bye and close.
+        Sends our CID list and revocation summaries, stores every
+        post and revocation statement the peer sends that we lack
+        (verified at the door, as always), then sends the posts and
+        statements the peer lacks. Returns new posts stored
+        (statements are not counted). Leaves the connection open for
+        the caller — for a live subscription, or to say bye and
+        close. A peer that advertises no revocation summaries (an
+        older version) is sent none: the exchange stays compatible
+        both ways.
         """
         conn.send_text(json.dumps({
             "type": "hello",
             "cids": sorted(self.store.cids()),
+            "revocations": _revocation_summaries(
+                self._all_revocation_statements()),
         }))
         peer_cids: set[str] | None = None
+        peer_revocations: dict[tuple[str, str], int] | None = None
         new = 0
         received = 0
+        received_revocations = 0
         while True:
             raw = conn.recv_text(timeout=timeout)
             if raw is None:
@@ -1308,6 +1393,9 @@ class VolunteerNode:
                 peer_cids = set(_validated_unique(
                     _str_list(message.get("cids")), is_valid_cid,
                     MAX_LISTING_BYTES // 64))
+                if isinstance(message.get("revocations"), list):
+                    peer_revocations = _parse_revocation_summaries(
+                        message["revocations"])
             elif kind == "post":
                 received += 1
                 if received > MAX_WS_POSTS_PER_SESSION:
@@ -1318,6 +1406,16 @@ class VolunteerNode:
                     continue
                 if self.publish_status(post) == "new":
                     new += 1
+            elif kind == "revocation":
+                received_revocations += 1
+                if received_revocations > MAX_WS_REVOCATIONS_PER_SESSION:
+                    break  # one session, bounded work (F1)
+                try:
+                    statement = RevocationStatement.from_dict(
+                        message["statement"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                self.publish_revocation(statement)
             elif kind == "done":
                 break
             # Any other message type is ignored: a peer may send
@@ -1334,6 +1432,12 @@ class VolunteerNode:
                         conn.send_text(json.dumps({
                             "type": "post", "post": post.to_dict()}))
                         sent += 1
+        if peer_revocations is not None:
+            for statement in self._revocations_peer_lacks(
+                    peer_revocations):
+                conn.send_text(json.dumps({
+                    "type": "revocation",
+                    "statement": statement.to_dict()}))
         return new
 
     def subscribe_to_peer(self, peer_url: str, on_post,
@@ -1368,7 +1472,19 @@ class VolunteerNode:
                 if raw is None:
                     break
                 message = _json_object(raw)
-                if message is None or message.get("type") != "post":
+                if message is None:
+                    continue
+                if message.get("type") == "revocation":
+                    # A revocation pushed live is stored (verified at
+                    # the door); on_post is for posts only.
+                    try:
+                        self.publish_revocation(
+                            RevocationStatement.from_dict(
+                                message["statement"]))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                    continue
+                if message.get("type") != "post":
                     continue
                 try:
                     post = Post.from_dict(message["post"])
@@ -1441,8 +1557,10 @@ class VolunteerNode:
     def _handle_gossip_ws(self, ws: WebSocketConnection) -> None:
         """Run one server-side WebSocket gossip session (``GET /gossip``).
 
-        The peer sends ``hello`` with its CIDs; this node replies with
-        its own have-list, the posts the peer lacks, and ``done``; then
+        The peer sends ``hello`` with its CIDs (and, in current
+        versions, revocation summaries); this node replies with its
+        own have-list, the posts and revocation statements the peer
+        lacks, and ``done``; then
         it reads the posts the peer sends (each verified at the store
         door) until the peer says ``bye`` or closes. When the peer
         sends ``subscribe`` instead, the session stays open and every
@@ -1459,6 +1577,7 @@ class VolunteerNode:
         # invalid posts are not counted.
         accepted_from_peer = 0
         received_posts = 0
+        received_revocations = 0
         received_messages = 0
         try:
             raw = ws.recv_text(timeout=30)
@@ -1472,9 +1591,16 @@ class VolunteerNode:
             peer_cids = set(_validated_unique(
                 _str_list(hello["cids"]), is_valid_cid,
                 MAX_LISTING_BYTES // 64))
+            # None when the peer advertised no summaries (older
+            # version): it is sent no statements, exactly as before.
+            peer_revocations = (
+                _parse_revocation_summaries(hello["revocations"])
+                if isinstance(hello.get("revocations"), list) else None)
             ws.send_text(json.dumps({
                 "type": "have",
                 "cids": sorted(self.store.cids()),
+                "revocations": _revocation_summaries(
+                    self._all_revocation_statements()),
             }))
             sent = 0
             for cid in sorted(self.store.cids()):
@@ -1486,6 +1612,12 @@ class VolunteerNode:
                         ws.send_text(json.dumps({
                             "type": "post", "post": post.to_dict()}))
                         sent += 1
+            if peer_revocations is not None:
+                for statement in self._revocations_peer_lacks(
+                        peer_revocations):
+                    ws.send_text(json.dumps({
+                        "type": "revocation",
+                        "statement": statement.to_dict()}))
             ws.send_text(json.dumps({"type": "done"}))
             while True:
                 try:
@@ -1525,6 +1657,20 @@ class VolunteerNode:
                         # post is also pushed to live subscribers.
                         if self.publish_status(post) != "invalid":
                             accepted_from_peer += 1
+                    elif kind == "revocation":
+                        received_revocations += 1
+                        if received_revocations > \
+                                MAX_WS_REVOCATIONS_PER_SESSION:
+                            break
+                        try:
+                            statement = RevocationStatement.from_dict(
+                                message["statement"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        # Verified at the door; not counted in the
+                        # "stored" ack, which counts posts. A newly
+                        # stored statement is pushed to subscribers.
+                        self.publish_revocation(statement)
                     elif kind == "subscribe":
                         if subscriber is None:
                             subscriber = self._subscribe_ws()

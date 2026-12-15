@@ -126,10 +126,16 @@ holds the key says so".
 - HTTP gossip replicates statements the same way it replicates tip
   profiles: list `/revocations`, fetch each author's statements,
   apply them oldest-`seq` first, keep only what verifies and
-  advances state. **WebSocket gossip does not carry revocation
-  statements yet** — the same limitation as tips and encrypted
-  posts; a WebSocket-only peer learns about a revocation on its next
-  HTTP round, or not at all if it never makes one.
+  advances state. **WebSocket gossip carries them too**
+  (2026-12-15): the `hello`/`have` lists include per-statement
+  summaries (`author`, `kind`, `seq`, `rid`), each side sends the
+  statements the other lacks or holds an older `seq` of (a late
+  commit still travels, so it can upgrade an uncommitted rotation),
+  a newly stored statement is pushed live to subscribers, and one
+  session is capped at 1,000 statements each way. A peer that
+  advertises no summaries (older version) is sent none, so the
+  exchange stays compatible both ways. Tips and encrypted posts
+  are still HTTP-gossip only.
 - The publication page (`GET /author/<hex>`) shows an escaped banner
   when the key is revoked or rotated: what happened, a link to the
   successor key's publication page when there is one, and whether
@@ -189,5 +195,4 @@ holds the key says so".
 - **No frontend yet.** The Python reference core, node routes,
   gossip, and the publication-page banner are implemented; the
   React reader/writer does not create, display, or follow revocation
-  statements yet. That is the follow-up, along with WebSocket gossip
-  carriage.
+  statements yet. That is the follow-up.

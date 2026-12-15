@@ -48,14 +48,30 @@ like one received over HTTP — a forged post is dropped, no matter who
 served it.
 
 ```
-client → server   {"type": "hello", "cids": ["cs1-…", …]}   # CIDs I hold
-server → client   {"type": "have", "cids": ["cs1-…", …]}    # CIDs it holds
+client → server   {"type": "hello", "cids": ["cs1-…", …],
+                   "revocations": [{author, kind, seq, rid}, …]}
+server → client   {"type": "have", "cids": ["cs1-…", …],
+                   "revocations": [{author, kind, seq, rid}, …]}
 server → client   {"type": "post", "post": {…}}             # each post I lack
+server → client   {"type": "revocation", "statement": {…}}  # each statement I lack
 server → client   {"type": "done"}
 client → server   {"type": "post", "post": {…}}             # each post it lacks
+client → server   {"type": "revocation", "statement": {…}}  # each statement it lacks
 client → server   {"type": "bye"}
 server → client   {"type": "stored", "new": N}              # posts it stored from me
 ```
+
+Key revocation/rotation statements ride the same session
+(2026-12-15): the summaries say which statements each side holds,
+each side sends what the other lacks or holds an older `seq` of,
+every statement is verified at the door like a post, and a newly
+stored statement is pushed live to subscribers — a stolen-key
+revocation does not wait for the next polling round. One session
+carries at most 1,000 statements each way; the `stored` count still
+counts posts only. A peer that advertises no `revocations` summaries
+(an older version) is sent no statements, and a client that receives
+none sends none, so old and new versions gossip as before. Tip
+profiles and encrypted envelopes are still HTTP-gossip only.
 
 The `stored` acknowledgement is what makes a finished sync mean
 something: without it, "sync returned" would not prove the peer
@@ -71,7 +87,9 @@ can add fields without breaking gossip with this one.
 After the sync exchange, a client may send `{"type": "subscribe"}`
 instead of `bye`. The session then stays open, and every post
 published to that node afterwards is pushed to the subscriber as a
-`{"type": "post", …}` message, the moment it is published — no
+`{"type": "post", …}` message (and every newly stored revocation
+statement as `{"type": "revocation", …}`), the moment it is
+published — no
 waiting for the next round. The subscriber keeps the connection
 alive; a quiet peer that never subscribes is dropped after 30 s so
 its thread is not held forever.

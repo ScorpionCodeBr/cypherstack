@@ -15,6 +15,7 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 import hashlib
 import json
 import socket
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -435,6 +436,101 @@ def test_http_gossip_replication_between_two_nodes(
     finally:
         source.stop()
         target.stop()
+
+
+def test_websocket_gossip_replication_both_directions(
+        tmp_path, author, successor):
+    # Revocation statements travel over WebSocket gossip too, in
+    # both directions of one session: the client sends what the
+    # server lacks and stores what the server sends.
+    a = VolunteerNode("a", tmp_path / "a", port=_free_port())
+    b = VolunteerNode("b", tmp_path / "b", port=_free_port())
+    a.serve()
+    b.serve()
+    try:
+        # A holds the commit; B holds only the (uncommitted) revoke.
+        assert a.publish_revocation(
+            create_commit_statement(author, successor, seq=1))
+        assert b.publish_revocation(
+            create_revoke_statement(author, successor, seq=2))
+        assert not b.revocation_status(author.public_key_hex).committed
+        # B syncs with A over ws://: B receives the commit (status
+        # upgrades to committed) and A receives the revoke.
+        b.sync_with_peer(f"ws://127.0.0.1:{a.port}")
+        for node in (a, b):
+            status = node.revocation_status(author.public_key_hex)
+            assert status.state == "rotated" and status.committed
+            assert len(node.get_revocation_statements(
+                author.public_key_hex)) == 2
+        # A second round is a no-op, not an error.
+        b.sync_with_peer(f"ws://127.0.0.1:{a.port}")
+        assert b.revocation_status(author.public_key_hex).committed
+    finally:
+        a.stop()
+        b.stop()
+
+
+def test_websocket_live_push_delivers_revocation(
+        tmp_path, author, successor):
+    # A statement published to a node reaches its live WebSocket
+    # subscribers at once, and a subscribing node stores it.
+    a = VolunteerNode("a", tmp_path / "a", port=_free_port())
+    b = VolunteerNode("b", tmp_path / "b", port=_free_port())
+    a.serve()
+    b.serve()
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=lambda: b.subscribe_to_peer(
+            f"ws://127.0.0.1:{a.port}", lambda post: None, stop),
+        daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.5)  # let the hello/have/done exchange finish
+        assert a.publish_revocation(
+            create_revoke_statement(author, successor, seq=1))
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if b.revocation_status(
+                    author.public_key_hex).state == "rotated":
+                break
+            time.sleep(0.1)
+        assert b.revocation_status(
+            author.public_key_hex).state == "rotated"
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        a.stop()
+        b.stop()
+
+
+def test_websocket_tampered_revocation_is_rejected(
+        tmp_path, author, successor):
+    # A statement altered after signing is refused at the door,
+    # exactly as over HTTP; malformed summaries never break gossip.
+    from cypherstack.websocket import client_connect
+    node = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    node.serve()
+    try:
+        tampered = create_revoke_statement(
+            author, successor, seq=1).to_dict()
+        tampered["seq"] = 9  # signature no longer matches
+        with client_connect(f"ws://127.0.0.1:{node.port}/gossip") as conn:
+            conn.send_text(json.dumps({
+                "type": "hello", "cids": [],
+                "revocations": [{"author": "junk"}, "nonsense",
+                                {"author": author.public_key_hex,
+                                 "kind": "revoke", "seq": True}]}))
+            conn.recv_text(timeout=5)  # have
+            conn.recv_text(timeout=5)  # done (nothing to send us)
+            conn.send_text(json.dumps(
+                {"type": "revocation", "statement": tampered}))
+            conn.send_text(json.dumps({"type": "bye"}))
+            ack = json.loads(conn.recv_text(timeout=5))
+            assert ack["type"] == "stored" and ack["new"] == 0
+        assert node.get_revocation_statements(
+            author.public_key_hex) == []
+    finally:
+        node.stop()
 
 
 def test_publication_banner_committed_and_uncommitted(

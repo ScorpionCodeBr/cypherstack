@@ -244,8 +244,14 @@ replicated — it is never on a node. See `docs/ENCRYPTED_POSTS.md`.
 
 Key revocation/rotation statements replicate over HTTP gossip the
 same way (list `/revocations`, fetch each author's statements, apply
-oldest-`seq` first, keep only what verifies and advances state);
-WebSocket gossip does not carry them yet. See `docs/REVOCATION.md`.
+oldest-`seq` first, keep only what verifies and advances state), and
+over WebSocket gossip: `hello`/`have` carry per-statement summaries,
+each side sends what the other lacks or holds an older `seq` of, and
+a newly stored statement is pushed live to subscribers. This
+carriage is a backward-compatible extension added after the v1
+freeze: the summaries are optional, a peer that advertises none is
+sent none, unknown fields and message types are ignored as the
+WebSocket exchange already requires, and no v1 format changed. See `docs/REVOCATION.md`.
 
 ## 8. Paid subscriptions (tips and encrypted posts implemented in v0.4; no paywall enforcement)
 

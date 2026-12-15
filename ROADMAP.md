@@ -197,8 +197,14 @@
   (convergence, propagation, partition behaviour under modelled
   conditions) and does not prove (real networks, hardware,
   adversaries, scale, adoption).
-- [ ] Protocol spec frozen at v1 with a compatibility guarantee for v1
-  posts.
+- [x] Protocol spec frozen at v1 with a compatibility guarantee for v1
+  posts. Frozen 2026-12-15 by maintainer decision (SPEC §9): hybrid
+  anti-spam protocol floor, author-signed retract tombstones, hybrid
+  reliable time with optional signed receipts, revocation as
+  implemented; future versions must still read and verify v1 posts,
+  breaking changes need a new major version. The internal adversarial
+  review + emulation substitute for an external review as the v1.0
+  gate (not an independent third-party review — recorded limit).
 - [ ] 100+ volunteer nodes across 20+ countries (measured by the
   signed peer directory, not by any central count).
 - [x] Reproducible builds and signed releases for the node and frontend.
@@ -275,9 +281,12 @@
   under `<data_dir>/revocations/` (newest commit + newest revoke per
   author, reload at startup), HTTP routes `POST /revocation`,
   `GET /author/<hex>/revocation`, `GET /revocations`, HTTP gossip
-  replication (WebSocket gossip does not carry revocation statements
-  yet), escaped revoked/rotated banner with successor link and
-  committed/uncommitted label on the publication page, 25 tests in
+  replication, and — since 2026-12-15 — WebSocket gossip carriage
+  (summaries in hello/have, each side sends what the other lacks or
+  holds an older `seq` of, live push to subscribers, 1,000-statement
+  session cap, older peers without summaries sent none), escaped
+  revoked/rotated banner with successor link and
+  committed/uncommitted label on the publication page, 28 tests in
   `tests/test_revocation.py`, see `docs/REVOCATION.md`. Posts from a
   revoked key are not refused or deleted — revocation is a queryable
   status, never a takedown. Honest limits stated in the doc: a thief

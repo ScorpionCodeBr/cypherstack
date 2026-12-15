@@ -249,14 +249,15 @@ def test_f3_fragmented_message_cannot_exceed_cap():
 
 def test_f3_subscriber_queue_bounded_and_duplicate_not_repushed(
         tmp_path, author):
-    # Quota disabled: this test floods one author on purpose to prove
-    # the subscriber queue bound (anti-spam quota is test_antispam.py).
+    # Author exempt from quota: this test floods one author on
+    # purpose to prove the subscriber queue bound (anti-spam quota
+    # is test_antispam.py). Since the spec v1 freeze the protocol
+    # floor clamps disabled/looser caps, so exemption — the operator
+    # trust decision the floor preserves — is the way to flood.
     node = VolunteerNode(
         "n", tmp_path / "n", port=_free_port(),
         admission_policy=AdmissionPolicy(
-            max_posts_per_author_per_hour=None,
-            max_posts_per_author_per_day=None,
-            max_new_authors_per_day=None))
+            exempt_authors=frozenset({author.public_key_hex})))
     subscriber = node._subscribe_ws()
     assert subscriber.maxsize == node_module.WS_SUBSCRIBER_QUEUE_SIZE
     post = Post.create(author, "Once", "only once")

@@ -14,8 +14,9 @@ different. It mirrors the post/tip trust model:
   form, and the signature is over that ID;
 - a node stores it **only after verification**, exactly like a post,
   and serves it at ``GET /author/<hex>/revocation``; statements
-  replicate over HTTP gossip like tip profiles do (see
-  ``docs/REVOCATION.md``). WebSocket gossip does not carry them yet.
+  replicate over HTTP gossip like tip profiles do, and over
+  WebSocket gossip (summaries in hello/have, live push to
+  subscribers; see ``docs/REVOCATION.md``).
 
 Two kinds of statement:
 
