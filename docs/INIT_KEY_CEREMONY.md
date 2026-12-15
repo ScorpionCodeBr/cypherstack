@@ -179,7 +179,7 @@ What happens:
   separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, uuencode/xxencode,
   base45, BinHex 4.0, yEnc, ROT13, ROT47, Atbash, UTF-7,
-  reversed, UTF-16 hex):
+  reversed, keyboard-shifted, UTF-16 hex):
   the hex pasted into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
   cannot read cannot be cleared and refuses the cut by name too.
@@ -338,7 +338,16 @@ What happens:
   same material reversed-encoded (written backwards, one
   ``rev`` from raw) refuses the same way, and the
   signing-side scan searches the same form of the release
-  key itself; innocent reversed prose still ships.
+  key itself; innocent reversed prose still ships. The
+  same material keyboard-shifted-encoded (typed with the
+  hands one key to the right or to the left on a QWERTY
+  keyboard, every character replaced by its neighbor on
+  the same row and shift layer) refuses the same way,
+  and the signing-side scan searches the same form of
+  the release key itself; innocent keyboard-shifted
+  prose still ships, other keyboard layouts are not
+  caught, and neither is a credential carrying a
+  character at the row end the hands shifted toward.
   The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

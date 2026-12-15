@@ -1075,8 +1075,8 @@ def _display_path(path: str) -> str:
     path that itself carries recognizable private-key/credential material
     (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85/base58/Crockford/Z85-encoded,
     byte-array-encoded, uuencode/xxencode, base45, BinHex,
-    yEnc-encoded or ROT13/ROT47/Atbash-encoded, escape-encoded or
-    Unicode-folded, is redacted at the match:
+    yEnc-encoded or ROT13/ROT47/Atbash/keyboard-shifted-encoded,
+    escape-encoded or Unicode-folded, is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
     redacted = _redact_encoded_credentials(
@@ -2058,6 +2058,38 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # matches nothing still ships. Honest limit: arbitrary
 # letter substitutions have no canonical form to search
 # and are not claimed; Atbash is the one with a name.
+#
+# Keyboard-shifted refuses too: the credential typed with
+# the hands one key to the right (or to the left) on a
+# QWERTY keyboard — the other forum-post, chat-log and
+# backup-note trick to slip past secret scanners, every
+# character replaced by its neighbor on the same row and
+# the same shift layer, so a ``ghp_`` token arrives as
+# ``hj[+...`` typed right-shifted or ``fgo)...`` typed
+# left-shifted and matched no pattern above either. One
+# mechanical unshift restores the raw credential, so each
+# window is also searched in both keyboard-shifted views
+# — whose encoded and escape-encoded runs decode in
+# turn, so a keyboard-shifted base64 value or
+# percent-escape refuses as well, and a base64 value that
+# decodes to a keyboard-shifted token, or an escaped or
+# fullwidth keyboard-shifted token, refuses from the
+# other side. Decoding is not itself a finding:
+# keyboard-shifted prose whose unshift matches nothing
+# still ships. Honest limits: the US QWERTY rows below
+# are the one canonical neighbor table searched — other
+# layouts (AZERTY, Dvorak, ABNT, ...) are not claimed —
+# and a character at the row end the hands shifted
+# toward (``=``, ``+``, ``\``, ``|``, ``'``, ``"``,
+# ``/`` or ``?`` rightward; `` ` ``, ``~``, ``q``,
+# ``Q``, ``a``, ``A``, ``z`` or ``Z`` leftward) has no
+# neighbor to be typed as, so a credential carrying one
+# cannot be recovered from its shifted form and is not
+# claimed. A typed character that cannot be a shift
+# result at all (a row start in the right-shifted view,
+# a row end in the left-shifted one) decodes to a space,
+# so it cannot join two halves the shifted text kept
+# apart.
 _ROT13_TABLE = bytes.maketrans(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
     b"NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
@@ -2069,6 +2101,31 @@ _ROT47_TABLE = bytes.maketrans(
 _ATBASH_TABLE = bytes.maketrans(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
     b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba",
+)
+# The US QWERTY rows, unshifted and shifted layers side
+# by side: a keyboard shift keeps the shift layer, so
+# ``_`` (shift-``-``) typed right-shifted is ``+``
+# (shift-``=``) and left-shifted is ``)`` (shift-``0``).
+# The decode tables map each typed character back to the
+# neighbor it was shifted from; the impossible typed
+# characters (see above) map to a space.
+_KEYBOARD_ROWS = (
+    b"`1234567890-=",
+    b"~!@#$%^&*()_+",
+    b"qwertyuiop[]\\",
+    b"QWERTYUIOP{}|",
+    b"asdfghjkl;'",
+    b'ASDFGHJKL:"',
+    b"zxcvbnm,./",
+    b"ZXCVBNM<>?",
+)
+_KEYBOARD_DECODE_RIGHT_SHIFTED_TABLE = bytes.maketrans(
+    b"".join(_KEYBOARD_ROWS),
+    b"".join(b" " + row[:-1] for row in _KEYBOARD_ROWS),
+)
+_KEYBOARD_DECODE_LEFT_SHIFTED_TABLE = bytes.maketrans(
+    b"".join(_KEYBOARD_ROWS),
+    b"".join(row[1:] + b" " for row in _KEYBOARD_ROWS),
 )
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
@@ -3210,12 +3267,13 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
         for decoded in _yenc_candidates(data)
     ):
         return True
-    # A base64 value that decodes to a ROT13, ROT47 or
-    # Atbash token is one substitution from raw the same
-    # way, and one that decodes to a reversed token one
-    # reversal. A substituted credential is printable text
-    # of at least the shortest pattern's length, so binary
-    # decodings pay nothing for the check.
+    # A base64 value that decodes to a ROT13, ROT47,
+    # Atbash or keyboard-shifted token is one substitution
+    # from raw the same way, and one that decodes to a
+    # reversed token one reversal. A substituted
+    # credential is printable text of at least the
+    # shortest pattern's length, so binary decodings pay
+    # nothing for the check.
     if (
         len(data) >= 20
         and _mostly_printable(data)
@@ -3223,6 +3281,9 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
             _rot13_carries_credential(data, depth + 1)
             or _rot47_carries_credential(data, depth + 1)
             or _atbash_carries_credential(data, depth + 1)
+            or _keyboard_shifted_carries_credential(
+                data, depth + 1
+            )
             or _reversed_carries_credential(data, depth + 1)
         )
     ):
@@ -3241,6 +3302,9 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
         or _rot13_carries_credential(view, depth + 1)
         or _rot47_carries_credential(view, depth + 1)
         or _atbash_carries_credential(view, depth + 1)
+        or _keyboard_shifted_carries_credential(
+            view, depth + 1
+        )
         or _reversed_carries_credential(view, 2)
         or any(
             _decoded_carries_credential(decoded, depth + 1)
@@ -3343,9 +3407,10 @@ def _escape_carries_credential(
         # Percent-escaped UTF-8 of a fullwidth token decodes to
         # the folded form, one more mechanical step from raw.
         or _unicode_folded_carries_credential(view, depth)
-        # An escaped ROT13/ROT47/Atbash token decodes to
-        # the substituted form, an escaped reversed token
-        # to the reversed form. The reversed check is
+        # An escaped ROT13/ROT47/Atbash or
+        # keyboard-shifted token decodes to the
+        # substituted form, an escaped reversed token to
+        # the reversed form. The reversed check is
         # pattern-only here: searching every escape region
         # backwards with its own encoded and escape views
         # multiplied the scan cost of large text files
@@ -3355,6 +3420,18 @@ def _escape_carries_credential(
         or _rot13_carries_credential(view, depth + 1)
         or _rot47_carries_credential(view, depth + 1)
         or _atbash_carries_credential(view, depth + 1)
+        # The keyboard-shifted check runs only on a
+        # top-level escape region: inside another
+        # substitution's escape view the unshifted
+        # gibberish of a minified bundle matches loose
+        # prefixed patterns by chance, and that triple
+        # composition is not claimed.
+        or (
+            depth == 0
+            and _keyboard_shifted_carries_credential(
+                view, depth + 1
+            )
+        )
         or _reversed_carries_credential(view, 2)
         for view in _escape_decoded_regions(window)
     )
@@ -3453,14 +3530,17 @@ def _unicode_folded_carries_credential(
     for view in _unicode_folded_regions(window):
         if _PRIVATE_KEY_BLOCK_RE.search(view):
             return True
-        # A fullwidth ROT13/ROT47/Atbash token folds to
-        # the substituted form, a fullwidth reversed token
-        # to the reversed form (pattern-only, as in the
-        # escape regions).
+        # A fullwidth ROT13/ROT47/Atbash or
+        # keyboard-shifted token folds to the substituted
+        # form, a fullwidth reversed token to the reversed
+        # form (pattern-only, as in the escape regions).
         if (
             _rot13_carries_credential(view, depth + 1)
             or _rot47_carries_credential(view, depth + 1)
             or _atbash_carries_credential(view, depth + 1)
+            or _keyboard_shifted_carries_credential(
+                view, depth + 1
+            )
             or _reversed_carries_credential(view, 2)
         ):
             return True
@@ -3499,6 +3579,23 @@ def _atbash_carries_credential(
     )
 
 
+def _keyboard_shifted_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
+    """True if a keyboard-shifted view of ``window`` carries one.
+
+    Both directions are searched: typed with the hands
+    one key right, decoded by the left-neighbor table,
+    and one key left, decoded by the right-neighbor
+    table (see the keyboard-shifted note above).
+    """
+    return _rotated_carries_credential(
+        window, depth, _KEYBOARD_DECODE_RIGHT_SHIFTED_TABLE
+    ) or _rotated_carries_credential(
+        window, depth, _KEYBOARD_DECODE_LEFT_SHIFTED_TABLE
+    )
+
+
 def _reversed_carries_credential(
     window: bytes, depth: int = 0
 ) -> bool:
@@ -3513,9 +3610,10 @@ def _reversed_carries_credential(
     decode in turn (a reversed base64 value, a reversed
     percent-escape), and its substituted views are
     pattern-searched, so a reversed ROT13/ROT47/Atbash
-    token refuses too; ``depth`` bounds the nesting the
-    same way as the substituted views, reversal being its
-    own inverse. In a binary window only the printable
+    or keyboard-shifted token refuses too; ``depth``
+    bounds the nesting the same way as the substituted
+    views, reversal being its own inverse. In a binary
+    window only the printable
     runs are pattern-searched, as with the substituted
     views: a reversed credential is itself such a run.
     """
@@ -3535,6 +3633,7 @@ def _reversed_carries_credential(
         or _rot13_carries_credential(view, 2)
         or _rot47_carries_credential(view, 2)
         or _atbash_carries_credential(view, 2)
+        or _keyboard_shifted_carries_credential(view, 2)
     )
 
 
@@ -3547,14 +3646,16 @@ def _rotated_carries_credential(
     """True if a rotated view of ``window`` carries a credential.
 
     The substituted view's encoded runs decode in turn (a
-    substituted base64 value), and for ROT13 and Atbash
-    its escape-encoded runs too (a substituted
-    percent-escape; the ROT47 view skips that search —
-    see the ROT47 note above), bounded by ``depth``:
-    ROT13, ROT47 and Atbash are each their own inverse,
-    so without the bound the view of the view would be
-    searched forever. Past the bound only the pattern
-    search runs, which is the substituted token itself.
+    substituted base64 value), and for ROT13, Atbash and
+    the keyboard-shifted views its escape-encoded runs
+    too (a substituted percent-escape; the ROT47 view
+    skips that search — see the ROT47 note above),
+    bounded by ``depth``: ROT13, ROT47 and Atbash are
+    each their own inverse and a keyboard unshift can be
+    applied again to its own view, so without the bound
+    the view of the view would be searched forever. Past
+    the bound only the pattern search runs, which is the
+    substituted token itself.
     """
     view = window.translate(table)
     if not _mostly_printable(view):
@@ -3612,6 +3713,15 @@ def _redact_atbash_credentials(data: bytes) -> bytes:
     )
 
 
+def _redact_keyboard_shifted_credentials(
+    data: bytes,
+) -> bytes:
+    """Replace keyboard-shifted runs that unshift to one."""
+    return _redact_rotated_credentials(
+        data, _keyboard_shifted_carries_credential
+    )
+
+
 def _redact_reversed_credentials(data: bytes) -> bytes:
     """Replace reversed runs that reverse to a credential."""
     return _redact_rotated_credentials(
@@ -3622,13 +3732,14 @@ def _redact_reversed_credentials(data: bytes) -> bytes:
 def _redact_rotated_credentials(data: bytes, carries) -> bytes:
     """Replace rotated runs that rotate to a credential.
 
-    The ROT13/ROT47/Atbash/reversed counterpart of
-    ``_redact_encoded_credentials``: a path named with a
-    substituted or reversed token must not be re-published
-    in the refusal report one step away from raw. Only a
-    run whose view actually carries a credential is
-    replaced, so an innocent substituted or reversed name
-    still prints as itself.
+    The ROT13/ROT47/Atbash/keyboard-shifted/reversed
+    counterpart of ``_redact_encoded_credentials``: a
+    path named with a substituted, keyboard-shifted or
+    reversed token must not be re-published in the
+    refusal report one step away from raw. Only a run
+    whose view actually carries a credential is replaced,
+    so an innocent substituted, keyboard-shifted or
+    reversed name still prints as itself.
     """
 
     def replace_run(match: re.Match[bytes]) -> bytes:
@@ -3885,14 +3996,21 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # run, and the report must not re-publish it in the
     # planted form. Reversed first of all: a reversed
     # token is also a candidate run in every older
-    # alphabet, substituted views included.
+    # alphabet, substituted and keyboard-shifted views
+    # included. Keyboard-shifted next, before UTF-7: a
+    # right-shifted token carries ``+`` where the raw
+    # token carries ``_``, so it is also a UTF-7-shaped
+    # run, and the report must not re-publish it in the
+    # planted form either.
     redacted = _redact_atbash_credentials(
         _redact_rot47_credentials(
             _redact_rot13_credentials(
                 _redact_uu_xx_credentials(
                     _redact_yenc_credentials(
                         _redact_utf7_credentials(
-                            _redact_reversed_credentials(data)
+                            _redact_keyboard_shifted_credentials(
+                                _redact_reversed_credentials(data)
+                            )
                         )
                     )
                 )
@@ -4089,6 +4207,8 @@ def _window_carries_credential_uncached(window: bytes) -> bool:
         return True
     if _atbash_carries_credential(window):
         return True
+    if _keyboard_shifted_carries_credential(window):
+        return True
     if _reversed_carries_credential(window):
         return True
     if window.count(b"\x00") < 16:
@@ -4100,6 +4220,7 @@ def _window_carries_credential_uncached(window: bytes) -> bool:
             or _rot13_carries_credential(view)
             or _rot47_carries_credential(view)
             or _atbash_carries_credential(view)
+            or _keyboard_shifted_carries_credential(view)
             or _reversed_carries_credential(view)
             or (
                 _mostly_printable(view)
@@ -4126,8 +4247,9 @@ def _carries_private_key_block(path: Path) -> bool:
     escape-encoded material in its escape-decoded view,
     Unicode-folded material in its folded view,
     ROT13/ROT47/Atbash-encoded material in its substituted
-    view, and reversed material in its reversed view (see
-    above). Raises ``OSError`` for an unreadable
+    view, keyboard-shifted material in its unshifted
+    views, and reversed material in its reversed view
+    (see above). Raises ``OSError`` for an unreadable
     file: a file that cannot be read cannot be cleared.
     """
     tail = b""
@@ -4158,6 +4280,7 @@ def _path_carries_private_key_material(path: str) -> bool:
         or _rot13_carries_credential(encoded)
         or _rot47_carries_credential(encoded)
         or _atbash_carries_credential(encoded)
+        or _keyboard_shifted_carries_credential(encoded)
         or _reversed_carries_credential(encoded)
     )
 
@@ -4481,7 +4604,10 @@ def private_key_leak_paths(
     hex, or an encoding of it, in the reversed alphabet),
     UTF-7 (the hex, or an encoding of it, in a shifted
     sequence from an old mail archive), reversed (the hex,
-    or an encoding of it, written backwards), UTF-16 hex,
+    or an encoding of it, written backwards),
+    keyboard-shifted (the hex, or an encoding of it,
+    typed with the hands one key right or left on a
+    QWERTY keyboard), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -4557,7 +4683,10 @@ def private_key_leak_paths(
     # function of the bytes and the state, so repeats
     # answer from the hash instead of re-searching.
     carries_cache: dict[
-        tuple[bytes, int, bool, bool, bool, bool], bool
+        tuple[
+            bytes, int, bool, bool, bool, bool, bool, bool
+        ],
+        bool,
     ] = {}
 
     def carries(
@@ -4567,6 +4696,8 @@ def private_key_leak_paths(
         rotated47: bool = False,
         atbashed: bool = False,
         reversed_: bool = False,
+        shifted_right: bool = False,
+        shifted_left: bool = False,
     ) -> bool:
         key = (
             hashlib.sha256(data).digest(),
@@ -4575,12 +4706,14 @@ def private_key_leak_paths(
             rotated47,
             atbashed,
             reversed_,
+            shifted_right,
+            shifted_left,
         )
         verdict = carries_cache.get(key)
         if verdict is None:
             verdict = carries_uncached(
                 data, depth, rotated13, rotated47, atbashed,
-                reversed_,
+                reversed_, shifted_right, shifted_left,
             )
             if len(carries_cache) >= 8192:
                 carries_cache.clear()
@@ -4594,6 +4727,8 @@ def private_key_leak_paths(
         rotated47: bool = False,
         atbashed: bool = False,
         reversed_: bool = False,
+        shifted_right: bool = False,
+        shifted_left: bool = False,
     ) -> bool:
         if (
             hex_pattern.search(data) is not None
@@ -4619,7 +4754,11 @@ def private_key_leak_paths(
         # second substitution would search the original
         # window again. The reversed view searches the
         # same way, once per chain: the hex written
-        # backwards, or a reversed encoding of it. The ROT47 view searches
+        # backwards, or a reversed encoding of it. The
+        # keyboard-shifted views search the same way, once
+        # per chain per direction: the hex typed with the
+        # hands one key right or left, or a
+        # keyboard-shifted encoding of it. The ROT47 view searches
         # the direct forms only (the hex, or an encoding of
         # the raw bytes, rotated): recursing into the soup
         # that view makes of ordinary text is the same
@@ -4630,56 +4769,64 @@ def private_key_leak_paths(
             any(
                 carries(
                     view, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for view in _escape_decoded_regions(data)
             )
             or any(
                 carries(
                     view, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for view in _unicode_folded_regions(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _byte_array_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _uu_xx_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _base45_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _binhex_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _yenc_candidates(data)
             )
             or any(
                 carries(
                     decoded, depth + 1, rotated13, rotated47,
-                    atbashed, reversed_,
+                    atbashed, reversed_, shifted_right,
+                    shifted_left,
                 )
                 for decoded in _utf7_candidates(data)
             )
@@ -4692,6 +4839,8 @@ def private_key_leak_paths(
                     rotated47,
                     atbashed,
                     reversed_,
+                    shifted_right,
+                    shifted_left,
                 )
             )
             or (
@@ -4703,6 +4852,8 @@ def private_key_leak_paths(
                     True,
                     atbashed,
                     reversed_,
+                    shifted_right,
+                    shifted_left,
                 )
             )
             or (
@@ -4714,6 +4865,8 @@ def private_key_leak_paths(
                     rotated47,
                     True,
                     reversed_,
+                    shifted_right,
+                    shifted_left,
                 )
             )
             or (
@@ -4724,6 +4877,38 @@ def private_key_leak_paths(
                     rotated13,
                     rotated47,
                     atbashed,
+                    True,
+                    shifted_right,
+                    shifted_left,
+                )
+            )
+            or (
+                not shifted_right
+                and carries(
+                    data.translate(
+                        _KEYBOARD_DECODE_RIGHT_SHIFTED_TABLE
+                    ),
+                    depth + 1,
+                    rotated13,
+                    rotated47,
+                    atbashed,
+                    reversed_,
+                    True,
+                    shifted_left,
+                )
+            )
+            or (
+                not shifted_left
+                and carries(
+                    data.translate(
+                        _KEYBOARD_DECODE_LEFT_SHIFTED_TABLE
+                    ),
+                    depth + 1,
+                    rotated13,
+                    rotated47,
+                    atbashed,
+                    reversed_,
+                    shifted_right,
                     True,
                 )
             )

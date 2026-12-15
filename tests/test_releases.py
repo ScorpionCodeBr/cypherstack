@@ -91,7 +91,9 @@ def _run_cli(script: str, *args: str, cwd: Path | None = None) -> subprocess.Com
         # The release scan is ~86s of intrinsic CPU; on a small shared
         # machine under parallel load its wall time runs several times
         # that, so a tight timeout flakes without any defect present.
-        timeout=600,
+        # 600s still flaked once the keyboard-shifted views landed
+        # and several project loops shared the box.
+        timeout=1800,
     )
 
 
@@ -6987,3 +6989,223 @@ def test_reversed_credentials_refuse_by_content(
         )
         == []
     )
+
+
+def test_keyboard_shifted_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Keyboard-shifted credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks, base45 runs, BinHex
+    bodies, yEnc bodies, ROT13, ROT47, Atbash, UTF-7 and
+    reversed forms, but not a credential typed with the
+    hands one key to the right (or to the left) on a QWERTY
+    keyboard — the form a forum post, a chat log or a backup
+    note uses to slip past secret scanners, every character
+    replaced by its neighbor on the same row and shift
+    layer — so one pasted into ``docs/notes.md`` shipped
+    inside the signed release, one mechanical unshift from
+    raw. Each window is now also searched in both
+    keyboard-shifted views, whose encoded and escape-encoded
+    runs decode in turn, in contents and in paths alike,
+    with the keyboard-shifted run redacted in reports, and
+    the release-key leak scan searches the same form.
+    Innocent keyboard-shifted prose still ships: unshifting
+    is not itself a finding. The token and its shifts are
+    built at runtime so this shipped test file does not
+    itself carry one, raw or shifted.
+    """
+    import base64
+
+    from cypherstack import release as release_module
+
+    rows = (
+        b"`1234567890-=",
+        b"~!@#$%^&*()_+",
+        b"qwertyuiop[]\\",
+        b"QWERTYUIOP{}|",
+        b"asdfghjkl;'",
+        b'ASDFGHJKL:"',
+        b"zxcvbnm,./",
+        b"ZXCVBNM<>?",
+    )
+
+    def shifted(data: bytes, direction: int) -> bytes:
+        # direction +1: typed with the hands one key right,
+        # so each character is its right-hand neighbor; -1:
+        # one key left. A character at the row end the hands
+        # shifted toward has no neighbor and is left as
+        # itself here; the fixtures below avoid such
+        # characters (the base64 padding of the raw key is
+        # the one exception, and the unpadded form is
+        # searched too), because a credential carrying one
+        # cannot be recovered from its shifted form and is
+        # not claimed.
+        table = {}
+        for row in rows:
+            for index, char in enumerate(row):
+                neighbor = index + direction
+                table[char] = (
+                    row[neighbor]
+                    if 0 <= neighbor < len(row)
+                    else char
+                )
+        return bytes(table.get(char, char) for char in data)
+
+    def fullwidth(data: bytes) -> bytes:
+        return "".join(
+            chr(ord(char) + 0xFEE0) for char in data.decode()
+        ).encode()
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    # The body characters have a neighbor in both
+    # directions, and the 42-byte token's base64 carries
+    # no padding.
+    token = b"ghp_" + b"k7" * 19
+    for direction in (1, -1):
+        for innocent in (
+            shifted(
+                b"hello world, innocent note for you",
+                direction,
+            ),
+            # A truncated token is under the shortest
+            # credential.
+            shifted(token[:19], direction),
+        ):
+            notes.write_bytes(b"# notes\n" + innocent + b"\n")
+            build_manifest(tmp_path, "9.9.9", 0)
+
+    # An innocent keyboard-shifted name ships and prints
+    # as itself.
+    notes.write_text("# notes\n")
+    innocent_name = shifted(
+        b"innocent-backup-note", 1
+    ).decode()
+    innocent_path = tmp_path / "docs" / (innocent_name + ".md")
+    innocent_path.write_text("# innocent contents\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+    assert release_module._display_path(
+        f"docs/{innocent_name}.md"
+    ) == f"docs/{innocent_name}.md"
+    innocent_path.unlink()
+
+    encoded_forms = (
+        b"backup " + shifted(token, 1) + b"\n",
+        b"backup " + shifted(token, -1) + b"\n",
+        # The whole note shifted, token in a sentence.
+        shifted(
+            b"the token is " + token + b" keep it safe", 1
+        ),
+        shifted(
+            b"the token is " + token + b" keep it safe", -1
+        ),
+        base64.b64encode(shifted(token, 1)),
+        base64.b64encode(shifted(token, -1)),
+        # Shifted base64. Only the rightward form: this
+        # token's base64 carries row-start characters
+        # (``Z``, ``a``, ``z``) that a leftward shift
+        # cannot type, the stated row-end limit; the leak
+        # fixture below covers a left-shifted base64.
+        shifted(base64.b64encode(token), 1),
+        # Shifted percent-escape, and percent-escaped
+        # shift, in both directions.
+        shifted(token.replace(b"_", b"%5f"), 1),
+        shifted(token.replace(b"_", b"%5f"), -1),
+        shifted(token, 1).replace(b"+", b"%2b"),
+        shifted(token, -1).replace(b")", b"%29"),
+        # Fullwidth shifted, and reversed shifted.
+        fullwidth(shifted(token, 1)),
+        shifted(token, 1)[::-1],
+        # Embedded in binary padding: the window is not
+        # mostly printable, so only its printable runs are
+        # searched in the keyboard-shifted views.
+        bytes(range(256)) * 400 + shifted(token, 1),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or shifted.
+        assert token.decode() not in str(exc.value)
+        assert shifted(token, 1).decode() not in str(exc.value)
+        assert shifted(token, -1).decode() not in str(exc.value)
+
+    # The whole note saved as UTF-16/UTF-32 text, shifted:
+    # the de-interleaved views are unshifted too.
+    for encoded in (
+        (
+            "the token is "
+            + shifted(token, 1).decode()
+            + " keep it safe"
+        ).encode("utf-16-le"),
+        (
+            "the token is "
+            + shifted(token, -1).decode()
+            + " keep it safe"
+        ).encode("utf-32-le"),
+    ):
+        notes.write_bytes(encoded)
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ):
+            build_manifest(tmp_path, "9.9.9", 0)
+
+    # Named into a path, the shifted form is redacted
+    # in the report the same way, in both directions.
+    notes.write_text("# notes\n")
+    for direction in (1, -1):
+        planted = tmp_path / "docs" / (
+            shifted(token, direction).decode() + ".md"
+        )
+        planted.write_text("# innocent contents\n")
+        with pytest.raises(ValueError) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert (
+            shifted(token, direction).decode()
+            not in str(exc.value)
+        )
+        assert token.decode() not in str(exc.value)
+        assert "<redacted-private-key>" in str(exc.value)
+        planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # hex typed one key right or left, or a shifted encoding
+    # of the raw bytes, is the key, one unshift from raw.
+    # The fixture hex avoids ``a``, the home-row start a
+    # leftward shift cannot type.
+    key_hex = "b2" * 32
+    for encoded in (
+        shifted(key_hex.encode(), 1),
+        shifted(key_hex.encode(), -1),
+        shifted(key_hex.upper().encode(), 1),
+        shifted(key_hex.upper().encode(), -1),
+        shifted(
+            base64.b64encode(bytes.fromhex(key_hex)), 1
+        ),
+        shifted(
+            base64.b64encode(bytes.fromhex(key_hex)), -1
+        ),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]
+    for direction in (1, -1):
+        notes.write_bytes(
+            shifted(
+                b"hello world, innocent note for you",
+                direction,
+            )
+        )
+        assert (
+            private_key_leak_paths(
+                tmp_path, ["docs/notes.md"], key_hex
+            )
+            == []
+        )

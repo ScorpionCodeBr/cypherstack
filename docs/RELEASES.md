@@ -447,6 +447,22 @@ contents and in paths, with the reversed run redacted in
 reports, and the signing-side scan searches the same
 form of the release key itself. Innocent reversed prose
 still ships. The same
+material keyboard-shifted-encoded — typed with the hands
+one key to the right (or to the left) on a QWERTY
+keyboard, every character replaced by its neighbor on
+the same row and shift layer, so its distinctive prefix
+arrives shifted, one mechanical unshift from raw —
+refuses the same way: each window is also searched in
+both keyboard-shifted views, whose encoded and
+escape-encoded runs decode in turn, in contents and in
+paths, with the keyboard-shifted run redacted in
+reports, and the signing-side scan searches the same
+form of the release key itself. Innocent
+keyboard-shifted prose still ships; other keyboard
+layouts (AZERTY, Dvorak, ABNT, ...) are not caught, and
+neither is a credential carrying a character at the row
+end the hands shifted toward, which has no neighbor to
+be typed as. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -517,7 +533,8 @@ included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
 uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-ROT47, Atbash, UTF-7, reversed, UTF-16 hex); a
+ROT47, Atbash, UTF-7, reversed, keyboard-shifted,
+UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan
