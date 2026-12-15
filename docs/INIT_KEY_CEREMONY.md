@@ -176,7 +176,7 @@ What happens:
   committed or shipped). Before signing, every file the release
   would ship — its name included — is also scanned for the
   private key itself (raw bytes, hex in any case with optional
-  separators between bytes or as a `0x` byte array, base64/base32
+  separators between bytes or as a `0x`/decimal byte array, base64/base32
   line-wrapped or not, base58/Crockford/Z85, UTF-16 hex): the hex pasted
   into an innocent `docs/notes.md` as a backup note refuses the
   cut naming the paths, never the key; a shipped file the scan
@@ -279,7 +279,14 @@ What happens:
   the characters that fold to ASCII are also searched in
   their NFKC-folded view, with the folded run redacted in
   reports; innocent folded text still ships. The same
-  material saved as UTF-16/UTF-32 text (a
+  material byte-array-encoded (a list of byte values from a
+  debugger, firmware dump or JS/Python REPL:
+  `bytes([103, 104, ...])`, `0x67, 0x68, ...`,
+  `String.fromCharCode(...)`, space-separated decimals, bare
+  comma-separated hex pairs) refuses the same way, and the
+  signing-side scan searches the same form of the release key
+  itself; innocent lookup tables and test vectors still ship.
+  The same material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB
   overlap, so a long credential crossing a read boundary is

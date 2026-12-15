@@ -330,7 +330,18 @@ searched in their NFKC-folded view, whose encoded and
 escape-encoded runs decode in turn, in contents and in paths,
 with the folded run redacted in reports. Innocent folded text
 still ships; homoglyphs with no compatibility decomposition
-do not fold and are not caught. The same
+do not fold and are not caught. The same material
+byte-array-encoded — a list of byte values copied out of a
+debugger, a firmware dump or a JS/Python REPL
+(`bytes([103, 104, 112, 95, ...])`, a C array of `0x67, 0x68,
+...`, `String.fromCharCode(...)`, space-separated decimals,
+bare comma-separated hex pairs) — refuses the same way: runs
+of at least 20 byte values are decoded (bare two-digit values
+read as both decimals and hex pairs) and searched with the
+same patterns, in contents and in paths, with the run redacted
+in reports, and the signing-side scan searches the same form
+of the release key itself. Innocent lookup tables and test
+vectors still ship. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -398,7 +409,7 @@ as a backup note) would ship inside the signed release, and
 collection checks names, links, and modes, not contents. So
 before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
-with optional separators between bytes or as a `0x` byte array,
+with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
 UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key

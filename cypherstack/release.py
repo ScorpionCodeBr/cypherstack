@@ -1056,7 +1056,8 @@ def _display_path(path: str) -> str:
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
     (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85/base58/Crockford/Z85-encoded,
-    escape-encoded or Unicode-folded, is redacted at the match:
+    byte-array-encoded, escape-encoded or Unicode-folded, is
+    redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
     redacted = _redact_encoded_credentials(
@@ -1903,6 +1904,22 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # decoding matches nothing still ships. Honest limit: a bare key
 # with no header or distinctive prefix, encoded or not, is not
 # caught.
+#
+# Byte arrays refuse too: a credential copied out of a debugger,
+# a firmware dump or a JS/Python REPL travels as a list of byte
+# values — ``bytes([103, 104, 112, 95, ...])``, a C array of
+# ``0x67, 0x68, ...``, ``String.fromCharCode(103, 104, ...)``, a
+# ``Uint8Array`` printout of space-separated decimals, or bare
+# comma-separated hex pairs. None of them matched a pattern
+# above either, and each is one mechanical decode from raw, so
+# a run of at least 20 byte values (the shortest credential
+# above) is decoded and searched the same way. A value over 255
+# (a length prefix, a neighbouring count) becomes a space in
+# the decoding, so it cannot hide the values after it, and a
+# run of bare two-digit values is read both as decimals and as
+# hex pairs, since the text alone does not say which. Decoding
+# is not itself a finding: an innocent lookup table, palette
+# or test vector whose decoding matches nothing still ships.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -2163,8 +2180,83 @@ def _z85_decodings(candidate: bytes):
                 yield start, start + end, decoded
 
 
+# A byte value as a dump writes it: ``0x`` hex, ``0o`` octal or
+# ``0b`` binary literals, a bare decimal, or a bare hex pair
+# (tried last, so a three-digit decimal wins over its first two
+# digits). Values are separated by commas/semicolons with any
+# surrounding whitespace, or by whitespace alone.
+_BYTE_VALUE = (
+    rb"(?:0[xX][0-9a-fA-F]{1,2}|0[oO][0-7]{1,3}"
+    rb"|0[bB][01]{1,8}|[0-9]{1,3}|[0-9a-fA-F]{2})"
+)
+_BYTE_ARRAY_RE = re.compile(
+    rb"(?<![0-9A-Za-z_])" + _BYTE_VALUE
+    + rb"(?:(?:[ \t]*[,;][ \t\r\n]*|[ \t\r\n]+)"
+    + _BYTE_VALUE + rb"){19,}"
+    + rb"(?:[ \t]*[,;])?(?![0-9A-Za-z_])"
+)
+
+
+def _byte_array_decodings(run: bytes):
+    """Decoded bytes of a byte-array run, both readings.
+
+    Prefixed literals read as written and bare decimals as
+    decimals; a run whose bare values are all two hex digits
+    is also read as hex pairs, since ``67, 68, 70, 5f`` does
+    not say which it is. A value over 255 becomes a space: it
+    is not a byte of the credential, and a space cannot join
+    the halves either side of it.
+    """
+    # Split on the separators rather than finding tokens: a
+    # bare hex pair like ``5f`` would otherwise tokenize as
+    # the decimal ``5`` with the ``f`` left over.
+    tokens = [
+        token
+        for token in re.split(rb"[ \t\r\n,;]+", run)
+        if token
+    ]
+    if len(tokens) < 20:
+        return
+
+    def decode(hex_pairs: bool) -> bytes:
+        values = []
+        for token in tokens:
+            lowered = token.lower()
+            if lowered.startswith(b"0x"):
+                value = int(token[2:], 16)
+            elif lowered.startswith(b"0o"):
+                value = int(token[2:], 8)
+            elif lowered.startswith(b"0b"):
+                value = int(token[2:], 2)
+            elif hex_pairs or not token.isdigit():
+                value = int(token, 16)
+            else:
+                value = int(token, 10)
+            values.append(value if value <= 255 else 32)
+        return bytes(values)
+
+    yield decode(False)
+    if all(
+        len(token) == 2
+        and not token.lower().startswith((b"0x", b"0o", b"0b"))
+        for token in tokens
+    ):
+        yield decode(True)
+
+
+def _byte_array_candidates(window: bytes):
+    """Decoded bytes of every byte-array run in ``window``."""
+    # A run needs separators; most windows have none to spare.
+    if b"," not in window and b";" not in window:
+        if sum(window.count(sep) for sep in b" \t\r\n") < 19:
+            return
+    for match in _BYTE_ARRAY_RE.finditer(window):
+        yield from _byte_array_decodings(match.group())
+
+
 def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
+    yield from _byte_array_candidates(window)
     for match in _B64_CANDIDATE_RE.finditer(window):
         decoded = _decode_base64_candidate(match.group())
         if decoded is not None:
@@ -2732,13 +2824,24 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
                 )
         return run
 
-    # The Z85/base58/Crockford runs go first: each is also a
-    # candidate run in an older alphabet (a base58 run is
-    # alphanumeric, a Z85 run is mostly ascii85 characters),
-    # and redacting the run that actually decodes to the
-    # credential keeps the report from re-publishing it in
-    # the form it was planted in.
-    redacted = _Z85_CANDIDATE_RE.sub(replace_z85, data)
+    def replace_byte_array(match: re.Match[bytes]) -> bytes:
+        if any(
+            _decoded_carries_credential(decoded, 0)
+            for decoded in _byte_array_decodings(match.group())
+        ):
+            return b"<redacted-private-key>"
+        return match.group()
+
+    # Byte-array runs go first: a bare-hex-pair run is also a
+    # candidate in older alphabets once its commas are read as
+    # separators, and redacting the run that actually decodes
+    # to the credential keeps the report from re-publishing it
+    # in the form it was planted in. The Z85/base58/Crockford
+    # runs follow for the same reason: each is also a candidate
+    # run in an older alphabet (a base58 run is alphanumeric, a
+    # Z85 run is mostly ascii85 characters).
+    redacted = _BYTE_ARRAY_RE.sub(replace_byte_array, data)
+    redacted = _Z85_CANDIDATE_RE.sub(replace_z85, redacted)
     redacted = _B58_CANDIDATE_RE.sub(replace_base58, redacted)
     for pattern in _CROCKFORD_CANDIDATE_RES:
         redacted = pattern.sub(replace_crockford, redacted)
@@ -3256,8 +3359,11 @@ def private_key_leak_paths(
     Encodings searched: the raw 32 bytes, hex in any case with
     optional whitespace/colon/dash/comma/dot/underscore separators
     between bytes and an optional ``0x`` per byte (the copy-paste,
-    wrapped-line, and C/JS byte-array forms), base64 (standard and
-    URL-safe, padded or not, line-wrapped or not), base32 and
+    wrapped-line, and C/JS byte-array forms), a byte array of
+    the raw bytes or of the hex char codes (decimal, ``0x`` /
+    ``0o`` / ``0b`` literals, or bare hex pairs — the
+    ``bytes([...])`` / ``Uint8Array`` printout form), base64
+    (standard and URL-safe, padded or not, line-wrapped or not), base32 and
     base32hex (padded or not), base85 and ascii85, base58,
     Crockford base32, and Z85, UTF-16 hex,
     and the escape-decoded view of each window
@@ -3341,14 +3447,23 @@ def private_key_leak_paths(
             return False
         # The escape-decoded and Unicode-folded views search in
         # turn, so a percent-escaped fullwidth hex and a
-        # fullwidth percent-escape both resolve; depth bounds
-        # the nesting.
-        return any(
-            carries(view, depth + 1)
-            for view in _escape_decoded_regions(data)
-        ) or any(
-            carries(view, depth + 1)
-            for view in _unicode_folded_regions(data)
+        # fullwidth percent-escape both resolve, and a byte
+        # array's decoding is searched the same way (the raw
+        # bytes as decimals, the hex as char codes); depth
+        # bounds the nesting.
+        return (
+            any(
+                carries(view, depth + 1)
+                for view in _escape_decoded_regions(data)
+            )
+            or any(
+                carries(view, depth + 1)
+                for view in _unicode_folded_regions(data)
+            )
+            or any(
+                carries(decoded, depth + 1)
+                for decoded in _byte_array_candidates(data)
+            )
         )
 
     root = Path(root)

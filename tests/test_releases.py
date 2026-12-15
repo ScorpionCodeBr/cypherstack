@@ -5718,3 +5718,132 @@ def test_modern_escape_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_byte_array_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Byte-array credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs and escape encodings, but
+    not the list-of-byte-values form a credential travels in
+    when copied out of a debugger, a firmware dump or a
+    JS/Python REPL — ``bytes([103, 104, 112, 95, ...])``, a C
+    array of ``0x67, 0x68, ...``, ``String.fromCharCode(...)``,
+    a ``Uint8Array`` printout of space-separated decimals, or
+    bare comma-separated hex pairs — so each pasted into
+    ``docs/notes.md`` matched no pattern and shipped inside
+    the signed release, one mechanical decode from raw. Runs
+    of at least 20 byte values now decode (bare two-digit
+    values read as both decimals and hex pairs) and are
+    searched the same way, in contents and in paths alike,
+    with the run redacted in reports, and the release-key
+    leak scan searches the same form. Innocent lookup tables,
+    palettes and number lists still ship: decoding is not
+    itself a finding. The token and its arrays are built at
+    runtime so this shipped test file does not itself carry
+    one, raw or as byte values.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"A1" * 18
+    for innocent in (
+        b"table = [" + b", ".join(
+            str(i * 7 % 256).encode() for i in range(64)
+        ) + b"]",
+        b"palette: " + b",".join(
+            b"%02x" % (i * 37 % 256) for i in range(32)
+        ),
+        b"counts " + b" ".join(
+            str(i).encode() for i in range(1, 40)
+        ),
+        # Nineteen values is under the shortest credential.
+        b",".join(str(char).encode() for char in token[:19]),
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    array_forms = (
+        b"bytes([" + b",".join(
+            str(char).encode() for char in token
+        ) + b"])",
+        b"{" + b", ".join(b"0x%02x" % char for char in token) + b"}",
+        b"[" + b",".join(
+            ("0o%o" % char).encode() for char in token
+        ) + b"]",
+        b"[" + b",".join(
+            ("0b" + format(char, "b")).encode() for char in token
+        ) + b"]",
+        b"String.fromCharCode(" + b",".join(
+            str(char).encode() for char in token
+        ) + b")",
+        b" ".join(str(char).encode() for char in token),
+        b"\n".join(str(char).encode() for char in token),
+        b",".join(b"%02x" % char for char in token),
+        # A length prefix over 255 cannot hide what follows.
+        b"[300," + b",".join(
+            str(char).encode() for char in token
+        ) + b"]",
+        base64.b64encode(
+            b",".join(str(char).encode() for char in token)
+        ),
+        b",".join(
+            str(char).encode()
+            for char in base64.b64encode(token)
+        ),
+    )
+    for array in array_forms:
+        notes.write_bytes(b"# backup\n" + array + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or as byte values.
+        assert token.decode() not in str(exc.value)
+        assert array.decode().strip() not in str(exc.value)
+
+    # Named into a path, the array forms refuse and are
+    # redacted in the report the same way; an innocent
+    # numbered name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    for array_name in (
+        ",".join(str(char) for char in token),
+        ",".join("%02x" % char for char in token),
+    ):
+        planted = tmp_path / "docs" / f"{array_name}.md"
+        planted.write_text("# innocent contents\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert array_name not in str(exc.value)
+        assert token.decode() not in str(exc.value)
+        planted.unlink()
+    (
+        tmp_path
+        / "docs"
+        / "table-1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20.md"
+    ).write_text("# notes\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the same form: the
+    # raw key bytes as decimals, or the hex as char codes,
+    # is the key, one decode from raw.
+    key_hex = "ab" * 32
+    for array in (
+        b"bytes([" + b",".join(
+            str(char).encode()
+            for char in bytes.fromhex(key_hex)
+        ) + b"])",
+        b",".join(
+            str(char).encode() for char in key_hex.encode()
+        ),
+    ):
+        notes.write_bytes(b"backup: " + array + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

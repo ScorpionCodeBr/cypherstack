@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 361 tests, all passing. **No independent security review has been
+has 362 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -162,7 +162,7 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   a collected directory (`--out .`, `--out docs`). Before signing,
   every file the manifest lists — its name included — is scanned
   for the private key itself (raw bytes, hex in any case with
-  optional separators between bytes or as a `0x` byte array,
+  optional separators between bytes or as a `0x`/decimal byte array,
   base64/base32 line-wrapped or not, base58/Crockford/Z85,
   UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
@@ -317,7 +317,17 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   runs decode in turn, in contents and in paths, with the
   folded run redacted in reports; innocent folded text still
   ships, and homoglyphs with no compatibility decomposition
-  do not fold and are not caught. The content
+  do not fold and are not caught. The same material
+  byte-array-encoded (a list of byte values from a debugger,
+  firmware dump or JS/Python REPL: `bytes([103, 104, ...])`,
+  `0x67, 0x68, ...`, `String.fromCharCode(...)`,
+  space-separated decimals, bare comma-separated hex pairs)
+  refuses the same way: runs of at least 20 byte values are
+  decoded (bare two-digit values read as both decimals and
+  hex pairs) and searched, in contents and in paths, with the
+  run redacted in reports, and the signing-side scan searches
+  the same form of the release key itself; innocent lookup
+  tables and test vectors still ship. The content
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
   database-URL password — crossing a read boundary is still
@@ -530,10 +540,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-361 figure assumes all three are present.
+362 figure assumes all three are present.
 
 ```sh
-# Full test suite (361 tests; takes about a minute)
+# Full test suite (362 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival

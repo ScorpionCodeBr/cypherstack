@@ -103,6 +103,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "base58/Crockford/Z85-encoded",
         "escape-encoded",
         "Unicode-folded",
+        "byte-array-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
