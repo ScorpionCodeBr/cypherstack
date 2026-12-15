@@ -106,12 +106,18 @@ def test_node_loads_verified_directory(maintainer):
 
 
 def test_node_skips_itself_when_listed(maintainer):
+    # A directory naming this node's own loopback address is refused
+    # whole (F7): directory peers must be public or .onion, so the
+    # node never adopts itself — or any internal address — from a
+    # third party's list. The operator may still add_peer a LAN
+    # address explicitly.
     with tempfile.TemporaryDirectory() as tmp:
         node = VolunteerNode("reader", Path(tmp) / "node", port=18797)
-        directory = PeerDirectory.create(
-            maintainer, [node.base_url, "http://other.example:8777"])
-        assert node.load_directory(directory) == 1
-        assert node.peers == ["http://other.example:8777"]
+        with pytest.raises(ValueError):
+            PeerDirectory.create(
+                maintainer, [node.base_url, "http://other.example:8777"])
+        assert node.add_peer(node.base_url) is False  # never itself
+        assert node.peers == []
 
 
 def test_node_rejects_forged_or_expired_directory(maintainer):

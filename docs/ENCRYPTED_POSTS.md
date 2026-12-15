@@ -53,7 +53,11 @@ wire format, proved byte-identical by `scripts/encrypted_check.py`.
 
 ## Rules
 
-- The title must not be empty; the body must not be empty.
+- The title must not be empty and is at most 300 characters; the
+  body must not be empty. Tags carry the post limits (at most 20
+  unique non-blank tags, each at most 64 characters): the
+  ciphertext cap alone once let a multi-megabyte envelope through
+  on title and tags.
 - `algorithm` must be exactly `xsalsa20-poly1305`. Any other value
   fails verification — a future algorithm needs a new envelope
   version, not a silent fallback.
@@ -61,7 +65,10 @@ wire format, proved byte-identical by `scripts/encrypted_check.py`.
   (24-byte nonce + 16-byte MAC) and at most 1 MiB — the same 1 MiB
   bound as the WebSocket gossip message limit. An encrypted post is
   a post, not a file transfer.
-- Tags are a list of strings; `created_at` is a non-negative integer.
+- `created_at` is an integer in the sane window (not negative, not
+  more than a day in the future), the author/signature/CID are
+  canonical lowercase hex, and the envelope has exactly the spec
+  fields — the same strict form as a post.
 - The key is shared as 64 lowercase hex characters (canonical) or
   as base64 of the 32 bytes; `parse_key` accepts both, ignores
   surrounding whitespace, and rejects anything else.

@@ -61,7 +61,11 @@ It mirrors the post's trust model:
 - **Newer wins**: a profile replaces the stored one for the same
   author only when its `updated_at` is strictly greater. An old
   profile replayed later never overwrites a newer one, and an equal
-  timestamp never replaces the stored profile.
+  timestamp never replaces the stored profile. `updated_at` must
+  also be sane (not negative, not more than a day in the future):
+  without that bound a profile dated in the year 2100 — from a
+  stolen key, say — would pin its payment addresses forever and
+  every honest later profile would be refused as older.
 
 ### Per-network checks
 

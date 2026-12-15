@@ -50,12 +50,24 @@ A post is a JSON document with exactly these fields:
 | ------------ | -------- | ------------------------------------------------ |
 | `version`    | integer  | Protocol version. `1` in v0.1.                   |
 | `author`     | string   | Author public key, lowercase hex (64 chars).     |
-| `title`      | string   | Non-empty.                                       |
-| `body`       | string   | Non-empty Markdown.                              |
-| `tags`       | string[] | Optional tags, lowercase recommended.            |
-| `created_at` | integer  | Unix timestamp, seconds.                         |
-| `cid`        | string   | Content ID, see §3.                              |
-| `signature`  | string   | Ed25519 signature, hex (128 chars), see §4.      |
+| `title`      | string   | Non-empty, at most 300 characters.               |
+| `body`       | string   | Non-empty Markdown, at most 256 KiB (UTF-8).     |
+| `tags`       | string[] | At most 20 unique non-blank tags, each at most 64 characters. |
+| `created_at` | integer  | Unix timestamp, seconds; not negative and not more than 1 day in the future at verification time. |
+| `cid`        | string   | Content ID (`cs1-` + 64 lowercase hex), see §3.  |
+| `signature`  | string   | Ed25519 signature, lowercase hex (128 chars), see §4. |
+
+Exactly these fields: a missing field, an unknown field, a
+`version` other than the integer `1`, a non-canonical (uppercase or
+spaced) author/signature, a coerced type (float/string timestamp),
+or a duplicate JSON key makes the document not a v1 post, and
+verification MUST refuse it. The size and time bounds are part of
+verification, not node policy: no node is asked to store, hash, or
+gossip an unbounded document, and a far-future post cannot pin
+itself to the top of every feed. A document dated more than a day
+ahead is refused for now and verifies once real time catches up.
+The same title/tag/time bounds apply to encrypted envelopes (§8)
+and tip profiles.
 
 ### 2.1 Canonical form
 
@@ -143,7 +155,7 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | POST   | `/encrypted-post` | Submit a signed encrypted envelope (v0.4). Stored only if it verifies; otherwise 400. See `docs/ENCRYPTED_POSTS.md`. |
 | GET    | `/encrypted/<cid>` | The signed envelope, or 404. |
 | GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |
-| POST   | `/sync`       | Trigger a gossip round with known peers.     |
+| POST   | `/sync`       | Trigger a gossip round with known peers. Rate-limited (cooldown; 429 inside it). |
 
 A node may run as a Tor onion service and gossip with `.onion` peers
 through a local Tor daemon (SOCKS5 proxy); see `docs/TOR.md`. The
@@ -169,7 +181,12 @@ post format does not change.
    see `docs/WEBSOCKET_GOSSIP.md`.
 3. For every CID it lacks, it fetches the post and stores it — only
    after verification (§4). A forged post from a malicious peer is
-   dropped at the door.
+   dropped at the door. Peer listings are untrusted input:
+   identifiers are validated for canonical form, deduplicated, and
+   capped before anything is fetched (a listing entry never becomes
+   an arbitrary path), and every response body is read with a byte
+   bound. Direct HTTP ingress is likewise size-capped and
+   rate-limited; these are local node-policy bounds.
 4. Rounds repeat on a timer (default 60 s). Convergence is fast:
    with content addressing, a round that finds nothing new is a no-op.
 
@@ -251,5 +268,7 @@ means an unreadable body forever.
 - Clients MUST verify every post before displaying it, even if it came
   from a "trusted" node — trust the signature, not the server.
 - Timestamps are author-asserted and untrusted; feeds sort by them but
-  MUST NOT treat them as proof of ordering or freshness.
+  MUST NOT treat them as proof of ordering or freshness. Verification
+  refuses negative or far-future (> 1 day) timestamps, and renderers
+  must not crash on an out-of-range date.
 - See `SECURITY.md` and `docs/ANONYMITY.md` for the full threat model.

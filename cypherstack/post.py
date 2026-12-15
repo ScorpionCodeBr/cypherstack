@@ -22,12 +22,23 @@ serialised with sorted keys and no whitespace. Two consequences follow:
    server: recompute the hash, compare it to the CID, check the signature
    against the author's public key. If any of it fails, the post is
    rejected. A node cannot silently edit a post it hosts.
+
+Verification is strict about *form*, not just cryptography (internal
+adversarial review 2026-12-15, F1/F8/F9): exactly the fields above,
+``version == 1``, the author key and signature in canonical lowercase
+hex, bounded title/body/tags, and a ``created_at`` that is neither
+negative nor absurdly in the future. Without the form checks the same
+key had several textual "identities" (uppercase, spaced hex) that
+evaded reader-side blocking, a post could be megabytes of tags, and a
+post dated in the year 33658 verified, pinned itself to the top of
+every feed, and crashed the pages that tried to render its date.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -35,6 +46,35 @@ from .identity import Identity
 
 VERSION = 1
 CID_PREFIX = "cs1-"
+
+#: Hard size limits (F1). A post is an essay, not a file transfer:
+#: these bounds are part of verification, so no node is ever asked to
+#: store, hash, index, or gossip an unbounded document. The same
+#: title/tag limits apply to encrypted envelopes (see encrypted.py).
+MAX_TITLE_CHARS = 300
+MAX_BODY_BYTES = 256 * 1024
+MAX_TAGS = 20
+MAX_TAG_CHARS = 64
+
+#: How far in the future an author-asserted timestamp may be before a
+#: document is refused (F8). One day absorbs honest clock skew and
+#: timezone confusion; it does not let a post (or a tip profile) pin
+#: itself to the top of a feed — or fix payment addresses — for years.
+#: A document dated further ahead is refused *for now*: gossip will
+#: offer it again, and it verifies once real time catches up.
+MAX_FUTURE_SKEW_SECONDS = 86_400
+
+_AUTHOR_RE = re.compile(r"^[0-9a-f]{64}$")
+_SIGNATURE_RE = re.compile(r"^[0-9a-f]{128}$")
+_CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
+
+#: The exact wire fields of a post (docs/SPEC.md §2). Anything else —
+#: a missing field, an extra field, a different version — is not a
+#: v1 post and is refused, never silently normalised.
+POST_FIELDS = frozenset({
+    "version", "author", "title", "body", "tags", "created_at",
+    "cid", "signature",
+})
 
 
 def canonical_bytes(payload: dict) -> bytes:
@@ -49,6 +89,100 @@ def compute_cid(payload: dict) -> str:
     return f"{CID_PREFIX}{digest}"
 
 
+# -- shared form validation (posts, envelopes, tips, directories) ----------
+
+def is_canonical_author(value: object) -> bool:
+    """True for an author key in canonical form: 64 lowercase hex."""
+    return isinstance(value, str) and _AUTHOR_RE.match(value) is not None
+
+
+def is_canonical_signature(value: object) -> bool:
+    """True for a signature in canonical form: 128 lowercase hex."""
+    return isinstance(value, str) and _SIGNATURE_RE.match(value) is not None
+
+
+def is_canonical_cid(value: object) -> bool:
+    """True for a post CID in canonical form: ``cs1-`` + 64 lowercase hex."""
+    return isinstance(value, str) and _CID_RE.match(value) is not None
+
+
+def normalize_author_hex(value: object) -> str | None:
+    """Canonical author hex for user/reader input, or None if invalid.
+
+    Readers paste keys with capitals or stray spaces; following or
+    blocking must land on the same identity the author publishes
+    under, so input is normalised (whitespace removed, lowercased)
+    and then required to be canonical. Documents on the wire get no
+    such leniency — see :func:`is_canonical_author`.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = "".join(value.split()).lower()
+    return cleaned if _AUTHOR_RE.match(cleaned) else None
+
+
+def is_sane_timestamp(value: object, now: int | None = None) -> bool:
+    """True for a real integer timestamp in [0, now + skew] (F8).
+
+    Booleans, floats, and numeric strings are not timestamps, however
+    coercible they look: accepting them made the wire form malleable
+    (F9). ``now`` is injectable so tests and the peer directory can
+    verify against a stated clock.
+    """
+    if not isinstance(value, int) or isinstance(value, bool):
+        return False
+    current = int(now if now is not None else time.time())
+    return 0 <= value <= current + MAX_FUTURE_SKEW_SECONDS
+
+
+def valid_title(title: object) -> bool:
+    return (isinstance(title, str) and bool(title.strip())
+            and len(title) <= MAX_TITLE_CHARS)
+
+
+def valid_tags(tags: object) -> bool:
+    """Bounded tag list: at most MAX_TAGS unique, non-blank, short tags."""
+    if not isinstance(tags, list) or len(tags) > MAX_TAGS:
+        return False
+    seen: set[str] = set()
+    for tag in tags:
+        if not isinstance(tag, str) or not tag.strip() \
+                or len(tag) > MAX_TAG_CHARS or tag in seen:
+            return False
+        seen.add(tag)
+    return True
+
+
+def check_exact_fields(data: dict, fields: frozenset, what: str) -> None:
+    """Raise ValueError unless ``data`` has exactly ``fields`` (F9)."""
+    keys = set(data)
+    if keys != fields:
+        missing = sorted(fields - keys)
+        extra = sorted(keys - fields)
+        raise ValueError(
+            f"{what} must have exactly the fields {sorted(fields)}"
+            + (f"; missing {missing}" if missing else "")
+            + (f"; unknown {extra}" if extra else ""))
+
+
+def loads_strict_json(raw: str) -> object:
+    """json.loads that refuses duplicate object keys (F9).
+
+    With plain ``json.loads`` a duplicated key silently keeps the
+    last value, so two parsers can disagree about which author or
+    timestamp a document carried. A signed document gets one reading.
+    """
+    def no_duplicates(pairs: list) -> dict:
+        obj: dict = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"duplicate JSON key: {key!r}")
+            obj[key] = value
+        return obj
+
+    return json.loads(raw, object_pairs_hook=no_duplicates)
+
+
 @dataclass
 class Post:
     """An immutable, signed publication."""
@@ -60,6 +194,7 @@ class Post:
     tags: list[str] = field(default_factory=list)
     signature: str = ""              # Ed25519 signature over the CID, hex
     cid: str = ""                    # cs1-<sha256>, computed at creation
+    version: int = VERSION           # wire version; only 1 verifies
 
     # -- creation -----------------------------------------------------------
     @classmethod
@@ -67,16 +202,30 @@ class Post:
                tags: list[str] | None = None,
                created_at: int | None = None) -> "Post":
         """Author a post and sign it locally. Nothing is sent anywhere."""
-        if not title.strip():
+        if not isinstance(title, str) or not title.strip():
             raise ValueError("title must not be empty")
-        if not body.strip():
+        if len(title.strip()) > MAX_TITLE_CHARS:
+            raise ValueError(f"title exceeds {MAX_TITLE_CHARS} characters")
+        if not isinstance(body, str) or not body.strip():
             raise ValueError("body must not be empty")
+        if len(body.encode("utf-8")) > MAX_BODY_BYTES:
+            raise ValueError(f"body exceeds {MAX_BODY_BYTES} bytes")
+        clean_tags = list(tags or [])
+        if not valid_tags(clean_tags):
+            raise ValueError(
+                f"tags must be at most {MAX_TAGS} unique non-blank "
+                f"strings of at most {MAX_TAG_CHARS} characters")
+        stamp = int(created_at if created_at is not None else time.time())
+        if not is_sane_timestamp(stamp):
+            raise ValueError(
+                "created_at must be a Unix timestamp not more than "
+                f"{MAX_FUTURE_SKEW_SECONDS} seconds in the future")
         post = cls(
             author=author.public_key_hex,
             title=title.strip(),
             body=body,
-            created_at=int(created_at if created_at is not None else time.time()),
-            tags=list(tags or []),
+            created_at=stamp,
+            tags=clean_tags,
         )
         payload = post._unsigned_payload()
         post.cid = compute_cid(payload)
@@ -86,7 +235,7 @@ class Post:
     # -- serialisation ------------------------------------------------------
     def _unsigned_payload(self) -> dict:
         return {
-            "version": VERSION,
+            "version": self.version,
             "author": self.author,
             "title": self.title,
             "body": self.body,
@@ -105,49 +254,63 @@ class Post:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Post":
-        """Rebuild a post from a dict. Does NOT verify it — call verify()."""
+        """Rebuild a post from a dict. Does NOT verify it — call verify().
+
+        The *form* is strict (F9): exactly the spec fields, real
+        types, no coercion. A float or string ``created_at``, a
+        ``version`` other than the integer 1, or an unknown field
+        raises ValueError here instead of being silently repaired.
+        """
         if not isinstance(data, dict):
             raise ValueError("post must be a JSON object")
+        check_exact_fields(data, POST_FIELDS, "post")
+        if not isinstance(data["created_at"], int) \
+                or isinstance(data["created_at"], bool):
+            raise ValueError("created_at must be an integer")
+        if not isinstance(data["tags"], list):
+            raise ValueError("tags must be a list")
         return cls(
             author=data["author"],
             title=data["title"],
             body=data["body"],
-            created_at=int(data["created_at"]),
-            tags=list(data.get("tags") or []),
-            signature=data.get("signature", ""),
-            cid=data.get("cid", ""),
+            created_at=data["created_at"],
+            tags=list(data["tags"]),
+            signature=data["signature"],
+            cid=data["cid"],
+            version=data["version"],
         )
 
     @classmethod
     def from_json(cls, raw: str) -> "Post":
-        return cls.from_dict(json.loads(raw))
+        return cls.from_dict(loads_strict_json(raw))
 
     # -- verification -------------------------------------------------------
-    def verify(self) -> bool:
-        """Full verification: hash matches CID, signature matches author.
+    def verify(self, now: int | None = None) -> bool:
+        """Full verification: canonical form, size and time bounds,
+        hash matches CID, signature matches author.
 
         Returns False for *any* failure: wrong hash, bad signature,
-        malformed keys. A node or reader must reject a post that fails.
+        malformed or non-canonical keys, oversized fields, a
+        timestamp outside the sane window. A node or reader must
+        reject a post that fails.
         """
-        if not isinstance(self.cid, str) or not self.cid \
-                or not isinstance(self.signature, str) \
-                or not self.signature:
+        if self.version != VERSION or isinstance(self.version, bool):
             return False
-        if not isinstance(self.author, str) \
-                or not isinstance(self.title, str) \
-                or not isinstance(self.body, str) \
-                or not isinstance(self.created_at, int) \
-                or isinstance(self.created_at, bool) \
-                or not isinstance(self.tags, list) \
-                or not all(isinstance(t, str) for t in self.tags):
+        if not is_canonical_cid(self.cid) \
+                or not is_canonical_signature(self.signature) \
+                or not is_canonical_author(self.author):
+            return False
+        if not valid_title(self.title) or not valid_tags(self.tags):
+            return False
+        if not isinstance(self.body, str) or not self.body.strip() \
+                or len(self.body.encode("utf-8")) > MAX_BODY_BYTES:
+            return False
+        if not is_sane_timestamp(self.created_at, now):
             return False
         if compute_cid(self._unsigned_payload()) != self.cid:
             return False  # content was altered after addressing
-        try:
-            author_key = bytes.fromhex(self.author)
-            signature = bytes.fromhex(self.signature)
-        except (ValueError, TypeError):
-            return False
+        author_key = bytes.fromhex(self.author)
+        signature = bytes.fromhex(self.signature)
         return Identity.verify(author_key, self.cid.encode("utf-8"), signature)
 
     @property

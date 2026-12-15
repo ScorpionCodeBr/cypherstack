@@ -19,9 +19,13 @@ Security notes, kept short because they matter:
   that receives an *unmasked* client frame treats it as a protocol
   error and closes the connection.
 - A single message larger than ``MAX_MESSAGE_BYTES`` (1 MiB) is
-  refused with close code 1009. Posts are small JSON documents; a
-  peer that tries to push a giant frame is either broken or hostile,
-  and either way the node does not need to hold it in memory.
+  refused with close code 1009 — counted across *all fragments* of
+  the message, not per frame (internal adversarial review
+  2026-12-15, F3: six 900 KB fragments reassembled into a 5.4 MB
+  message under a per-frame check). Posts are small JSON documents;
+  a peer that tries to push a giant message is either broken or
+  hostile, and either way the node does not need to hold it in
+  memory.
 - The transport proves nothing about a post. Every post received
   over a WebSocket still goes through ``store.put`` and is verified
   exactly like one received over HTTP — a forged post is dropped at
@@ -169,27 +173,51 @@ class WebSocketConnection:
         """
         self._sock.settimeout(timeout)
         fragments: list[bytes] = []
+        total = 0
         try:
             while True:
                 opcode, payload, fin = self._recv_frame()
-                if opcode == _OP_CLOSE:
-                    self.close()
-                    return None
-                if opcode == _OP_PING:
-                    self._send_frame(_OP_PONG, payload)
-                    continue
-                if opcode == _OP_PONG:
+                if opcode in (_OP_CLOSE, _OP_PING, _OP_PONG):
+                    # Control frames are never fragmented and carry at
+                    # most 125 bytes (RFC 6455 §5.5).
+                    if not fin or len(payload) > 125:
+                        self.close(CLOSE_PROTOCOL_ERROR)
+                        raise WebSocketError("malformed control frame")
+                    if opcode == _OP_CLOSE:
+                        self.close()
+                        return None
+                    if opcode == _OP_PING:
+                        self._send_frame(_OP_PONG, payload)
                     continue
                 if opcode == _OP_BINARY:
                     self.close(CLOSE_PROTOCOL_ERROR)
                     raise WebSocketError("binary frames are not accepted")
-                if opcode in (_OP_TEXT, _OP_CONTINUATION):
-                    fragments.append(payload)
-                    if fin:
-                        return b"".join(fragments).decode("utf-8")
-                    continue
-                self.close(CLOSE_PROTOCOL_ERROR)
-                raise WebSocketError(f"unknown opcode {opcode:#x}")
+                if opcode == _OP_TEXT:
+                    if fragments:
+                        self.close(CLOSE_PROTOCOL_ERROR)
+                        raise WebSocketError(
+                            "new message started before the previous "
+                            "fragmented message finished")
+                elif opcode == _OP_CONTINUATION:
+                    if not fragments:
+                        self.close(CLOSE_PROTOCOL_ERROR)
+                        raise WebSocketError(
+                            "continuation frame without a message")
+                else:
+                    self.close(CLOSE_PROTOCOL_ERROR)
+                    raise WebSocketError(f"unknown opcode {opcode:#x}")
+                total += len(payload)
+                if total > MAX_MESSAGE_BYTES:
+                    # The cap is on the reassembled message (F3), and
+                    # it is enforced before buffering the fragment
+                    # that crosses it.
+                    self.close(CLOSE_MESSAGE_TOO_BIG)
+                    raise WebSocketError(
+                        f"message exceeds the {MAX_MESSAGE_BYTES}-byte "
+                        "limit")
+                fragments.append(payload)
+                if fin:
+                    return b"".join(fragments).decode("utf-8")
         except socket.timeout:
             raise TimeoutError("timed out waiting for a WebSocket message")
         except UnicodeDecodeError as exc:

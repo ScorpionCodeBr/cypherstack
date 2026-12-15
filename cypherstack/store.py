@@ -35,6 +35,16 @@ The record fails closed: a ``denylist.json`` that exists but cannot be
 parsed raises instead of being silently ignored, because silently
 forgetting a deletion is exactly the failure this file exists to
 prevent. The operator fixes or removes the file by hand.
+
+Concurrency (internal adversarial review 2026-12-15, F4): the node
+server is multithreaded and deletion is an operator action, so
+``put`` racing ``deny`` is a real interleaving, not a theoretical
+one — a large post verified slowly, the operator denied it meanwhile,
+and the in-flight ``put`` then stored and served the deleted post
+until the next restart. Every mutation therefore runs under one
+lock, and ``put`` re-checks the refusal record *inside* that lock,
+immediately before writing: whichever of put/deny wins the lock, the
+denial is the final state.
 """
 
 from __future__ import annotations
@@ -42,9 +52,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 
-from .post import Post
+from .post import Post, normalize_author_hex
 from .search import SearchIndex
 
 #: Local deletion record, kept beside the post files. It does not match
@@ -69,6 +81,10 @@ class ContentStore:
         self.path.mkdir(parents=True, exist_ok=True)
         self._posts: dict[str, Post] = {}
         self._index = SearchIndex()
+        # One lock for every mutation and for reads that must see a
+        # consistent snapshot (F4). Re-entrant: prune/deny compose
+        # the helpers below while holding it.
+        self._lock = threading.RLock()
         # The deletion record loads first, so a denied/pruned post file
         # still sitting on disk (crash between recording the deletion
         # and unlinking, or a file copied back by hand) is never
@@ -141,28 +157,44 @@ class ContentStore:
             "denied": sorted(self._denied),
             "pruned": sorted(self._pruned),
         }
-        tmp = self.path / f"{DENYLIST_FILE}.tmp"
-        tmp.write_text(json.dumps(payload, sort_keys=True) + "\n",
-                       encoding="utf-8")
-        os.replace(tmp, self.path / DENYLIST_FILE)
+        # Unique tmp name: concurrent denies used to collide on the
+        # fixed "denylist.json.tmp" and raise FileNotFoundError from
+        # os.replace into the operator's face (F4, related).
+        fd, tmp_name = tempfile.mkstemp(
+            dir=self.path, prefix=f"{DENYLIST_FILE}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, sort_keys=True) + "\n")
+            os.replace(tmp_name, self.path / DENYLIST_FILE)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def refuses(self, cid: str) -> bool:
         """True if this node will not store ``cid``: the operator
         deleted it, or pruning removed it and no operator action has
         lifted that since."""
-        return cid in self._denied or cid in self._pruned
+        with self._lock:
+            return cid in self._denied or cid in self._pruned
 
     def is_denied(self, cid: str) -> bool:
-        return cid in self._denied
+        with self._lock:
+            return cid in self._denied
 
     def is_pruned(self, cid: str) -> bool:
-        return cid in self._pruned
+        with self._lock:
+            return cid in self._pruned
 
     def denied_cids(self) -> list[str]:
-        return sorted(self._denied)
+        with self._lock:
+            return sorted(self._denied)
 
     def pruned_cids(self) -> list[str]:
-        return sorted(self._pruned)
+        with self._lock:
+            return sorted(self._pruned)
 
     def _remove(self, cid: str) -> bool:
         """Drop a stored post from memory, index, and disk."""
@@ -186,71 +218,112 @@ class ContentStore:
         """
         if not is_valid_cid(cid):
             raise ValueError(f"not a post CID: {cid!r}")
-        newly = cid not in self._denied
-        self._denied.add(cid)
-        self._pruned.discard(cid)  # denied is the stronger record
-        self._save_denylist()
-        self._remove(cid)
-        return newly
+        with self._lock:
+            newly = cid not in self._denied
+            self._denied.add(cid)
+            self._pruned.discard(cid)  # denied is the stronger record
+            self._save_denylist()
+            self._remove(cid)
+            return newly
 
     def undeny(self, cid: str) -> bool:
         """Lift an operator deletion. The post is not re-fetched here;
         the next gossip round (or a direct publication) may store it
         again. Returns True if the CID was denied."""
-        if cid not in self._denied:
-            return False
-        self._denied.discard(cid)
-        self._save_denylist()
-        return True
+        with self._lock:
+            if cid not in self._denied:
+                return False
+            self._denied.discard(cid)
+            self._save_denylist()
+            return True
 
     def forget_pruned(self, cid: str) -> bool:
         """Lift the pruned memory for ``cid`` (operator action only),
         so gossip may fetch it again. Never lifts a denial. Returns
         True if the CID was remembered as pruned."""
-        if cid not in self._pruned:
-            return False
-        self._pruned.discard(cid)
-        self._save_denylist()
-        return True
+        with self._lock:
+            if cid not in self._pruned:
+                return False
+            self._pruned.discard(cid)
+            self._save_denylist()
+            return True
 
     # -- write --------------------------------------------------------------
+    def put_status(self, post: Post) -> str:
+        """Store a post; return "new", "present", "refused", or "invalid".
+
+        Verification (hashing a maximal post) runs *outside* the
+        lock so a slow verify does not stall the operator, but the
+        refusal check that decides the outcome runs again *inside*
+        the lock, immediately before the write (F4): a deny that
+        landed during verification wins, and the post is never
+        stored, indexed, or served — not even until restart.
+        """
+        if self.refuses(post.cid):
+            # Still verify, so callers that must not leak the refusal
+            # (the HTTP door, F5) can tell a valid-but-refused post
+            # from a forgery without a timing difference either.
+            return "refused" if post.verify() else "invalid"
+        if not post.verify():
+            return "invalid"
+        with self._lock:
+            if self.refuses(post.cid):
+                return "refused"
+            if post.cid in self._posts:
+                return "present"
+            self._file_for(post.cid).write_text(
+                post.to_json(), encoding="utf-8")
+            self._posts[post.cid] = post
+            self._index.add(post)
+            return "new"
+
     def put(self, post: Post) -> bool:
         """Store a post after verifying it. Returns False if rejected.
 
         Rejection reasons: the operator deleted this CID from this
         node, pruning removed it (see the module docstring), bad
         signature, hash/CID mismatch, malformed fields. A rejected
-        post is never written to disk. The local-policy check runs
-        first: a refused post is not even verified, let alone stored.
+        post is never written to disk. A post already stored returns
+        True — content addressing makes re-putting it a no-op.
         """
-        if self.refuses(post.cid):
-            return False
-        if not post.verify():
-            return False
-        if post.cid in self._posts:
-            return True  # already stored; content addressing makes this a no-op
-        self._posts[post.cid] = post
-        self._index.add(post)
-        self._file_for(post.cid).write_text(post.to_json(), encoding="utf-8")
-        return True
+        return self.put_status(post) in ("new", "present")
+
+    def put_new(self, post: Post) -> bool:
+        """Like :meth:`put`, but True only when newly stored.
+
+        Gossip accounting and live-push notification must use this:
+        counting or re-pushing a duplicate is how one valid post
+        amplified into unbounded subscriber traffic (F3).
+        """
+        return self.put_status(post) == "new"
 
     # -- read ---------------------------------------------------------------
     def get(self, cid: str) -> Post | None:
-        return self._posts.get(cid)
+        with self._lock:
+            return self._posts.get(cid)
 
     def has(self, cid: str) -> bool:
-        return cid in self._posts
+        with self._lock:
+            return cid in self._posts
 
     def all(self) -> list[Post]:
         """All stored posts, newest first."""
-        return sorted(self._posts.values(),
-                      key=lambda p: (p.created_at, p.cid), reverse=True)
+        with self._lock:
+            posts = list(self._posts.values())
+        return sorted(posts, key=lambda p: (p.created_at, p.cid),
+                      reverse=True)
 
     def by_author(self, author_pubkey_hex: str) -> list[Post]:
-        return [p for p in self.all() if p.author == author_pubkey_hex]
+        """This author's posts. Input is normalised (F9): an uppercase
+        or spaced spelling of the key finds the same publication."""
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is None:
+            return []
+        return [p for p in self.all() if p.author == author]
 
     def cids(self) -> set[str]:
-        return set(self._posts)
+        with self._lock:
+            return set(self._posts)
 
     def search(self, query: str, limit: int | None = None) -> list[Post]:
         """Full-text search over the posts held locally, best match first.
@@ -259,10 +332,12 @@ class ContentStore:
         a post this node never fetched cannot be found. See
         ``cypherstack/search.py`` and ``docs/SEARCH.md``.
         """
-        return self._index.search(query, limit)
+        with self._lock:
+            return self._index.search(query, limit)
 
     def __len__(self) -> int:
-        return len(self._posts)
+        with self._lock:
+            return len(self._posts)
 
     # -- storage pruning ------------------------------------------------------
     def disk_usage_bytes(self) -> int:
@@ -293,17 +368,18 @@ class ContentStore:
         """
         from .pruning import select_for_prune, write_archive
 
-        selected = select_for_prune(self.all(), policy, now)
-        if not selected:
-            return []
-        if archive_path is not None:
-            write_archive(selected, archive_path, now)
-        for post in selected:
-            if post.cid not in self._denied:
-                self._pruned.add(post.cid)
-        self._save_denylist()
-        pruned: list[str] = []
-        for post in selected:
-            self._remove(post.cid)
-            pruned.append(post.cid)
-        return pruned
+        with self._lock:
+            selected = select_for_prune(self.all(), policy, now)
+            if not selected:
+                return []
+            if archive_path is not None:
+                write_archive(selected, archive_path, now)
+            for post in selected:
+                if post.cid not in self._denied:
+                    self._pruned.add(post.cid)
+            self._save_denylist()
+            pruned: list[str] = []
+            for post in selected:
+                self._remove(post.cid)
+                pruned.append(post.cid)
+            return pruned

@@ -37,7 +37,15 @@ A directory is a JSON document:
   addresses are ordinary hosts here and pass unchanged.
 - Peer lists are sorted and deduplicated at creation; a directory that
   is not in canonical order fails verification.
-- A directory lists at most 1000 peers.
+- A directory lists at most 100 peers, is valid for at most 90 days,
+  and may only name **public or `.onion` hosts**: loopback, private
+  (RFC1918), link-local, and other non-global addresses are refused,
+  because adopting a directory makes the node dial its entries every
+  gossip round (SSRF/eclipse). An operator may still `add_peer` a
+  LAN address explicitly — the boundary is who chose the address.
+  A public hostname that *resolves* to a private address cannot be
+  judged without DNS and remains a residual risk. A node also caps
+  its total peer count and can `remove_peer` any adopted peer.
 
 ## Trust model
 
@@ -69,9 +77,11 @@ A directory fails verification if **any** of these hold:
 - the `directory_id` does not match the recomputed hash of the body
   (the list was altered after signing);
 - the signature does not verify against the maintainer's public key;
-- `valid_until` is not after `created_at`, or the directory has expired;
-- the peer list is empty, over 1000 entries, unsorted, or contains a
-  malformed URL.
+- `valid_until` is not after `created_at`, the validity exceeds
+  90 days, `created_at` is absurdly in the future, or the directory
+  has expired;
+- the peer list is empty, over 100 entries, unsorted, or contains a
+  malformed, credentialed, or non-public/non-`.onion` URL.
 
 A failing directory is rejected whole. A node never adopts half a
 directory.

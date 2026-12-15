@@ -26,8 +26,14 @@ import nacl from 'tweetnacl'
 import {
   canonicalBytes,
   fromHex,
+  hasExactKeys,
+  isCanonicalAuthor,
+  isCanonicalSignature,
+  isSaneTimestamp,
   sha256Hex,
   toHex,
+  validTags,
+  validTitle,
   type Identity,
 } from './crypto.js'
 
@@ -92,8 +98,7 @@ export function parseKey(text: string): Uint8Array {
   if (typeof text !== 'string') throw new Error('key must be text')
   const cleaned = text.trim()
   if (cleaned.length === 2 * KEY_BYTES) {
-    // fromHex coerces non-hex pairs to zero instead of throwing, so
-    // the alphabet is checked here first.
+    // The alphabet is checked here first so the error names the key.
     if (!/^[0-9a-fA-F]+$/.test(cleaned)) {
       throw new Error('key is not valid hex')
     }
@@ -188,8 +193,9 @@ export async function createEncryptedPost(
   createdAt?: number,
   nonce?: Uint8Array,
 ): Promise<{ post: EncryptedPost; key: Uint8Array }> {
-  if (!title.trim()) throw new Error('title must not be empty')
+  if (!validTitle(title.trim())) throw new Error('invalid title')
   if (!body.trim()) throw new Error('body must not be empty')
+  if (!validTags(tags)) throw new Error('invalid tags')
   const useKey = key ?? generateKey()
   if (useKey.length !== KEY_BYTES) throw new Error('key must be 32 bytes')
   const base = {
@@ -199,6 +205,9 @@ export async function createEncryptedPost(
     algorithm: ENCRYPTED_ALGORITHM,
     ciphertext: encryptBody(body, useKey, nonce),
     created_at: createdAt ?? Math.floor(Date.now() / 1000),
+  }
+  if (!isSaneTimestamp(base.created_at)) {
+    throw new Error('created_at out of range')
   }
   const cid = await computeEncryptedCid(unsignedEncryptedPayload(base))
   const secretKey = fromHex(identity.secretKeyHex)
@@ -211,19 +220,27 @@ export async function createEncryptedPost(
 
 export async function verifyEncryptedPost(post: EncryptedPost): Promise<boolean> {
   try {
-    if (!post.cid || !post.signature) return false
-    if (!post.cid.startsWith(ENCRYPTED_CID_PREFIX)) return false
+    if (!post || typeof post !== 'object') return false
+    if (
+      !hasExactKeys(post, [
+        'version', 'author', 'title', 'tags', 'algorithm',
+        'ciphertext', 'created_at', 'cid', 'signature',
+      ])
+    ) {
+      return false
+    }
+    if (post.version !== ENCRYPTED_VERSION) return false
+    if (!/^cs1-enc-[0-9a-f]{64}$/.test(post.cid)) return false
+    if (!isCanonicalAuthor(post.author)) return false
+    if (!isCanonicalSignature(post.signature)) return false
     if (post.algorithm !== ENCRYPTED_ALGORITHM) return false
-    if (typeof post.title !== 'string' || !post.title.trim()) return false
-    if (!Array.isArray(post.tags) || !post.tags.every((t) => typeof t === 'string')) return false
-    if (!Number.isInteger(post.created_at) || post.created_at < 0) return false
+    if (!validTitle(post.title)) return false
+    if (!validTags(post.tags)) return false
+    if (!isSaneTimestamp(post.created_at)) return false
     if (typeof post.ciphertext !== 'string' || !post.ciphertext) return false
     const sealed = decodeBase64(post.ciphertext)
     if (sealed.length > MAX_CIPHERTEXT_BYTES) return false
     if (sealed.length <= NONCE_BYTES + nacl.secretbox.overheadLength) return false
-    if (post.author.length !== 64) return false
-    fromHex(post.author)
-    fromHex(post.signature)
     const payload = unsignedEncryptedPayload({
       author: post.author,
       title: post.title,

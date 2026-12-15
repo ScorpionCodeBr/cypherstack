@@ -206,10 +206,12 @@ def test_pruned_posts_leave_the_search_index(author):
     with tempfile.TemporaryDirectory() as tmp:
         store = ContentStore(Path(tmp))
         old = _post(author, "Old mesh post", "mesh", created_at=1000)
-        new = _post(author, "New mesh post", "mesh", created_at=1_800_000_000)
+        # A past "new" post: far-future created_at no longer verifies
+        # (F8), so the fixture cannot live in 2027 any more.
+        new = _post(author, "New mesh post", "mesh", created_at=1_700_000_000)
         store.put(old)
         store.put(new)
         pruned = store.prune(PrunePolicy(max_age_seconds=100),
-                             now=1_800_000_000)
+                             now=1_700_000_000)
         assert pruned == [old.cid]
         assert store.search("mesh") == [new]

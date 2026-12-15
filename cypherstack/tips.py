@@ -42,14 +42,25 @@ list):
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import time
 from dataclasses import dataclass, field
 
 from .identity import Identity
-from .post import canonical_bytes
+from .post import (canonical_bytes, check_exact_fields,
+                   is_canonical_author, is_canonical_signature,
+                   is_sane_timestamp, loads_strict_json)
 
 VERSION = 1
 TID_PREFIX = "cs1-tip-"
+
+_TID_RE = re.compile(r"^cs1-tip-[0-9a-f]{64}$")
+
+#: Exact wire fields of a tip profile (F9).
+TIP_FIELDS = frozenset({
+    "version", "author", "addresses", "updated_at", "tid", "signature",
+})
 
 #: Maximum payment addresses in one profile. Tips are a short list, not
 #: a directory: an author with more destinations than this is either
@@ -226,6 +237,7 @@ class TipProfile:
     updated_at: int = 0              # Unix timestamp, seconds
     signature: str = ""              # Ed25519 signature over the TID, hex
     tid: str = ""                    # cs1-tip-<sha256>, computed at creation
+    version: int = VERSION           # wire version; only 1 verifies
 
     # -- creation -----------------------------------------------------------
     @classmethod
@@ -256,8 +268,10 @@ class TipProfile:
             normalised.append(item)
         validate_tip_addresses([item.to_dict() for item in normalised])
         stamp = int(updated_at if updated_at is not None else time.time())
-        if stamp < 0:
-            raise ValueError("updated_at must not be negative")
+        if not is_sane_timestamp(stamp):
+            # A far-future updated_at would pin these addresses
+            # forever: every honest later profile compares older (F7).
+            raise ValueError("updated_at is outside the sane window")
         profile = cls(author=author.public_key_hex,
                       addresses=normalised, updated_at=stamp)
         payload = profile._unsigned_payload()
@@ -268,7 +282,7 @@ class TipProfile:
     # -- serialisation ------------------------------------------------------
     def _unsigned_payload(self) -> dict:
         return {
-            "version": VERSION,
+            "version": self.version,
             "author": self.author,
             "addresses": [item.to_dict() for item in self.addresses],
             "updated_at": self.updated_at,
@@ -281,68 +295,80 @@ class TipProfile:
         return payload
 
     def to_json(self) -> str:
-        import json
         return json.dumps(self.to_dict(), sort_keys=True, ensure_ascii=False)
 
     @classmethod
     def from_dict(cls, data: dict) -> "TipProfile":
-        """Rebuild a profile from a dict. Does NOT verify it — call verify()."""
+        """Rebuild a profile from a dict. Does NOT verify — call verify().
+
+        Strict form (F9): exactly the profile fields, real types, no
+        coercion of ``updated_at``.
+        """
         if not isinstance(data, dict):
             raise ValueError("tip profile must be a JSON object")
+        check_exact_fields(data, TIP_FIELDS, "tip profile")
+        if not isinstance(data["updated_at"], int) \
+                or isinstance(data["updated_at"], bool):
+            raise ValueError("updated_at must be an integer")
+        if not isinstance(data["addresses"], list):
+            raise ValueError("addresses must be a list")
         addresses = []
         for entry in data["addresses"]:
             if not isinstance(entry, dict):
                 raise ValueError("each address must be an object")
+            if not {"network", "address"} <= set(entry) \
+                    or set(entry) - {"network", "address", "label"}:
+                raise ValueError("each address has exactly network, "
+                                 "address, and an optional label")
             addresses.append(TipAddress(
                 network=entry["network"], address=entry["address"],
                 label=entry.get("label")))
         return cls(
             author=data["author"],
             addresses=addresses,
-            updated_at=int(data["updated_at"]),
-            signature=data.get("signature", ""),
-            tid=data.get("tid", ""),
+            updated_at=data["updated_at"],
+            signature=data["signature"],
+            tid=data["tid"],
+            version=data["version"],
         )
 
     @classmethod
     def from_json(cls, raw: str) -> "TipProfile":
-        import json
-        return cls.from_dict(json.loads(raw))
+        return cls.from_dict(loads_strict_json(raw))
 
     # -- verification -------------------------------------------------------
-    def verify(self) -> bool:
-        """Full verification: addresses valid, hash matches TID, signature
-        matches the author key. Returns False for *any* failure.
+    def verify(self, now: int | None = None) -> bool:
+        """Full verification: canonical form, addresses valid, hash
+        matches TID, signature matches the author key, and
+        ``updated_at`` inside the sane window. Returns False for
+        *any* failure.
 
-        A node or reader must reject a profile that fails — same rule
-        as for posts. Note what this does NOT prove: that the author
-        controls the payment addresses (see the module docstring).
+        The time bound is load-bearing (F7): replacement is
+        newest-wins, so a profile dated in the year 2100 — from a
+        stolen key, say — would fix its payment addresses forever
+        and every honest later profile would be refused as older.
+        Refusing far-future profiles keeps recovery possible.
+
+        Note what this does NOT prove: that the author controls the
+        payment addresses (see the module docstring).
         """
-        if not isinstance(self.tid, str) or not self.tid \
-                or not isinstance(self.signature, str) \
-                or not self.signature:
+        if self.version != VERSION or isinstance(self.version, bool):
             return False
-        if not isinstance(self.author, str) or len(self.author) != 64:
+        if not isinstance(self.tid, str) or not _TID_RE.match(self.tid) \
+                or not is_canonical_signature(self.signature) \
+                or not is_canonical_author(self.author):
             return False
-        try:
-            bytes.fromhex(self.author)
-            bytes.fromhex(self.signature)
-        except (ValueError, TypeError):
+        if not is_sane_timestamp(self.updated_at, now):
             return False
         try:
             validate_tip_addresses(
                 [item.to_dict() for item in self.addresses])
         except (ValueError, TypeError, AttributeError):
             return False
-        if not isinstance(self.updated_at, int) or self.updated_at < 0:
-            return False
         if compute_tid(self._unsigned_payload()) != self.tid:
             return False  # content was altered after addressing
-        try:
-            author_key = bytes.fromhex(self.author)
-            signature = bytes.fromhex(self.signature)
-        except (ValueError, TypeError):
-            return False
+        author_key = bytes.fromhex(self.author)
+        signature = bytes.fromhex(self.signature)
         return Identity.verify(author_key, self.tid.encode("utf-8"),
                                signature)
 

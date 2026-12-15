@@ -30,9 +30,12 @@ deletion is an operator action on the machine (``delete_post``, or
 
 from __future__ import annotations
 
+import collections
 import json
+import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,13 +45,13 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 from .directory import PeerDirectory
-from .encrypted import EncryptedPost
-from .post import Post
+from .encrypted import EncryptedPost, is_valid_encrypted_cid
+from .post import Post, loads_strict_json, normalize_author_hex
 from .pruning import PrunePolicy
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
-from .store import ContentStore
+from .store import ContentStore, is_valid_cid
 from .tips import TipProfile
 from .tls import is_loopback_host, load_client_context, load_server_context
 from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
@@ -57,6 +60,53 @@ from .websocket import (WebSocketConnection, WebSocketError,
                         server_accept)
 
 DEFAULT_PORT = 8777
+
+# -- abuse bounds (internal adversarial review 2026-12-15, F1/F2/F3/F7) -----
+# Publishing is free and identities are free, so every ingress path is
+# bounded in size, count, and rate. These are local node policy, not
+# protocol consensus: a node that wants different numbers changes the
+# instance attributes, and no other node is affected.
+
+#: Largest request/response body for one post or envelope JSON. The
+#: document limits (post.py/encrypted.py) bound the content; this
+#: bounds the wire, including JSON escaping overhead.
+MAX_POST_JSON_BYTES = 2 * 1024 * 1024
+MAX_ENVELOPE_JSON_BYTES = 2 * 1024 * 1024
+MAX_TIPS_JSON_BYTES = 64 * 1024
+
+#: Largest peer listing (``/posts``, ``/tips``, ``/encrypted``) read
+#: in one sync round, and the most items fetched per category per
+#: round. A peer listing 300,000 duplicates used to stall gossip
+#: indefinitely; now the round is bounded and the next round
+#: continues where this one stopped (F2).
+MAX_LISTING_BYTES = 1024 * 1024
+MAX_SYNC_ITEMS = 1000
+
+#: Most posts accepted/sent in one WebSocket gossip session (F1/F3).
+MAX_WS_POSTS_PER_SESSION = 1000
+
+#: Live-push queue per WebSocket subscriber. A subscriber that never
+#: reads is dropped when its queue fills instead of accumulating the
+#: whole publication history in RAM (F3).
+WS_SUBSCRIBER_QUEUE_SIZE = 100
+
+#: Most peers a node will gossip with, however they were adopted (F7).
+MAX_NODE_PEERS = 100
+
+#: Direct HTTP ingress rate: posts/tips/envelopes accepted per window.
+#: Global, not per-IP — the node keeps no reader addresses to key on,
+#: by design. Gossip pulls are bounded by MAX_SYNC_ITEMS instead.
+INGRESS_LIMIT = 120
+INGRESS_WINDOW_SECONDS = 60.0
+
+#: Minimum seconds between unauthenticated ``POST /sync`` triggers.
+#: Anyone may ask a node to gossip, but not in a tight loop (F1).
+SYNC_COOLDOWN_SECONDS = 30.0
+
+#: Concurrent HTTP connections served; beyond this, new connections
+#: are refused instead of spawning unbounded threads (slowloris, F1).
+MAX_HTTP_CONNECTIONS = 64
+HTTP_TIMEOUT_SECONDS = 30
 
 
 def _str_list(value) -> list[str]:
@@ -72,17 +122,112 @@ def _str_list(value) -> list[str]:
 
 
 def _json_object(raw: str) -> dict | None:
-    """Parse peer JSON that must be an object; None for anything else."""
+    """Parse peer JSON that must be an object; None for anything else.
+
+    Duplicate keys are refused (F9): a peer message gets one reading.
+    """
     try:
-        data = json.loads(raw)
+        data = loads_strict_json(raw)
     except (ValueError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _read_limited(resp, limit: int) -> bytes:
+    """Read a peer response body, refusing anything over ``limit``.
+
+    ``resp.read()`` without a bound let a peer stream an unbounded
+    listing or post into memory (F2). Reading ``limit + 1`` detects
+    overflow without buffering the rest.
+    """
+    data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"peer response exceeds {limit} bytes")
+    return data
+
+
+def _validated_unique(items, is_valid, cap: int) -> list[str]:
+    """Peer-listed identifiers that are well-formed, deduplicated in
+    listing order, capped at ``cap`` (F2).
+
+    Nothing reaches a URL unless it passed ``is_valid``: a listing
+    entry like ``../../info`` is dropped here, never fetched.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        if item in seen or not is_valid(item):
+            continue
+        seen.add(item)
+        out.append(item)
+        if len(out) >= cap:
+            break
+    return out
+
+
+def _write_json_atomic(path: Path, text: str) -> None:
+    """Write a small JSON file atomically (unique tmp + rename), so
+    concurrent writers cannot collide or leave a torn file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 #: Sentinel distinguishing "recv timed out, nothing arrived" from
 #: "the peer closed the connection" (recv_text returns None) in the
 #: WebSocket gossip session loop.
 _WS_TIMEOUT = object()
+
+
+class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Threading HTTP server with a hard connection cap (F1).
+
+    Fifty partial requests used to pin fifty threads, and nothing
+    stopped five thousand: threads were unbounded and handlers had
+    no timeout (slowloris). Now at most MAX_HTTP_CONNECTIONS handler
+    threads exist, excess connections are refused at accept time,
+    and handler errors are reported by type only — never with the
+    reader's address, which the default traceback prints (F8/F12).
+    """
+
+    daemon_threads = True
+    max_connections = MAX_HTTP_CONNECTIONS
+
+    def __init__(self, *args, **kwargs):
+        self._connection_slots = threading.BoundedSemaphore(
+            self.max_connections)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
+    def handle_error(self, request, client_address):
+        # No traceback, no client address: a handler bug must not
+        # become a reader log (see docs/ANONYMITY.md).
+        print("request handler error (details suppressed)",
+              file=sys.stderr)
 
 
 class VolunteerNode:
@@ -144,6 +289,17 @@ class VolunteerNode:
         # never accumulates posts forever.
         self._ws_subscribers: set[queue.Queue] = set()
         self._ws_lock = threading.Lock()
+        # Guards tips/encrypted/peers check-then-write sequences.
+        self._state_lock = threading.RLock()
+        # Direct-ingress rate limit (global sliding window, F1).
+        self.ingress_limit = INGRESS_LIMIT
+        self.ingress_window_seconds = INGRESS_WINDOW_SECONDS
+        self._ingress_events: collections.deque = collections.deque()
+        self._ingress_lock = threading.Lock()
+        # Unauthenticated /sync trigger: cooldown + single flight (F1).
+        self.sync_cooldown_seconds = SYNC_COOLDOWN_SECONDS
+        self._last_sync_trigger = 0.0
+        self._sync_trigger_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -194,14 +350,25 @@ class VolunteerNode:
     def publish(self, post: Post) -> bool:
         """Accept a post into this node (verified at the store door).
 
-        A post that is newly stored is also pushed to every live
-        WebSocket subscriber, so a subscribed peer learns about it
-        immediately instead of on its next gossip round.
+        Returns True when the post is stored here afterwards (newly
+        or already), False when it was refused or invalid. Only a
+        *newly* stored post is pushed to live WebSocket subscribers:
+        re-publishing a known post must not re-push it to everyone
+        (F3 — one valid post was an unbounded amplifier).
         """
-        stored = self.store.put(post)
-        if stored:
+        return self.publish_status(post) in ("new", "present")
+
+    def publish_status(self, post: Post) -> str:
+        """Publish and report "new"/"present"/"refused"/"invalid".
+
+        The HTTP door uses this to answer a valid-but-refused post
+        exactly like a stored one, so the response cannot be used as
+        a denylist oracle (F5); local callers may still distinguish.
+        """
+        status = self.store.put_status(post)
+        if status == "new":
             self._notify_ws_subscribers(post)
-        return stored
+        return status
 
     def _notify_ws_subscribers(self, post: Post) -> None:
         """Hand a newly stored post to every live WebSocket subscriber."""
@@ -212,14 +379,24 @@ class VolunteerNode:
             try:
                 subscriber.put_nowait(payload)
             except queue.Full:
-                # A subscriber that never reads is dropped by its own
-                # session thread when the send fails; never block a
-                # publish on a slow reader.
-                pass
+                # A subscriber that never reads is dropped, not
+                # buffered forever (F3): unregister it and leave a
+                # sentinel so its session thread closes cleanly.
+                with self._ws_lock:
+                    self._ws_subscribers.discard(subscriber)
+                try:
+                    subscriber.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    subscriber.put_nowait(None)
+                except queue.Full:
+                    pass
 
     def _subscribe_ws(self) -> queue.Queue:
-        """Register a queue to receive newly published posts. Returns it."""
-        subscriber: queue.Queue = queue.Queue()
+        """Register a bounded queue for newly published posts."""
+        subscriber: queue.Queue = queue.Queue(
+            maxsize=WS_SUBSCRIBER_QUEUE_SIZE)
         with self._ws_lock:
             self._ws_subscribers.add(subscriber)
         return subscriber
@@ -227,6 +404,18 @@ class VolunteerNode:
     def _unsubscribe_ws(self, subscriber: queue.Queue) -> None:
         with self._ws_lock:
             self._ws_subscribers.discard(subscriber)
+
+    def _allow_ingress(self) -> bool:
+        """Global sliding-window rate limit for direct HTTP ingress."""
+        now = time.monotonic()
+        with self._ingress_lock:
+            while self._ingress_events and \
+                    self._ingress_events[0] <= now - self.ingress_window_seconds:
+                self._ingress_events.popleft()
+            if len(self._ingress_events) >= self.ingress_limit:
+                return False
+            self._ingress_events.append(now)
+            return True
 
     def get_post(self, cid: str) -> Post | None:
         return self.store.get(cid)
@@ -251,7 +440,10 @@ class VolunteerNode:
                 profile = TipProfile.from_json(
                     file.read_text(encoding="utf-8"))
                 if profile.verify():
-                    self._tips[profile.author] = profile
+                    existing = self._tips.get(profile.author)
+                    if existing is None or \
+                            profile.updated_at > existing.updated_at:
+                        self._tips[profile.author] = profile
             except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue
 
@@ -266,21 +458,28 @@ class VolunteerNode:
         """
         if not profile.verify():
             return False
-        existing = self._tips.get(profile.author)
-        if existing is not None and profile.updated_at <= existing.updated_at:
-            return False
-        self._tips[profile.author] = profile
-        self._tips_dir.mkdir(parents=True, exist_ok=True)
-        (self._tips_dir / f"{profile.author}.json").write_text(
-            profile.to_json(), encoding="utf-8")
-        return True
+        with self._state_lock:
+            existing = self._tips.get(profile.author)
+            if existing is not None and \
+                    profile.updated_at <= existing.updated_at:
+                return False
+            _write_json_atomic(
+                self._tips_dir / f"{profile.author}.json",
+                profile.to_json())
+            self._tips[profile.author] = profile
+            return True
 
     def get_tips(self, author_pubkey_hex: str) -> TipProfile | None:
-        return self._tips.get(author_pubkey_hex)
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is None:
+            return None
+        with self._state_lock:
+            return self._tips.get(author)
 
     def tip_authors(self) -> list[str]:
         """Author keys with a tip profile on this node, sorted."""
-        return sorted(self._tips)
+        with self._state_lock:
+            return sorted(self._tips)
 
     # -- encrypted posts (v0.4) ----------------------------------------------
     def _load_encrypted(self) -> None:
@@ -310,28 +509,35 @@ class VolunteerNode:
         """
         if not post.verify():
             return False
-        if post.cid in self._encrypted:
-            return True  # already stored; content addressing makes this a no-op
-        self._encrypted[post.cid] = post
-        self._encrypted_dir.mkdir(parents=True, exist_ok=True)
-        (self._encrypted_dir / f"{post.cid}.json").write_text(
-            post.to_json(), encoding="utf-8")
-        return True
+        with self._state_lock:
+            if post.cid in self._encrypted:
+                return True  # already stored; addressing makes it a no-op
+            _write_json_atomic(
+                self._encrypted_dir / f"{post.cid}.json", post.to_json())
+            self._encrypted[post.cid] = post
+            return True
 
     def get_encrypted(self, cid: str) -> EncryptedPost | None:
-        return self._encrypted.get(cid)
+        with self._state_lock:
+            return self._encrypted.get(cid)
 
     def encrypted_cids(self) -> list[str]:
         """CIDs of the encrypted envelopes on this node, sorted."""
-        return sorted(self._encrypted)
+        with self._state_lock:
+            return sorted(self._encrypted)
 
     def encrypted_count(self) -> int:
-        return len(self._encrypted)
+        with self._state_lock:
+            return len(self._encrypted)
 
     def encrypted_by_author(self, author_pubkey_hex: str) -> list[EncryptedPost]:
         """This author's encrypted envelopes, newest first."""
-        posts = [p for p in self._encrypted.values()
-                 if p.author == author_pubkey_hex]
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is None:
+            return []
+        with self._state_lock:
+            posts = [p for p in self._encrypted.values()
+                     if p.author == author]
         return sorted(posts, key=lambda p: (p.created_at, p.cid),
                       reverse=True)
 
@@ -370,27 +576,59 @@ class VolunteerNode:
         return self.store.undeny(cid)
 
     # -- peers & gossip ------------------------------------------------------
-    def add_peer(self, base_url: str) -> None:
+    def add_peer(self, base_url: str) -> bool:
+        """Add an operator-chosen peer. Returns True when added.
+
+        The operator may explicitly add a LAN/loopback peer — that is
+        their choice on their network. (Peers adopted from a signed
+        directory are held to public/.onion hosts instead; see
+        directory.py.) The total is capped (F7) so no adoption path
+        can make every gossip round dial an unbounded fleet.
+        """
         base_url = base_url.rstrip("/")
-        if base_url not in self.peers and base_url != self.base_url:
+        with self._state_lock:
+            if base_url in self.peers or base_url == self.base_url:
+                return False
+            if len(self.peers) >= MAX_NODE_PEERS:
+                return False
             self.peers.append(base_url)
+            return True
+
+    def remove_peer(self, base_url: str) -> bool:
+        """Remove a peer. Returns True when it was present.
+
+        There was no way to un-adopt a peer (F7): a directory that
+        turned hostile, or a peer that turned censor, was permanent
+        for the life of the process.
+        """
+        base_url = base_url.rstrip("/")
+        with self._state_lock:
+            if base_url not in self.peers:
+                return False
+            self.peers.remove(base_url)
+            return True
 
     def load_directory(self, directory: PeerDirectory,
                        now: int | None = None) -> int:
         """Adopt the peers from a signed directory. Returns peers added.
 
-        The directory is verified first (signature, expiry, well-formed
-        URLs); a directory that fails verification adds nothing. Trust
-        in the *maintainer* is the operator's decision — this method
-        only checks that the list really came from them, unaltered.
+        The directory is verified first (signature, expiry, validity
+        cap, well-formed public/.onion URLs, peer cap); a directory
+        that fails verification adds nothing. Trust in the
+        *maintainer* is the operator's decision — this method only
+        checks that the list really came from them, unaltered.
+        Adoption also stops at the node's total peer cap.
         """
         if not directory.verify(now):
             return 0
         added = 0
-        for peer in directory.peer_urls:
-            if peer not in self.peers and peer != self.base_url:
-                self.peers.append(peer)
-                added += 1
+        with self._state_lock:
+            for peer in directory.peer_urls:
+                if len(self.peers) >= MAX_NODE_PEERS:
+                    break
+                if peer not in self.peers and peer != self.base_url:
+                    self.peers.append(peer)
+                    added += 1
         return added
 
     def load_directory_json(self, raw: str, now: int | None = None) -> int:
@@ -415,33 +653,54 @@ class VolunteerNode:
         ``https://`` peers use the older request-per-post sync. Any
         other scheme, or any failure, syncs nothing — a peer that
         cannot be reached is skipped, never trusted.
+
+        Everything the peer lists is untrusted (F2): identifiers are
+        validated for canonical form, deduplicated, and capped
+        *before* anything is fetched, so a listing entry can never
+        become an arbitrary path on the peer's host, and duplicates
+        cannot stall the round. Every response body is read with a
+        byte bound. At most MAX_SYNC_ITEMS per category move per
+        round; the next round continues.
         """
         scheme = urlparse(peer_url).scheme.lower()
         if scheme in ("ws", "wss"):
             return self.sync_with_peer_ws(peer_url)
         if scheme not in ("http", "https"):
             return 0
+        peer = peer_url.rstrip("/")
         try:
-            with self._open(f"{peer_url.rstrip('/')}/posts", timeout=10) as resp:
-                listing = _json_object(resp.read().decode("utf-8"))
+            with self._open(f"{peer}/posts", timeout=10) as resp:
+                listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             return 0
         if listing is None:
             return 0  # a peer speaking nonsense is skipped, never trusted
         new = 0
-        for cid in _str_list(listing.get("cids")):
+        cids = _validated_unique(
+            _str_list(listing.get("cids")), is_valid_cid,
+            MAX_LISTING_BYTES // 64)
+        fetched = 0
+        for cid in cids:
+            if fetched >= MAX_SYNC_ITEMS:
+                break
             if self.store.has(cid) or self.store.refuses(cid):
                 # Deleted or pruned here: do not even download it.
                 # A node that deleted a post under a legal order must
                 # not fetch a fresh copy every gossip round.
                 continue
+            fetched += 1
             try:
-                with self._open(f"{peer_url.rstrip('/')}/post/{cid}", timeout=10) as resp:
-                    post = Post.from_json(resp.read().decode("utf-8"))
+                with self._open(f"{peer}/post/{cid}", timeout=10) as resp:
+                    post = Post.from_json(
+                        _read_limited(resp, MAX_POST_JSON_BYTES)
+                        .decode("utf-8"))
             except (URLError, OSError, ValueError, KeyError, TypeError,
                     json.JSONDecodeError):
                 continue
-            if self.store.put(post):
+            if post.cid != cid:
+                continue  # served a different post than asked for
+            if self.store.put_new(post):
                 new += 1
         # Tip profiles replicate the same way (v0.4, see docs/TIPS.md):
         # list the authors with a profile, fetch each profile, keep it
@@ -449,21 +708,25 @@ class VolunteerNode:
         # syncs no tips, and never affects the post count returned.
         # (WebSocket sync does not carry tips yet — see docs/TIPS.md.)
         try:
-            with self._open(f"{peer_url.rstrip('/')}/tips", timeout=10) as resp:
-                tip_listing = _json_object(resp.read().decode("utf-8")) or {}
-            for author in _str_list(tip_listing.get("authors")):
-                if not is_author_hex(author):
-                    continue
+            with self._open(f"{peer}/tips", timeout=10) as resp:
+                tip_listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES)
+                    .decode("utf-8")) or {}
+            authors = _validated_unique(
+                _str_list(tip_listing.get("authors")), is_author_hex,
+                MAX_SYNC_ITEMS)
+            for author in authors:
                 try:
-                    with self._open(
-                            f"{peer_url.rstrip('/')}/author/{author}/tips",
-                            timeout=10) as resp:
+                    with self._open(f"{peer}/author/{author}/tips",
+                                    timeout=10) as resp:
                         profile = TipProfile.from_json(
-                            resp.read().decode("utf-8"))
+                            _read_limited(resp, MAX_TIPS_JSON_BYTES)
+                            .decode("utf-8"))
                 except (URLError, OSError, ValueError, KeyError, TypeError,
                         json.JSONDecodeError):
                     continue
-                self.publish_tips(profile)
+                if profile.author == author:
+                    self.publish_tips(profile)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
         # Encrypted envelopes replicate the same way (v0.4, see
@@ -473,23 +736,31 @@ class VolunteerNode:
         # returned. (WebSocket sync does not carry encrypted posts
         # yet — same limitation as tips.)
         try:
-            with self._open(f"{peer_url.rstrip('/')}/encrypted", timeout=10) as resp:
-                enc_listing = _json_object(resp.read().decode("utf-8")) or {}
-            for cid in _str_list(enc_listing.get("cids")):
-                if not cid.startswith("cs1-enc-"):
+            with self._open(f"{peer}/encrypted", timeout=10) as resp:
+                enc_listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES)
+                    .decode("utf-8")) or {}
+            enc_cids = _validated_unique(
+                _str_list(enc_listing.get("cids")),
+                is_valid_encrypted_cid, MAX_LISTING_BYTES // 64)
+            fetched = 0
+            for cid in enc_cids:
+                if fetched >= MAX_SYNC_ITEMS:
+                    break
+                if self.get_encrypted(cid) is not None:
                     continue
-                if cid in self._encrypted:
-                    continue
+                fetched += 1
                 try:
-                    with self._open(
-                            f"{peer_url.rstrip('/')}/encrypted/{cid}",
-                            timeout=10) as resp:
+                    with self._open(f"{peer}/encrypted/{cid}",
+                                    timeout=10) as resp:
                         envelope = EncryptedPost.from_json(
-                            resp.read().decode("utf-8"))
+                            _read_limited(resp, MAX_ENVELOPE_JSON_BYTES)
+                            .decode("utf-8"))
                 except (URLError, OSError, ValueError, KeyError, TypeError,
                         json.JSONDecodeError):
                     continue
-                self.publish_encrypted(envelope)
+                if envelope.cid == cid:
+                    self.publish_encrypted(envelope)
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
         return new
@@ -546,6 +817,7 @@ class VolunteerNode:
         }))
         peer_cids: set[str] | None = None
         new = 0
+        received = 0
         while True:
             raw = conn.recv_text(timeout=timeout)
             if raw is None:
@@ -555,13 +827,18 @@ class VolunteerNode:
                 continue  # nonsense from a peer never breaks gossip
             kind = message.get("type")
             if kind == "have":
-                peer_cids = set(_str_list(message.get("cids")))
+                peer_cids = set(_validated_unique(
+                    _str_list(message.get("cids")), is_valid_cid,
+                    MAX_LISTING_BYTES // 64))
             elif kind == "post":
+                received += 1
+                if received > MAX_WS_POSTS_PER_SESSION:
+                    break  # one session, bounded work (F1)
                 try:
                     post = Post.from_dict(message["post"])
                 except (KeyError, TypeError, ValueError):
                     continue
-                if self.store.put(post):
+                if self.store.put_new(post):
                     new += 1
             elif kind == "done":
                 break
@@ -569,12 +846,16 @@ class VolunteerNode:
             # things this version does not understand, and gossip
             # must not break over an unknown field.
         if peer_cids is not None:
+            sent = 0
             for cid in sorted(self.store.cids()):
+                if sent >= MAX_WS_POSTS_PER_SESSION:
+                    break
                 if cid not in peer_cids:
                     post = self.store.get(cid)
                     if post is not None:
                         conn.send_text(json.dumps({
                             "type": "post", "post": post.to_dict()}))
+                        sent += 1
         return new
 
     def subscribe_to_peer(self, peer_url: str, on_post,
@@ -600,6 +881,7 @@ class VolunteerNode:
         try:
             new = self._ws_sync_exchange(conn, timeout=timeout)
             conn.send_text(json.dumps({"type": "subscribe"}))
+            seen: collections.OrderedDict = collections.OrderedDict()
             while not stop_event.is_set():
                 try:
                     raw = conn.recv_text(timeout=1)
@@ -614,7 +896,12 @@ class VolunteerNode:
                     post = Post.from_dict(message["post"])
                 except (KeyError, TypeError, ValueError):
                     continue
+                if post.cid in seen:
+                    continue  # a peer re-pushing is not news (F3)
                 if post.verify():
+                    seen[post.cid] = None
+                    while len(seen) > 10_000:
+                        seen.popitem(last=False)
                     on_post(post)
             return new
         except (WebSocketError, OSError, ValueError, json.JSONDecodeError):
@@ -624,7 +911,9 @@ class VolunteerNode:
 
     def gossip(self) -> dict[str, int]:
         """One sync round with every known peer. Returns {peer: new_posts}."""
-        return {peer: self.sync_with_peer(peer) for peer in self.peers}
+        with self._state_lock:
+            peers = list(self.peers)
+        return {peer: self.sync_with_peer(peer) for peer in peers}
 
     # -- WebSocket gossip (server side) -------------------------------------
     def _handle_gossip_ws(self, ws: WebSocketConnection) -> None:
@@ -641,7 +930,13 @@ class VolunteerNode:
         """
         subscriber: queue.Queue | None = None
         idle_since = time.monotonic()
-        stored_from_peer = 0
+        # Valid posts accepted from this peer (new, already held, or
+        # silently refused). Counting only *new* ones would let a
+        # peer probe the denylist by sending one post and reading
+        # the ack (F5); invalid posts are not counted.
+        accepted_from_peer = 0
+        received_posts = 0
+        received_messages = 0
         try:
             raw = ws.recv_text(timeout=30)
             if raw is None:
@@ -651,17 +946,23 @@ class VolunteerNode:
                     or not isinstance(hello.get("cids"), list)):
                 ws.close(1002)
                 return
-            peer_cids = set(_str_list(hello["cids"]))
+            peer_cids = set(_validated_unique(
+                _str_list(hello["cids"]), is_valid_cid,
+                MAX_LISTING_BYTES // 64))
             ws.send_text(json.dumps({
                 "type": "have",
                 "cids": sorted(self.store.cids()),
             }))
+            sent = 0
             for cid in sorted(self.store.cids()):
+                if sent >= MAX_WS_POSTS_PER_SESSION:
+                    break
                 if cid not in peer_cids:
                     post = self.store.get(cid)
                     if post is not None:
                         ws.send_text(json.dumps({
                             "type": "post", "post": post.to_dict()}))
+                        sent += 1
             ws.send_text(json.dumps({"type": "done"}))
             while True:
                 try:
@@ -671,6 +972,9 @@ class VolunteerNode:
                 if raw is None:
                     break  # peer closed the connection
                 if raw is not _WS_TIMEOUT:
+                    received_messages += 1
+                    if received_messages > 10_000:
+                        break  # one session, bounded work (F1)
                     idle_since = time.monotonic()
                     message = _json_object(raw)
                     if message is None:
@@ -683,18 +987,21 @@ class VolunteerNode:
                         # peer stored what I sent".
                         ws.send_text(json.dumps({
                             "type": "stored",
-                            "new": stored_from_peer,
+                            "new": accepted_from_peer,
                         }))
                         break
                     if kind == "post":
+                        received_posts += 1
+                        if received_posts > MAX_WS_POSTS_PER_SESSION:
+                            break
                         try:
                             post = Post.from_dict(message["post"])
                         except (KeyError, TypeError, ValueError):
                             continue
-                        # Verified at the store door; also pushed on
-                        # to this node's own live subscribers.
-                        if self.publish(post):
-                            stored_from_peer += 1
+                        # Verified at the store door; a newly stored
+                        # post is also pushed to live subscribers.
+                        if self.publish_status(post) != "invalid":
+                            accepted_from_peer += 1
                     elif kind == "subscribe":
                         if subscriber is None:
                             subscriber = self._subscribe_ws()
@@ -702,12 +1009,18 @@ class VolunteerNode:
                     # client exchange: gossip must not break over a
                     # field this version does not understand.
                 if subscriber is not None:
+                    dropped = False
                     while True:
                         try:
                             payload = subscriber.get_nowait()
                         except queue.Empty:
                             break
+                        if payload is None:
+                            dropped = True  # queue overflowed (F3)
+                            break
                         ws.send_text(payload)
+                    if dropped:
+                        break
                     if time.monotonic() - idle_since > 30:
                         ws.send_ping()
                         idle_since = time.monotonic()
@@ -742,26 +1055,33 @@ class VolunteerNode:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            # A client that declares a huge body and then drips (or
+            # never sends) holds its thread for at most this long.
+            timeout = HTTP_TIMEOUT_SECONDS
 
             def log_message(self, *args):  # no access logs, by design
                 pass
 
+            def _send_bytes(self, data: bytes, content_type: str,
+                            status: int = 200) -> None:
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    # The reader left mid-response; that is not an
+                    # error worth a traceback (or their address).
+                    self.close_connection = True
+
             def _send_json(self, payload: dict | list, status: int = 200) -> None:
-                body = json.dumps(payload).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(json.dumps(payload).encode("utf-8"),
+                                 "application/json", status)
 
             def _send_text(self, body: str, content_type: str,
                            status: int = 200) -> None:
-                data = body.encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self._send_bytes(body.encode("utf-8"), content_type, status)
 
             def _serve_publication_page(self, author: str) -> None:
                 """GET /author/<hex>: the author's stable HTML page.
@@ -770,6 +1090,7 @@ class VolunteerNode:
                 encrypted envelopes on this node, is a 404 — there is
                 no publication here to show.
                 """
+                author = normalize_author_hex(author) or ""
                 if not is_author_hex(author):
                     self._send_json({"error": "not found"}, status=404)
                     return
@@ -790,6 +1111,7 @@ class VolunteerNode:
                 A malformed key, or a key with no profile on this node,
                 is a 404 — there are no tip addresses here to show.
                 """
+                author = normalize_author_hex(author) or ""
                 if not is_author_hex(author):
                     self._send_json({"error": "not found"}, status=404)
                     return
@@ -806,6 +1128,7 @@ class VolunteerNode:
                 posts yet still gets a valid, empty feed — a reader
                 can subscribe before the first post exists.
                 """
+                author = normalize_author_hex(author) or ""
                 if not is_author_hex(author):
                     self._send_json({"error": "not found"}, status=404)
                     return
@@ -871,20 +1194,20 @@ class VolunteerNode:
                             render_post_page(post, node.base_url),
                             "text/html; charset=utf-8")
                     return
-                if self.path == "/posts":
+                if path == "/posts":
                     self._send_json({"cids": sorted(node.store.cids())})
-                elif self.path == "/encrypted":
+                elif path == "/encrypted":
                     self._send_json({"cids": node.encrypted_cids()})
-                elif self.path.startswith("/encrypted/"):
-                    cid = self.path[len("/encrypted/"):]
+                elif path.startswith("/encrypted/"):
+                    cid = path[len("/encrypted/"):]
                     envelope = node.get_encrypted(cid)
                     if envelope is None:
                         self._send_json({"error": "not found"}, status=404)
                     else:
                         self._send_json(envelope.to_dict())
-                elif self.path == "/tips":
+                elif path == "/tips":
                     self._send_json({"authors": node.tip_authors()})
-                elif self.path == "/gossip":
+                elif path == "/gossip":
                     # WebSocket gossip: GET /gossip with an Upgrade
                     # header becomes a bidirectional gossip session.
                     # A plain GET (no upgrade) gets 426, not a silent
@@ -906,19 +1229,19 @@ class VolunteerNode:
                     # and is closed now; do not let the HTTP loop try
                     # to parse another request on it.
                     self.close_connection = True
-                elif self.path.startswith("/post/"):
-                    cid = self.path[len("/post/"):]
+                elif path.startswith("/post/"):
+                    cid = path[len("/post/"):]
                     post = node.store.get(cid)
                     if post is None:
                         self._send_json({"error": "not found"}, status=404)
                     else:
                         self._send_json(post.to_dict())
-                elif self.path == "/info":
+                elif path == "/info":
                     info = {
                         "node": node.name,
                         "posts": node.post_count(),
                         "disk_bytes": node.store.disk_usage_bytes(),
-                        "peers": node.peers,
+                        "peers": list(node.peers),
                         "tls": node.tls_enabled,
                         "tor": node.tor_enabled,
                         "websocket": True,
@@ -942,11 +1265,14 @@ class VolunteerNode:
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
-            def _read_body(self) -> bytes | None:
-                """Request body, or None (400 already sent) when the
-                Content-Length header is not a non-negative integer.
-                A negative length would make ``read`` consume until
-                EOF; a non-numeric one must not crash the handler."""
+            def _read_body(self, max_bytes: int) -> bytes | None:
+                """Request body, or None (error already sent).
+
+                The declared length is capped *before* reading (F1):
+                a 1 GB Content-Length is refused with 413 without
+                buffering or waiting for the body. A negative or
+                non-numeric length is a 400, never a read-until-EOF.
+                """
                 try:
                     length = int(self.headers.get("Content-Length", 0))
                 except (TypeError, ValueError):
@@ -954,12 +1280,28 @@ class VolunteerNode:
                 if length < 0:
                     self._send_json({"error": "invalid Content-Length"},
                                     status=400)
+                    self.close_connection = True
+                    return None
+                if length > max_bytes:
+                    self._send_json({"error": "body too large"}, status=413)
+                    self.close_connection = True
                     return None
                 return self.rfile.read(length)
 
+            def _ingress_gate(self) -> bool:
+                """Rate-limit direct ingress; False means 429 was sent."""
+                if node._allow_ingress():
+                    return True
+                self._send_json({"error": "rate limited"}, status=429)
+                self.close_connection = True
+                return False
+
             def do_POST(self):  # noqa: N802 - http.server naming
-                if self.path == "/post":
-                    body = self._read_body()
+                path = urlparse(self.path).path
+                if path == "/post":
+                    if not self._ingress_gate():
+                        return
+                    body = self._read_body(MAX_POST_JSON_BYTES)
                     if body is None:
                         return
                     try:
@@ -967,12 +1309,21 @@ class VolunteerNode:
                     except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                         self._send_json({"error": "invalid post"}, status=400)
                         return
-                    if node.publish(post):
-                        self._send_json({"stored": True, "cid": post.cid})
+                    # A valid post this node refuses (deleted/pruned
+                    # here) gets exactly the stored response (F5):
+                    # answering 400 only for refused posts let anyone
+                    # holding the post enumerate, node by node, who
+                    # deleted what. "stored" here means accepted at
+                    # the door; local policy may silently drop it.
+                    if node.publish_status(post) == "invalid":
+                        self._send_json({"error": "verification failed"},
+                                        status=400)
                     else:
-                        self._send_json({"error": "verification failed"}, status=400)
-                elif self.path == "/tips":
-                    body = self._read_body()
+                        self._send_json({"stored": True, "cid": post.cid})
+                elif path == "/tips":
+                    if not self._ingress_gate():
+                        return
+                    body = self._read_body(MAX_TIPS_JSON_BYTES)
                     if body is None:
                         return
                     try:
@@ -986,8 +1337,10 @@ class VolunteerNode:
                     else:
                         self._send_json({"error": "verification failed"},
                                         status=400)
-                elif self.path == "/encrypted-post":
-                    body = self._read_body()
+                elif path == "/encrypted-post":
+                    if not self._ingress_gate():
+                        return
+                    body = self._read_body(MAX_ENVELOPE_JSON_BYTES)
                     if body is None:
                         return
                     try:
@@ -1002,13 +1355,25 @@ class VolunteerNode:
                     else:
                         self._send_json({"error": "verification failed"},
                                         status=400)
-                elif self.path == "/sync":
+                elif path == "/sync":
+                    # Unauthenticated by design (anyone may ask a node
+                    # to gossip), but single-flight with a cooldown:
+                    # it cannot be used to make the node dial its
+                    # whole peer list in a tight loop (F1).
+                    with node._sync_trigger_lock:
+                        now = time.monotonic()
+                        if now - node._last_sync_trigger < \
+                                node.sync_cooldown_seconds:
+                            self._send_json(
+                                {"error": "sync rate limited"}, status=429)
+                            return
+                        node._last_sync_trigger = now
                     results = node.gossip()
                     self._send_json({"synced": results})
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
-        self._server = ThreadingHTTPServer((host, self.port), Handler)
+        self._server = _BoundedThreadingHTTPServer((host, self.port), Handler)
         if self.tls_enabled:
             context = load_server_context(self.tls_cert, self.tls_key)
             self._server.socket = context.wrap_socket(

@@ -63,7 +63,14 @@ backed by `ContentStore.deny` / `undeny` / `forget_pruned`.
 
 `/info` reports `denied_posts` and `pruned_posts` as **counts only**.
 Which CIDs an operator deleted is their business — possibly a legal
-matter — and is never advertised to peers or readers.
+matter — and is never advertised to peers or readers. The doors do
+not leak it either: `POST /post` answers a valid-but-refused post
+exactly like a stored one (accepted at the door, silently dropped),
+and the WebSocket gossip acknowledgement counts valid posts
+accepted, not only newly stored ones — otherwise anyone holding a
+post could enumerate, node by node, who deleted it. Deletion also
+holds under concurrency: a `deny` that lands while a large post is
+still being verified wins, and the post is never stored or served.
 
 ## Honest limits
 

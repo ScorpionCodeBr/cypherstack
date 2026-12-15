@@ -59,6 +59,8 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -66,7 +68,10 @@ from nacl.secret import SecretBox
 from nacl.utils import random as _random_bytes
 
 from .identity import Identity
-from .post import canonical_bytes
+from .post import (MAX_TITLE_CHARS, canonical_bytes, check_exact_fields,
+                   is_canonical_author, is_canonical_signature,
+                   is_sane_timestamp, loads_strict_json, valid_tags,
+                   valid_title)
 
 VERSION = 1
 ALGORITHM = "xsalsa20-poly1305"
@@ -82,6 +87,23 @@ MAX_CIPHERTEXT_BYTES = 1024 * 1024
 
 #: SecretBox overhead on the wire: 24-byte nonce prefix + 16-byte MAC.
 _OVERHEAD_BYTES = 24 + 16
+
+_ENC_CID_RE = re.compile(r"^cs1-enc-[0-9a-f]{64}$")
+
+#: Exact wire fields of an envelope (F9): no missing, no extra.
+ENCRYPTED_FIELDS = frozenset({
+    "version", "author", "title", "tags", "algorithm", "ciphertext",
+    "created_at", "cid", "signature",
+})
+
+
+def is_valid_encrypted_cid(value: object) -> bool:
+    """True for an envelope CID: ``cs1-enc-`` + 64 lowercase hex.
+
+    Sync validates listing entries with this before fetching, so a
+    hostile peer cannot make a node request arbitrary paths (F2).
+    """
+    return isinstance(value, str) and _ENC_CID_RE.match(value) is not None
 
 
 def generate_key() -> bytes:
@@ -145,6 +167,8 @@ def encrypt_body(body: str, key: bytes, nonce: bytes | None = None) -> str:
         raise ValueError("key must be 32 bytes")
     if not isinstance(body, str) or not body.strip():
         raise ValueError("body must not be empty")
+    if len(body.encode("utf-8")) > MAX_CIPHERTEXT_BYTES - _OVERHEAD_BYTES:
+        raise ValueError("body exceeds the 1 MiB ciphertext limit")
     if nonce is not None and len(nonce) != 24:
         raise ValueError("nonce must be 24 bytes")
     sealed = SecretBox(key).encrypt(body.encode("utf-8"), nonce)
@@ -198,6 +222,7 @@ class EncryptedPost:
     created_at: int = 0              # Unix timestamp, seconds
     signature: str = ""              # Ed25519 signature over the CID, hex
     cid: str = ""                    # cs1-enc-<sha256>, computed at creation
+    version: int = VERSION           # wire version; only 1 verifies
 
     # -- creation -----------------------------------------------------------
     @classmethod
@@ -215,10 +240,14 @@ class EncryptedPost:
         ``nonce`` pins the encryption nonce (see :func:`encrypt_body`);
         omit it in normal use.
         """
-        if not title.strip():
+        if not isinstance(title, str) or not title.strip():
             raise ValueError("title must not be empty")
-        if not body.strip():
+        if len(title.strip()) > MAX_TITLE_CHARS:
+            raise ValueError(f"title exceeds {MAX_TITLE_CHARS} characters")
+        if not isinstance(body, str) or not body.strip():
             raise ValueError("body must not be empty")
+        if not valid_tags(list(tags or [])):
+            raise ValueError("tags exceed the post tag limits")
         use_key = generate_key() if key is None else key
         if len(use_key) != KEY_BYTES:
             raise ValueError("key must be 32 bytes")
@@ -230,6 +259,8 @@ class EncryptedPost:
             ciphertext=encrypt_body(body, use_key, nonce),
             created_at=int(created_at if created_at is not None else time.time()),
         )
+        if not is_sane_timestamp(post.created_at):
+            raise ValueError("created_at is outside the sane window")
         payload = post._unsigned_payload()
         post.cid = compute_cid(payload)
         post.signature = author.sign(post.cid.encode("utf-8")).hex()
@@ -238,7 +269,7 @@ class EncryptedPost:
     # -- serialisation ------------------------------------------------------
     def _unsigned_payload(self) -> dict:
         return {
-            "version": VERSION,
+            "version": self.version,
             "author": self.author,
             "title": self.title,
             "tags": self.tags,
@@ -254,29 +285,38 @@ class EncryptedPost:
         return payload
 
     def to_json(self) -> str:
-        import json
         return json.dumps(self.to_dict(), sort_keys=True, ensure_ascii=False)
 
     @classmethod
     def from_dict(cls, data: dict) -> "EncryptedPost":
-        """Rebuild an envelope from a dict. Does NOT verify it — call verify()."""
+        """Rebuild an envelope from a dict. Does NOT verify — call verify().
+
+        Strict form (F9): exactly the envelope fields, real types, no
+        coercion of ``created_at`` and no silently defaulted fields.
+        """
         if not isinstance(data, dict):
             raise ValueError("encrypted post must be a JSON object")
+        check_exact_fields(data, ENCRYPTED_FIELDS, "encrypted post")
+        if not isinstance(data["created_at"], int) \
+                or isinstance(data["created_at"], bool):
+            raise ValueError("created_at must be an integer")
+        if not isinstance(data["tags"], list):
+            raise ValueError("tags must be a list")
         return cls(
             author=data["author"],
             title=data["title"],
-            tags=list(data.get("tags") or []),
-            algorithm=data.get("algorithm", ""),
+            tags=list(data["tags"]),
+            algorithm=data["algorithm"],
             ciphertext=data["ciphertext"],
-            created_at=int(data["created_at"]),
-            signature=data.get("signature", ""),
-            cid=data.get("cid", ""),
+            created_at=data["created_at"],
+            signature=data["signature"],
+            cid=data["cid"],
+            version=data["version"],
         )
 
     @classmethod
     def from_json(cls, raw: str) -> "EncryptedPost":
-        import json
-        return cls.from_dict(json.loads(raw))
+        return cls.from_dict(loads_strict_json(raw))
 
     # -- decryption ---------------------------------------------------------
     def decrypt(self, key: bytes) -> str:
@@ -293,31 +333,29 @@ class EncryptedPost:
         return self.decrypt(parse_key(key_text))
 
     # -- verification -------------------------------------------------------
-    def verify(self) -> bool:
-        """Full verification: well-formed envelope, hash matches CID,
-        signature matches the author key. Returns False for *any*
-        failure.
+    def verify(self, now: int | None = None) -> bool:
+        """Full verification: canonical form, title/tag/time bounds,
+        hash matches CID, signature matches the author key. Returns
+        False for *any* failure.
 
         A node or reader must reject an envelope that fails — same
-        rule as for posts. Note what this does NOT prove: that the
-        body is worth paying for, or that it matches the title (see
-        the module docstring). Verification also never decrypts: the
-        node checks the envelope, never the plaintext.
+        rule as for posts. The plaintext title and tags carry the
+        same size limits as a post (F1): the 1 MiB ciphertext cap
+        alone let a 15 MB envelope through on title and tags.
+        Verification never decrypts: the node checks the envelope,
+        never the plaintext.
         """
-        if not isinstance(self.cid, str) or not self.cid \
-                or not isinstance(self.signature, str) \
-                or not self.signature:
+        if self.version != VERSION or isinstance(self.version, bool):
             return False
-        if not self.cid.startswith(CID_PREFIX):
+        if not is_valid_encrypted_cid(self.cid) \
+                or not is_canonical_signature(self.signature) \
+                or not is_canonical_author(self.author):
             return False
         if self.algorithm != ALGORITHM:
             return False
-        if not isinstance(self.title, str) or not self.title.strip():
+        if not valid_title(self.title) or not valid_tags(self.tags):
             return False
-        if not isinstance(self.tags, list) or not all(
-                isinstance(t, str) for t in self.tags):
-            return False
-        if not isinstance(self.created_at, int) or self.created_at < 0:
+        if not is_sane_timestamp(self.created_at, now):
             return False
         if not isinstance(self.ciphertext, str) or not self.ciphertext:
             return False
@@ -327,20 +365,12 @@ class EncryptedPost:
             return False
         if len(sealed) > MAX_CIPHERTEXT_BYTES or len(sealed) <= _OVERHEAD_BYTES:
             return False
-        if not isinstance(self.author, str) or len(self.author) != 64:
-            return False
-        try:
-            bytes.fromhex(self.author)
-            bytes.fromhex(self.signature)
-        except (ValueError, TypeError):
-            return False
+        if base64.b64encode(sealed).decode("ascii") != self.ciphertext:
+            return False  # non-canonical base64 is a second spelling
         if compute_cid(self._unsigned_payload()) != self.cid:
             return False  # content was altered after addressing
-        try:
-            author_key = bytes.fromhex(self.author)
-            signature = bytes.fromhex(self.signature)
-        except (ValueError, TypeError):
-            return False
+        author_key = bytes.fromhex(self.author)
+        signature = bytes.fromhex(self.signature)
         return Identity.verify(author_key, self.cid.encode("utf-8"),
                                signature)
 

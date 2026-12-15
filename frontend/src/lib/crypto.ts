@@ -15,6 +15,68 @@ import nacl from 'tweetnacl'
 export const VERSION = 1
 export const CID_PREFIX = 'cs1-'
 
+// Size/time bounds, mirroring cypherstack/post.py exactly (F1/F8/F9):
+// verification refuses oversized documents, non-canonical identity
+// spellings, and far-future timestamps in both implementations.
+export const MAX_TITLE_CHARS = 300
+export const MAX_BODY_BYTES = 256 * 1024
+export const MAX_TAGS = 20
+export const MAX_TAG_CHARS = 64
+export const MAX_FUTURE_SKEW_SECONDS = 86_400
+
+export function isCanonicalAuthor(value: unknown): boolean {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+}
+
+export function isCanonicalSignature(value: unknown): boolean {
+  return typeof value === 'string' && /^[0-9a-f]{128}$/.test(value)
+}
+
+export function isSaneTimestamp(value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= Math.floor(Date.now() / 1000) + MAX_FUTURE_SKEW_SECONDS
+  )
+}
+
+export function validTitle(title: unknown): boolean {
+  return (
+    typeof title === 'string' &&
+    title.trim().length > 0 &&
+    title.length <= MAX_TITLE_CHARS
+  )
+}
+
+export function validTags(tags: unknown): boolean {
+  if (!Array.isArray(tags) || tags.length > MAX_TAGS) return false
+  const seen = new Set<string>()
+  for (const tag of tags) {
+    if (
+      typeof tag !== 'string' ||
+      !tag.trim() ||
+      tag.length > MAX_TAG_CHARS ||
+      seen.has(tag)
+    ) {
+      return false
+    }
+    seen.add(tag)
+  }
+  return true
+}
+
+export function hasExactKeys(
+  value: object,
+  fields: readonly string[],
+): boolean {
+  const keys = Object.keys(value)
+  return (
+    keys.length === fields.length &&
+    fields.every((field) => Object.prototype.hasOwnProperty.call(value, field))
+  )
+}
+
 export interface Identity {
   publicKeyHex: string
   secretKeyHex: string
@@ -43,7 +105,10 @@ export function toHex(bytes: Uint8Array): string {
 }
 
 export function fromHex(hex: string): Uint8Array {
-  if (hex.length % 2 !== 0) throw new Error('invalid hex')
+  // Strict: invalid hex throws instead of silently becoming zeros.
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('invalid hex')
+  }
   const out = new Uint8Array(hex.length / 2)
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
@@ -151,12 +216,20 @@ export async function createPost(
   tags: string[],
   createdAt?: number,
 ): Promise<Post> {
+  if (!validTitle(title.trim())) throw new Error('invalid title')
+  if (!body.trim()) throw new Error('body must not be empty')
+  if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
+    throw new Error('body exceeds the size limit')
+  }
+  if (!validTags(tags)) throw new Error('invalid tags')
+  const stamp = createdAt ?? Math.floor(Date.now() / 1000)
+  if (!isSaneTimestamp(stamp)) throw new Error('created_at out of range')
   const base = {
     author: identity.publicKeyHex,
     title: title.trim(),
     body,
     tags,
-    created_at: createdAt ?? Math.floor(Date.now() / 1000),
+    created_at: stamp,
   }
   const cid = await computeCid(unsignedPayload(base))
   const secretKey = fromHex(identity.secretKeyHex)
@@ -166,9 +239,25 @@ export async function createPost(
 
 export async function verifyPost(post: Post): Promise<boolean> {
   try {
-    const { cid, signature, version, ...rest } = post
-    void version
-    const payload = unsignedPayload(rest as UnsignedPost)
+    if (!post || typeof post !== 'object') return false
+    if (
+      !hasExactKeys(post, [
+        'version', 'author', 'title', 'body', 'tags',
+        'created_at', 'cid', 'signature',
+      ])
+    ) {
+      return false
+    }
+    if (post.version !== VERSION) return false
+    if (!isCanonicalAuthor(post.author)) return false
+    if (!isCanonicalSignature(post.signature)) return false
+    if (!/^cs1-[0-9a-f]{64}$/.test(post.cid)) return false
+    if (!validTitle(post.title) || !validTags(post.tags)) return false
+    if (typeof post.body !== 'string' || !post.body.trim()) return false
+    if (new TextEncoder().encode(post.body).length > MAX_BODY_BYTES) return false
+    if (!isSaneTimestamp(post.created_at)) return false
+    const { cid, signature } = post
+    const payload = unsignedPayload(post)
     if ((await computeCid(payload)) !== cid) return false
     return nacl.sign.detached.verify(
       new TextEncoder().encode(cid),

@@ -97,7 +97,9 @@ until `stop_event` is set or the connection drops.
 
 | Limit | Value | Why |
 | ----- | ----- | --- |
-| Max single message | 1 MiB | Posts are small JSON; a bigger frame is refused with close code 1009, not buffered. |
+| Max single message | 1 MiB | Counted across all fragments of the message, not per frame; refused with close code 1009, not buffered. |
+| Posts per session | 1000 | One gossip session does bounded work in each direction; the next round continues. |
+| Subscriber queue | 100 posts | A subscriber that never reads is dropped when its queue fills, instead of accumulating in RAM. Only newly stored posts are pushed; re-publishing a known post does not re-push it. |
 | Binary frames | rejected (1002) | Gossip speaks JSON text only. |
 | Unmasked client frames | rejected (1002) | The RFC requires clients to mask; an unmasked frame is a protocol error. |
 | Idle, unsubscribed peer | dropped after 30 s | A quiet socket must not hold a server thread forever. |

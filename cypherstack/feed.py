@@ -19,7 +19,7 @@ frontend uses the same rules in TypeScript.
 
 from __future__ import annotations
 
-from .post import Post
+from .post import Post, normalize_author_hex
 
 
 class Feed:
@@ -32,21 +32,34 @@ class Feed:
         self._posts: dict[str, Post] = {}
 
     # -- subscriptions (local only) -----------------------------------------
+    # Author keys are normalised on the way in (F9): following or
+    # blocking the uppercase/spaced spelling of a key must affect the
+    # same identity that publishes under the canonical lowercase form.
+    # A string that is not a key at all is ignored, never stored.
     def follow(self, author_pubkey_hex: str) -> None:
-        self.follows.add(author_pubkey_hex)
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is not None:
+            self.follows.add(author)
 
     def unfollow(self, author_pubkey_hex: str) -> None:
-        self.follows.discard(author_pubkey_hex)
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is not None:
+            self.follows.discard(author)
 
     def is_following(self, author_pubkey_hex: str) -> bool:
-        return author_pubkey_hex in self.follows
+        author = normalize_author_hex(author_pubkey_hex)
+        return author is not None and author in self.follows
 
     # -- moderation (local only) --------------------------------------------
     def block_author(self, author_pubkey_hex: str) -> None:
-        self.blocked_authors.add(author_pubkey_hex)
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is not None:
+            self.blocked_authors.add(author)
 
     def unblock_author(self, author_pubkey_hex: str) -> None:
-        self.blocked_authors.discard(author_pubkey_hex)
+        author = normalize_author_hex(author_pubkey_hex)
+        if author is not None:
+            self.blocked_authors.discard(author)
 
     def block_keyword(self, keyword: str) -> None:
         if keyword.strip():
@@ -65,7 +78,7 @@ class Feed:
 
     # -- reading ---------------------------------------------------------------
     def _visible(self, post: Post) -> bool:
-        if post.author in self.blocked_authors:
+        if normalize_author_hex(post.author) in self.blocked_authors:
             return False
         haystack = f"{post.title}\n{post.body}".lower()
         return not any(kw in haystack for kw in self.blocked_keywords)
@@ -78,5 +91,6 @@ class Feed:
         """
         posts = [p for p in self._posts.values() if self._visible(p)]
         if followed_only:
-            posts = [p for p in posts if p.author in self.follows]
+            posts = [p for p in posts
+                     if normalize_author_hex(p.author) in self.follows]
         return sorted(posts, key=lambda p: (p.created_at, p.cid), reverse=True)

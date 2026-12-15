@@ -27,6 +27,10 @@ import nacl from 'tweetnacl'
 import {
   canonicalBytes,
   fromHex,
+  hasExactKeys,
+  isCanonicalAuthor,
+  isCanonicalSignature,
+  isSaneTimestamp,
   sha256Hex,
   toHex,
   type Identity,
@@ -192,7 +196,7 @@ export async function createTipProfile(
   const error = validateTipAddresses(cleaned)
   if (error) throw new Error(error)
   const stamp = updatedAt ?? Math.floor(Date.now() / 1000)
-  if (stamp < 0) throw new Error('updated_at must not be negative')
+  if (!isSaneTimestamp(stamp)) throw new Error('updated_at out of range')
   const base = { author: identity.publicKeyHex, addresses: cleaned, updated_at: stamp }
   const tid = await computeTid(unsignedTipPayload(base))
   const secretKey = fromHex(identity.secretKeyHex)
@@ -202,17 +206,35 @@ export async function createTipProfile(
 
 export async function verifyTipProfile(profile: TipProfile): Promise<boolean> {
   try {
-    if (!profile.tid || !profile.signature) return false
-    if (profile.author.length !== 64) return false
-    fromHex(profile.author)
-    fromHex(profile.signature)
-    // Validate the normalized form, exactly like the Python library
-    // (which validates the dict form rebuilt from the profile): an
-    // extra field inside an address entry is dropped on rebuild, not
-    // a verification failure.
+    if (!profile || typeof profile !== 'object') return false
+    if (
+      !hasExactKeys(profile, [
+        'version', 'author', 'addresses', 'updated_at', 'tid', 'signature',
+      ])
+    ) {
+      return false
+    }
+    if (profile.version !== TIP_VERSION) return false
+    if (!/^cs1-tip-[0-9a-f]{64}$/.test(profile.tid)) return false
+    if (!isCanonicalAuthor(profile.author)) return false
+    if (!isCanonicalSignature(profile.signature)) return false
+    // Address entries carry exactly network/address/label, like the
+    // Python library: an extra field is a different document (F9).
+    if (!Array.isArray(profile.addresses)) return false
+    for (const entry of profile.addresses) {
+      if (!entry || typeof entry !== 'object') return false
+      const keys = Object.keys(entry)
+      if (
+        !keys.includes('network') ||
+        !keys.includes('address') ||
+        keys.some((k) => !['network', 'address', 'label'].includes(k))
+      ) {
+        return false
+      }
+    }
     const addresses = profile.addresses.map(normalizedAddress)
     if (validateTipAddresses(addresses) !== null) return false
-    if (!Number.isInteger(profile.updated_at) || profile.updated_at < 0) return false
+    if (!isSaneTimestamp(profile.updated_at)) return false
     const payload = unsignedTipPayload({
       author: profile.author,
       addresses,

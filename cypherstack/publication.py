@@ -45,7 +45,7 @@ import html
 from datetime import datetime, timezone
 from email.utils import formatdate
 
-from .post import Post
+from .post import Post, is_canonical_author, normalize_author_hex
 
 #: Maximum posts rendered on one page or in one feed. A publication
 #: with more posts still works — readers paginate by following the
@@ -56,19 +56,18 @@ MAX_ITEMS = 50
 # -- addressing ------------------------------------------------------------
 
 def is_author_hex(value: str) -> bool:
-    """True when ``value`` looks like an Ed25519 public key in hex."""
-    if len(value) != 64:
-        return False
-    try:
-        bytes.fromhex(value)
-    except ValueError:
-        return False
-    return True
+    """True for an author key in canonical form (64 lowercase hex, F9).
+
+    Uppercase/spaced spellings are reader input to normalise with
+    ``normalize_author_hex`` first, not a second identity.
+    """
+    return is_canonical_author(value)
 
 
 def author_pseudonym(author_pubkey_hex: str) -> str:
     """The short human-readable name for a key: ``anon-<first 12 hex>``."""
-    return f"anon-{author_pubkey_hex[:12]}"
+    author = normalize_author_hex(author_pubkey_hex) or author_pubkey_hex
+    return f"anon-{author[:12]}"
 
 
 def publication_url(base_url: str, author_pubkey_hex: str) -> str:
@@ -93,21 +92,42 @@ def tips_url(base_url: str, author_pubkey_hex: str) -> str:
 
 # -- dates -------------------------------------------------------------------
 
+def _safe_datetime(timestamp: int) -> datetime | None:
+    """The UTC datetime for a timestamp, or None when out of range.
+
+    Defence in depth for F8: verification now refuses absurd
+    timestamps, but a renderer must never crash a page or feed (and
+    drop the reader's connection) over a date it cannot represent —
+    a post stored before the bound existed, say.
+    """
+    try:
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError, TypeError):
+        return None
+
+
 def _rfc2822(timestamp: int) -> str:
-    """RSS pubDate: RFC 2822 in GMT (``formatdate`` handles the format)."""
-    return formatdate(timestamp, usegmt=True)
+    """RSS pubDate: RFC 2822 in GMT. Out-of-range dates render as the
+    epoch rather than raising — a feed must stay parseable."""
+    moment = _safe_datetime(timestamp)
+    return formatdate(int(moment.timestamp()) if moment else 0,
+                      usegmt=True)
 
 
 def _rfc3339(timestamp: int) -> str:
     """Atom timestamp: RFC 3339 in UTC, e.g. ``2026-12-09T12:00:00Z``."""
-    return (datetime.fromtimestamp(timestamp, tz=timezone.utc)
-            .strftime("%Y-%m-%dT%H:%M:%SZ"))
+    moment = _safe_datetime(timestamp)
+    if moment is None:
+        return "1970-01-01T00:00:00Z"
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _human_date(timestamp: int) -> str:
     """A plain UTC date for the HTML pages, e.g. ``2026-12-09 12:00 UTC``."""
-    return (datetime.fromtimestamp(timestamp, tz=timezone.utc)
-            .strftime("%Y-%m-%d %H:%M UTC"))
+    moment = _safe_datetime(timestamp)
+    if moment is None:
+        return "date out of range"
+    return moment.strftime("%Y-%m-%d %H:%M UTC")
 
 
 # -- shared rendering helpers --------------------------------------------------
