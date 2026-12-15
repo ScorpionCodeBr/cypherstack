@@ -6123,3 +6123,193 @@ def test_base45_credentials_refuse_by_content(
         assert private_key_leak_paths(
             tmp_path, ["docs/notes.md"], key_hex
         ) == ["docs/notes.md"]
+
+
+def test_binhex_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """BinHex credentials refuse like raw.
+
+    Regression: the encoded scan decoded base64/hex/base32/
+    base85/base58/Crockford/Z85 runs, escape encodings, byte
+    arrays, uuencode/xxencode blocks and base45 runs, but
+    not BinHex 4.0 — the classic-Mac mail/archive form
+    (RFC 1741) a credential is still pasted in from an old
+    mailbox or a ``.hqx`` backup, header and forks and CRCs
+    run-length compressed and packed six bits at a time
+    into BinHex's own alphabet between colons — so one
+    pasted into ``docs/notes.md`` matched no pattern and
+    shipped inside the signed release, one mechanical
+    decode from raw. Candidate runs now decode (every group
+    alignment, run-length codes expanded, filename and
+    forks searched on their own so the header CRC bytes
+    cannot mask a credential at a fork's start) and are
+    searched the same way, in contents and in paths alike,
+    with the run redacted in reports, and the release-key
+    leak scan searches the same form. A label glued on with
+    alphabet characters does not hide the value. Innocent
+    BinHex attachments still ship: decoding is not itself a
+    finding. The token and its encodings are built at
+    runtime so this shipped test file does not itself carry
+    one, raw or encoded.
+    """
+    import base64
+
+    alphabet = (
+        b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`"
+        b"abcdefhijklmpqr"
+    )
+
+    def rle(data: bytes) -> bytes:
+        encoded = bytearray()
+        index = 0
+        while index < len(data):
+            run = 1
+            while (
+                index + run < len(data)
+                and data[index + run] == data[index]
+                and run < 255
+            ):
+                run += 1
+            if data[index] == 0x90:
+                encoded += b"\x90\x00"
+                index += 1
+                if run > 1:
+                    encoded += bytes([0x90, run])
+                    index += run - 1
+            elif run >= 3:
+                encoded += bytes([data[index], 0x90, run])
+                index += run
+            else:
+                encoded += data[index : index + run]
+                index += run
+        return bytes(encoded)
+
+    def crc16(data: bytes) -> int:
+        crc = 0
+        for byte in data + b"\x00\x00":
+            crc ^= byte << 8
+            for _ in range(8):
+                if crc & 0x8000:
+                    crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+                else:
+                    crc = (crc << 1) & 0xFFFF
+        return crc
+
+    def body(data: bytes, name: bytes = b"notes.txt") -> bytes:
+        header = (
+            bytes([len(name)])
+            + name
+            + b"\x00TEXTttxt\x00\x00"
+            + len(data).to_bytes(4, "big")
+            + (0).to_bytes(4, "big")
+        )
+        stream = (
+            header
+            + crc16(header).to_bytes(2, "big")
+            + data
+            + crc16(data).to_bytes(2, "big")
+            + crc16(b"").to_bytes(2, "big")
+        )
+        packed = rle(stream)
+        encoded = bytearray()
+        accumulator = 0
+        bits = 0
+        for byte in packed:
+            accumulator = (accumulator << 8) | byte
+            bits += 8
+            while bits >= 6:
+                bits -= 6
+                encoded.append(
+                    alphabet[(accumulator >> bits) & 63]
+                )
+        if bits:
+            encoded.append(
+                alphabet[(accumulator << (6 - bits)) & 63]
+            )
+        return bytes(encoded)
+
+    def binhex(data: bytes) -> bytes:
+        encoded = body(data)
+        lines = [
+            encoded[start : start + 64]
+            for start in range(0, len(encoded), 64)
+        ]
+        return (
+            b"(This file must be converted with BinHex 4.0)\n:"
+            + b"\n".join(lines)
+            + b":\n"
+        )
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = b"ghp_" + b"OZx9eRmm0EqlTaWEITclorXwIS8HGNWkz2YS"
+    for innocent in (
+        binhex(b"hello world, an innocent attachment body"),
+        # A truncated token is under the shortest credential.
+        binhex(token[:19]),
+        # Alphabet-only code lines form a candidate run too
+        # and still ship.
+        b"alpha,charlie,delta\nfoxtrot,hotel,india\n",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        binhex(b"backup " + token + b"\n"),
+        # The body alone, unwrapped, framing lost in a paste.
+        body(token),
+        # A label glued on with alphabet characters shifts
+        # the 6-bit groups; the alignment is still tried.
+        b"HQX" + body(token),
+        # Run-length compression actually engages: a token
+        # body of one repeated character, and literal 0x90
+        # bytes (escaped, then repeated) before the token.
+        binhex(b"ghp_" + b"A" * 36),
+        binhex(b"\x90\x90\x90\x90" + token),
+        base64.b64encode(binhex(token)),
+        binhex(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, the encoded form is redacted in
+    # the report the same way. The alphabet carries
+    # characters Windows forbids in a file name (the zero
+    # fields in every header pack into a ``*``), so such a
+    # path may refuse for portability before the credential
+    # scan is reached; either way the report must not
+    # re-publish the body, and the path scan itself is the
+    # same encoded scan the contents forms above prove.
+    notes.write_text("# notes\n")
+    encoded_name = body(token).decode()
+    planted = tmp_path / "docs" / f"{encoded_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(ValueError) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert encoded_name not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    assert "<redacted-private-key>" in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same form: the
+    # raw key bytes or the hex in the data fork of a BinHex
+    # body is the key, one decode from raw.
+    key_hex = "ab" * 32
+    for encoded in (
+        binhex(bytes.fromhex(key_hex)),
+        binhex(key_hex.encode()),
+        body(bytes.fromhex(key_hex)),
+    ):
+        notes.write_bytes(encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

@@ -360,7 +360,21 @@ glued on with an alphabet character and a trailing
 extension merged into the run included — refuses the same
 way, and the signing-side scan searches the same form of
 the release key itself. Innocent QR payloads still ship.
-The same
+The same material BinHex-encoded — BinHex 4.0, the
+classic-Mac mail/archive form (RFC 1741) from an old
+mailbox or a `.hqx` backup: header, forks and CRCs
+run-length compressed and packed six bits at a time into
+BinHex's own alphabet between colons — refuses the same
+way: candidate runs decode (every group alignment,
+run-length codes expanded, filename and each fork searched
+on its own so the header CRC bytes cannot mask a
+credential at a fork's start) and are searched with the
+same patterns, in contents and in paths, with the run
+redacted in reports, and the signing-side scan searches
+the same form of the release key itself. Innocent BinHex
+attachments still ship; run-length expansion is capped,
+so a credential past the cap in a hugely repetitive
+attachment could escape. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved
@@ -430,7 +444,7 @@ before signing, every file the manifest lists — its name
 included — is scanned for this key (raw bytes, hex in any case
 with optional separators between bytes or as a `0x`/decimal byte array,
 base64/base32 line-wrapped or not, base58/Crockford/Z85,
-uuencode/xxencode, base45, UTF-16 hex); a
+uuencode/xxencode, base45, BinHex 4.0, UTF-16 hex); a
 hit refuses the cut naming the paths, never the key, and the key
 must be treated as exposed; a shipped file the scan cannot read
 cannot be cleared, so it refuses the cut by name too. That scan

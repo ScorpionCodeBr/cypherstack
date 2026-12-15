@@ -1947,6 +1947,27 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # the run is trimmed back to a length base45 can have.
 # Decoding is not itself a finding: an innocent QR payload
 # whose decoding matches nothing still ships.
+#
+# BinHex 4.0 refuses too: the classic-Mac mail/archive form
+# (RFC 1741) a credential is still pasted in from an old
+# mailbox or a ``.hqx`` backup — a header, the file's forks
+# and CRCs, run-length compression with a ``0x90`` marker,
+# then 6-bit packing into BinHex's own alphabet (no ``7``,
+# ``O``, ``W`` or lowercase past ``r``), wrapped at 64
+# characters between colons. It matched no pattern above
+# either. Candidate runs (one line or the wrapped body) are
+# decoded — the four group alignments, so a label glued on
+# or a body starting mid-window does not shift the packing
+# out of reach — the run-length codes expanded, and the
+# result searched the same way, the filename and each fork
+# on its own as well as the whole stream, so the header
+# CRC bytes glued before the data fork cannot mask a
+# credential at its start.
+# Decoding is not itself a finding: an innocent BinHex
+# attachment whose decoding matches nothing still ships.
+# Honest limit: run-length expansion is capped, so a
+# credential past the cap in a hugely repetitive attachment
+# could escape; no credential needs that much padding.
 _B64_CANDIDATE_RE = re.compile(rb"[A-Za-z0-9+/_-]{24,}={0,2}")
 _B64_WRAPPED_RE = re.compile(
     rb"(?<![A-Za-z0-9+/=])(?:[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?\n"
@@ -1995,6 +2016,35 @@ _Z85_ALPHABET = (
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
 )
 _B45_ALPHABET = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+# The BinHex 4.0 alphabet, in value order. The candidate
+# class spells the same set as ranges: no ``7``, ``O`` or
+# ``W``, and no lowercase past ``r`` (``g``, ``n`` and ``o``
+# missing too), which is what keeps ordinary prose and code
+# from forming long candidate runs. 20 bytes — the shortest
+# credential above — packs into 27 characters; a real body
+# also carries the header, so it is longer. The body wraps
+# at 64 characters, so a candidate may span lines whose
+# whole content is alphabet characters.
+_BINHEX_ALPHABET = (
+    b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`"
+    b"abcdefhijklmpqr"
+)
+_BINHEX_CLASS = rb"[!\"#$%&'()*+,\-0-689@A-NP-VXYZ\[`a-fh-mpqr]"
+_BINHEX_CANDIDATE_RE = re.compile(
+    _BINHEX_CLASS + rb"{27,}"
+    rb"(?:[ \t]*\r?\n[ \t]*" + _BINHEX_CLASS + rb"+)*"
+)
+# Translating the alphabet onto base64's lets the standard
+# decoder do the 6-bit unpacking.
+_BINHEX_TRANSLATION = bytes.maketrans(
+    _BINHEX_ALPHABET,
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    b"0123456789+/",
+)
+# Run-length expansion cap: a marker and count expand to at
+# most 255 bytes, so an uncapped repetitive body could grow
+# ~85x in memory before it is searched.
+_BINHEX_MAX_DECODED = 4 * 1024 * 1024
 _PRINTABLE_BYTES = bytes(range(32, 127)) + b"\t\r\n"
 
 
@@ -2302,6 +2352,114 @@ def _base45_candidates(window: bytes):
             yield decoded
 
 
+def _binhex_rle_expand(data: bytes) -> bytes:
+    """Expand BinHex run-length codes in ``data``.
+
+    A ``0x90`` marker followed by a count repeats the byte
+    before it to that many copies in total; a count of zero
+    is a literal ``0x90`` (and a run may then repeat that).
+    A marker at the very start has nothing to repeat and is
+    kept literal, as is a trailing marker with no count.
+    Expansion stops at the cap: what was expanded is still
+    searched, the rest is the honest limit above.
+    """
+    if b"\x90" not in data:
+        return data[:_BINHEX_MAX_DECODED]
+    expanded = bytearray()
+    position = 0
+    for match in re.finditer(rb"\x90(.)", data, re.DOTALL):
+        expanded += data[position : match.start()]
+        count = match.group(1)[0]
+        if count == 0 or not expanded:
+            expanded.append(0x90)
+        elif count > 1:
+            expanded += bytes([expanded[-1]]) * (count - 1)
+        position = match.end()
+        if len(expanded) >= _BINHEX_MAX_DECODED:
+            return bytes(expanded[:_BINHEX_MAX_DECODED])
+    expanded += data[position:]
+    return bytes(expanded[:_BINHEX_MAX_DECODED])
+
+
+def _binhex_decodings(run: bytes):
+    """Decoded bytes of a BinHex run, every group alignment.
+
+    The colon framing is not in the alphabet, so the run is
+    the body itself; a label glued on with alphabet
+    characters, or a window that starts mid-body, shifts
+    the 6-bit groups, and dropping up to three characters
+    realigns them (the label's bytes decode as a few garbage
+    bytes before the body, which the search ignores). A
+    trailing character that leaves a length no packing can
+    have is trimmed, as decoders ignore it.
+    """
+    text = re.sub(rb"[ \t\r\n]+", b"", run)
+    for offset in range(4):
+        body = text[offset:]
+        if len(body) < 27:
+            break
+        if len(body) % 4 == 1:
+            body = body[:-1]
+        try:
+            decoded = base64.b64decode(
+                body.translate(_BINHEX_TRANSLATION)
+                + b"=" * (-len(body) % 4)
+            )
+        except binascii.Error:
+            continue
+        expanded = _binhex_rle_expand(decoded)
+        if len(expanded) >= 20:
+            yield expanded
+            yield from _binhex_forks(expanded)
+
+
+def _binhex_forks(stream: bytes):
+    """Filename and forks of a decoded BinHex stream.
+
+    The header (name length, name, a NUL, type, creator,
+    flags, fork lengths, header CRC) sits directly before
+    the data fork, so a credential at the fork's start is
+    glued to the header CRC bytes and the token patterns'
+    boundary lookbehinds can refuse it — the same reason
+    the filename is yielded on its own. A stream whose
+    header does not parse (a fragment, a misaligned
+    decoding) yields nothing; the whole stream is searched
+    regardless.
+    """
+    if not stream:
+        return
+    name_length = stream[0]
+    header_end = 1 + name_length + 1 + 4 + 4 + 2 + 4 + 4 + 2
+    if not 1 <= name_length <= 63 or len(stream) < header_end:
+        return
+    name = stream[1 : 1 + name_length]
+    if stream[1 + name_length] != 0 or b"\x00" in name:
+        return
+    lengths_at = 1 + name_length + 1 + 4 + 4 + 2
+    data_length = int.from_bytes(
+        stream[lengths_at : lengths_at + 4], "big"
+    )
+    resource_length = int.from_bytes(
+        stream[lengths_at + 4 : lengths_at + 8], "big"
+    )
+    data_end = header_end + data_length
+    resource_start = data_end + 2
+    resource_end = resource_start + resource_length
+    if resource_end + 2 > len(stream):
+        return
+    yield name
+    if data_length:
+        yield stream[header_end:data_end]
+    if resource_length:
+        yield stream[resource_start:resource_end]
+
+
+def _binhex_candidates(window: bytes):
+    """Decoded bytes of every BinHex run in ``window``."""
+    for match in _BINHEX_CANDIDATE_RE.finditer(window):
+        yield from _binhex_decodings(match.group())
+
+
 # A byte value as a dump writes it: ``0x`` hex, ``0o`` octal or
 # ``0b`` binary literals, a bare decimal, or a bare hex pair
 # (tried last, so a three-digit decimal wins over its first two
@@ -2483,6 +2641,7 @@ def _encoded_candidates(window: bytes):
     """Decoded bytes of every encoded run in ``window``."""
     yield from _uu_xx_candidates(window)
     yield from _byte_array_candidates(window)
+    yield from _binhex_candidates(window)
     for match in _B64_CANDIDATE_RE.finditer(window):
         decoded = _decode_base64_candidate(match.group())
         if decoded is not None:
@@ -3096,6 +3255,14 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
                 )
         return run
 
+    def replace_binhex(match: re.Match[bytes]) -> bytes:
+        if any(
+            _decoded_carries_credential(decoded, 0)
+            for decoded in _binhex_decodings(match.group())
+        ):
+            return b"<redacted-private-key>"
+        return match.group()
+
     def replace_byte_array(match: re.Match[bytes]) -> bytes:
         if any(
             _decoded_carries_credential(decoded, 0)
@@ -3115,6 +3282,10 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
     # run in an older alphabet (a base58 run is alphanumeric, a
     # Z85 run is mostly ascii85 characters).
     redacted = _redact_uu_xx_credentials(data)
+    # BinHex before the older alphabets for the same reason:
+    # its run is also a candidate in several of them, and the
+    # report must not re-publish it in the planted form.
+    redacted = _BINHEX_CANDIDATE_RE.sub(replace_binhex, redacted)
     redacted = _B45_CANDIDATE_RE.sub(replace_base45, redacted)
     redacted = _BYTE_ARRAY_RE.sub(replace_byte_array, redacted)
     redacted = _Z85_CANDIDATE_RE.sub(replace_z85, redacted)
@@ -3642,8 +3813,10 @@ def private_key_leak_paths(
     (standard and URL-safe, padded or not, line-wrapped or not), base32 and
     base32hex (padded or not), base85 and ascii85, base58,
     Crockford base32, Z85, uuencode/xxencode (the raw
-    bytes or the hex, length-prefixed lines), and base45
-    (the raw bytes or the hex, line-wrapped or not), UTF-16 hex,
+    bytes or the hex, length-prefixed lines), base45
+    (the raw bytes or the hex, line-wrapped or not), and
+    BinHex 4.0 (the raw bytes or the hex in the data fork
+    of a ``.hqx`` body), UTF-16 hex,
     and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` /
     ``\\u{...}`` / ``\\xXX`` and octal or CSS escapes, numeric
@@ -3727,9 +3900,10 @@ def private_key_leak_paths(
         # The escape-decoded and Unicode-folded views search in
         # turn, so a percent-escaped fullwidth hex and a
         # fullwidth percent-escape both resolve, and a byte
-        # array's, uu/xx block's or base45 run's decoding is
-        # searched the same way (the raw bytes as decimals,
-        # the hex as char codes); depth bounds the nesting.
+        # array's, uu/xx block's, base45 run's or BinHex
+        # body's decoding is searched the same way (the raw
+        # bytes as decimals, the hex as char codes); depth
+        # bounds the nesting.
         return (
             any(
                 carries(view, depth + 1)
@@ -3750,6 +3924,10 @@ def private_key_leak_paths(
             or any(
                 carries(decoded, depth + 1)
                 for decoded in _base45_candidates(data)
+            )
+            or any(
+                carries(decoded, depth + 1)
+                for decoded in _binhex_candidates(data)
             )
         )
 
