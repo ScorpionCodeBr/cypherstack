@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Generate a public CypherStack status page from public gossip.
+
+Any volunteer can run this on a schedule (cron/systemd timer) and
+publish the resulting static HTML wherever they like — that is the
+"public, volunteer-run status page" of the v1.0 roadmap. It polls
+each given peer's public ``GET /posts`` listing (the same listing
+gossip sync uses), counts copies per post among reachable sampled
+nodes, and writes a page with no JavaScript and no external
+resources. No reader data is collected: readers never touch this
+script, and the page it writes tracks nobody.
+
+The result is a sample, not a census: only the peers you pass are
+counted, listings are self-reported (a lying or Sybil peer can
+inflate copy counts), and unreachable peers are reported, not hidden.
+
+Usage:
+    python3 scripts/status_page.py \
+        --peer https://node.example:8777 \
+        --peer http://another.example:8777 \
+        --out status.html            # or --json for machine-readable
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cypherstack.node import MAX_LISTING_BYTES, _json_object, _read_limited
+from cypherstack.status import collect_status, render_status_page
+
+
+def fetch_listing(peer_url: str):
+    scheme = urlparse(peer_url).scheme.lower()
+    if scheme == "ws":
+        peer_url = "http://" + peer_url[len("ws://"):]
+    elif scheme == "wss":
+        peer_url = "https://" + peer_url[len("wss://"):]
+    elif scheme not in ("http", "https"):
+        raise ValueError(f"unsupported peer scheme: {scheme}")
+    request = Request(f"{peer_url.rstrip('/')}/posts")
+    with urlopen(request, timeout=10) as resp:
+        listing = _json_object(
+            _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
+    if listing is None:
+        raise ValueError("peer listing is not a JSON object")
+    return listing
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--peer", action="append", default=[],
+                        metavar="URL",
+                        help="peer base URL to sample (repeatable)")
+    parser.add_argument("--out", metavar="PATH",
+                        help="write the page here instead of stdout")
+    parser.add_argument("--json", action="store_true",
+                        help="emit the machine-readable status JSON")
+    args = parser.parse_args(argv)
+    if not args.peer:
+        parser.error("at least one --peer is required")
+    status = collect_status(args.peer, fetch_listing)
+    text = (json.dumps(status.to_dict(), indent=2) + "\n" if args.json
+            else render_status_page(status))
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

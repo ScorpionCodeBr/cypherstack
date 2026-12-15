@@ -218,9 +218,23 @@
   his behalf, and its absence does not block the independent review
   (reviewers use throwaway test keys). Step-by-step guide, including backup, verification,
   and lost/compromised-key procedures: `docs/INIT_KEY_CEREMONY.md`.
-- [ ] A public, volunteer-run status page showing network health
+- [x] A public, volunteer-run status page showing network health
   (copies per post, node count) — computed from public gossip, never
   from tracking readers.
+  Implemented 2026-12-15: `cypherstack/status.py` polls each
+  operator-configured peer's public `GET /posts` gossip listing
+  (bounded: 100 peers, 1 MiB listing cap, 10,000 CIDs per peer with
+  truncation reported, duplicates counted once, malformed listings
+  counted unreachable), node routes `GET /status` (static HTML, no
+  JavaScript, nothing external) and `GET /status.json`, cached 60 s
+  so requests cannot amplify into polling storms, plus
+  `scripts/status_page.py` for a volunteer to regenerate and host a
+  static page anywhere; 8 tests in `tests/test_status.py`, see
+  `docs/STATUS_PAGE.md`. Honest limits stated on the page itself:
+  a sample of configured peers, not a network census; listings are
+  self-reported, so a lying or Sybil peer can inflate copy counts;
+  unreachable nodes are counted, not hidden; no reader data exists
+  anywhere in the path.
 - [x] Deletion that sticks, local half (adversarial review
   2026-12-09, finding C2 — one of the four blockers before v1.0 is
   credible). Implemented 2026-12-12, local only: persistent

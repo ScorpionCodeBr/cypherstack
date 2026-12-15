@@ -54,6 +54,8 @@ from .revocation import (KeyStatus, RevocationStatement, resolve_status)
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
+from .status import (NetworkStatus, NodeSample, collect_status,
+                     render_status_page)
 from .store import ContentStore, is_valid_cid
 from .timekeeping import TIMEKEEPING_POLICY
 from .tips import TipProfile
@@ -347,6 +349,13 @@ class VolunteerNode:
         self.sync_cooldown_seconds = SYNC_COOLDOWN_SECONDS
         self._last_sync_trigger = 0.0
         self._sync_trigger_lock = threading.Lock()
+        # Public status page cache (v1.0, see status.py): computing
+        # status polls every configured peer, so unauthenticated
+        # /status requests serve a cached snapshot instead of each
+        # triggering a fresh polling round (amplification bound).
+        self.status_cache_seconds = 60.0
+        self._status_cache: tuple[float, NetworkStatus] | None = None
+        self._status_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -1199,6 +1208,50 @@ class VolunteerNode:
         finally:
             conn.close()
 
+    def network_status(self, *, force: bool = False) -> NetworkStatus:
+        """Public network health from this node's peer sample.
+
+        Polls each operator-configured peer's public ``GET /posts``
+        listing (the same listing gossip uses; ws/wss peers are
+        sampled over their http/https equivalent) and counts copies
+        per post among reachable sampled nodes, this node included.
+        The peer list is never requester-supplied, polling is bounded
+        (peer cap, listing byte cap, short timeout), and the result
+        is cached so /status cannot amplify into a polling storm.
+        No reader data exists anywhere in this path.
+        """
+        with self._status_lock:
+            cached = self._status_cache
+            if (not force and cached is not None
+                    and time.monotonic() - cached[0]
+                    < self.status_cache_seconds):
+                return cached[1]
+
+            def fetch_listing(peer_url: str):
+                scheme = urlparse(peer_url).scheme.lower()
+                if scheme == "ws":
+                    peer_url = "http://" + peer_url[len("ws://"):]
+                elif scheme == "wss":
+                    peer_url = "https://" + peer_url[len("wss://"):]
+                elif scheme not in ("http", "https"):
+                    raise ValueError(f"unsupported peer scheme: {scheme}")
+                with self._open(f"{peer_url.rstrip('/')}/posts",
+                                timeout=5) as resp:
+                    listing = _json_object(
+                        _read_limited(resp, MAX_LISTING_BYTES)
+                        .decode("utf-8"))
+                if listing is None:
+                    raise ValueError("peer listing is not a JSON object")
+                return listing
+
+            local = NodeSample(
+                url=self.base_url, reachable=True,
+                cids=frozenset(self.store.cids()))
+            status = collect_status(list(self.peers), fetch_listing,
+                                    local=local)
+            self._status_cache = (time.monotonic(), status)
+            return status
+
     def gossip(self) -> dict[str, int]:
         """One sync round with every known peer. Returns {peer: new_posts}."""
         with self._state_lock:
@@ -1559,6 +1612,12 @@ class VolunteerNode:
                         self._send_json({"error": "not found"}, status=404)
                     else:
                         self._send_json(post.to_dict())
+                elif path == "/status":
+                    self._send_text(
+                        render_status_page(node.network_status()),
+                        "text/html; charset=utf-8")
+                elif path == "/status.json":
+                    self._send_json(node.network_status().to_dict())
                 elif path == "/info":
                     info = {
                         "node": node.name,
@@ -1572,6 +1631,7 @@ class VolunteerNode:
                         "tips": True,
                         "revocations": True,
                         "encrypted_posts": True,
+                        "status_page": True,
                         "version": "cypherstack/0.1",
                     }
                     if node.onion_address is not None:
