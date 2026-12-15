@@ -268,6 +268,12 @@ What happens:
   window is also searched in
   escape-decoded regions around each escape, with the escaped
   run redacted in reports; innocent escapes still ship. The same
+  material Unicode-folded (fullwidth, mathematical or circled
+  characters, or invisible format characters inserted at its
+  structural characters) refuses the same way: regions around
+  the characters that fold to ASCII are also searched in
+  their NFKC-folded view, with the folded run redacted in
+  reports; innocent folded text still ships. The same
   material saved as UTF-16/UTF-32 text (a
   Windows editor's default) refuses the same way. The content
   scan streams files with a 128 KiB

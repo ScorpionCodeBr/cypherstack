@@ -1055,8 +1055,8 @@ def _display_path(path: str) -> str:
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
-    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85-encoded or escape-encoded,
-    is redacted at the match:
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85-encoded,
+    escape-encoded or Unicode-folded, is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
     redacted = _redact_encoded_credentials(
@@ -2187,10 +2187,16 @@ def _separator_hex_candidates(window: bytes):
 
 
 def _decoded_carries_credential(data: bytes, depth: int) -> bool:
-    if len(data) < 192 and not _mostly_printable(data):
-        return False
     if _PRIVATE_KEY_BLOCK_RE.search(data):
         return True
+    # A base64 value that decodes to a Unicode-folded token (the
+    # fullwidth form below) is one decode from raw the same way;
+    # the folded view is mostly non-ASCII bytes, so this check
+    # runs before the printable gates below.
+    if _unicode_folded_carries_credential(data, depth):
+        return True
+    if len(data) < 192 and not _mostly_printable(data):
+        return False
     if depth >= 1 or not _mostly_printable(data):
         return False
     # Double encoding: the decoded text is itself an encoded
@@ -2200,6 +2206,7 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     view = _escape_decoded_view(data)
     if view is not None and (
         _PRIVATE_KEY_BLOCK_RE.search(view)
+        or _unicode_folded_carries_credential(view, depth)
         or any(
             _decoded_carries_credential(decoded, depth + 1)
             for decoded in _encoded_candidates(view)
@@ -2212,12 +2219,14 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     )
 
 
-def _encoded_carries_credential(window: bytes) -> bool:
+def _encoded_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
     return any(
-        _decoded_carries_credential(decoded, 0)
+        _decoded_carries_credential(decoded, depth)
         for decoded in _encoded_candidates(window)
     ) or any(
-        _decoded_carries_credential(decoded, 0)
+        _decoded_carries_credential(decoded, depth)
         for decoded in _separator_hex_candidates(window)
     )
 
@@ -2280,13 +2289,119 @@ def _escape_decoded_regions(window: bytes):
             yield view
 
 
-def _escape_carries_credential(window: bytes) -> bool:
+def _escape_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
     """True if an escape-decoded region carries a credential."""
     return any(
         _PRIVATE_KEY_BLOCK_RE.search(view) is not None
-        or _encoded_carries_credential(view)
+        or _encoded_carries_credential(view, depth)
+        # Percent-escaped UTF-8 of a fullwidth token decodes to
+        # the folded form, one more mechanical step from raw.
+        or _unicode_folded_carries_credential(view, depth)
         for view in _escape_decoded_regions(window)
     )
+
+
+# Unicode compatibility folding: a token pasted from a rich-text
+# page or a chat client can arrive in fullwidth characters
+# (``ｇｈｐ＿…``), mathematical or circled letters, or with
+# invisible format characters (zero-width space, soft hyphen,
+# word joiner) inserted at its structural characters. No ASCII
+# pattern matches, yet one NFKC normalization — the fold every
+# search box and copy-paste cleanup applies — restores the raw
+# credential exactly. Regions around the UTF-8 sequences of the
+# blocks that fold to ASCII (fullwidth, enclosed, mathematical,
+# letterlike, superscript/subscript, ligatures, small forms) and
+# around the invisible characters are therefore also searched in
+# their folded view: NFKC, format/variation-selector characters
+# removed, anything still non-ASCII become a space so it cannot
+# join two halves the raw text kept apart. Homoglyphs with no
+# compatibility decomposition (small caps, accented letters) do
+# not fold and are not claimed. A region that is not text-like
+# (control bytes throughout, as in a binary file where the
+# trigger sequences occur by chance) is not folded, the same
+# honest limit as the escape regions; a credential whose only
+# folded character sits more than 4 KiB from its far end could
+# likewise escape.
+_FOLDED_TRIGGER_RE = re.compile(
+    rb"\xef[\xbc\xbd\xac\xb9\xba]"  # fullwidth, ligatures, small forms
+    rb"|\xe2[\x84\x85\x91\x92\x93]"  # letterlike, roman, enclosed
+    rb"|\xe2\x81[\xa0\xb0-\xbc]"  # word joiner, super/subscripts
+    rb"|\xf0\x9d"  # mathematical alphanumerics
+    rb"|\xf0\x9f[\x84\x85]"  # enclosed alphanumeric supplement
+    rb"|\xe3\x80\x80"  # ideographic space
+    rb"|\xe2\x80[\x8b-\x8f]"  # zero-width and bidi format chars
+    rb"|\xc2[\xa0\xad\xb2\xb3\xb9]"  # NBSP, soft hyphen, superscripts
+    rb"|\xef\xbb\xbf"  # byte-order mark / zero-width no-break space
+    rb"|\xef\xb8[\x80-\x8f]"  # variation selectors
+    rb"|\xe1\xa0\x8e"  # Mongolian vowel separator
+    rb"|\xf3\xa0[\x80\x84]"  # tag characters, variation selectors
+)
+_FOLDED_REGION_BYTES = 4096
+# Bytes a text region is made of: printable ASCII, tab/newline,
+# and the bytes of UTF-8 sequences. Anything else is a control
+# byte; a region carrying many of them is binary, not a note.
+_TEXT_BYTES = bytes(range(32, 127)) + b"\t\r\n" + bytes(
+    range(128, 256)
+)
+
+
+def _fold_unicode(data: bytes) -> bytes:
+    text = unicodedata.normalize(
+        "NFKC", data.decode("utf-8", "replace")
+    )
+    return bytes(
+        ord(char) if ord(char) < 128 else 32
+        for char in text
+        if unicodedata.category(char) != "Cf"
+        and not 0xFE00 <= ord(char) <= 0xFE0F
+        and not 0xE0100 <= ord(char) <= 0xE01EF
+    )
+
+
+def _unicode_folded_regions(window: bytes):
+    """Folded slices of ``window`` around each folded character."""
+    spans = [
+        (match.start(), match.end())
+        for match in _FOLDED_TRIGGER_RE.finditer(window)
+    ]
+    if not spans:
+        return
+    regions: list[list[int]] = []
+    for start, end in spans:
+        low = max(0, start - _FOLDED_REGION_BYTES)
+        high = min(len(window), end + _FOLDED_REGION_BYTES)
+        if regions and low <= regions[-1][1]:
+            regions[-1][1] = max(regions[-1][1], high)
+        else:
+            regions.append([low, high])
+    for low, high in regions:
+        region = window[low:high]
+        control = len(region.translate(None, delete=_TEXT_BYTES))
+        if control > max(8, len(region) // 50):
+            continue
+        yield _fold_unicode(region)
+
+
+def _unicode_folded_carries_credential(
+    window: bytes, depth: int = 0
+) -> bool:
+    """True if a Unicode-folded region carries a credential.
+
+    The folded view's encoded and escape-encoded runs decode in
+    turn (a fullwidth base64 value, a folded percent-escape),
+    bounded by ``depth`` so nested encodings terminate.
+    """
+    for view in _unicode_folded_regions(window):
+        if _PRIVATE_KEY_BLOCK_RE.search(view):
+            return True
+        if depth < 2 and _mostly_printable(view) and (
+            _encoded_carries_credential(view, depth + 1)
+            or _escape_carries_credential(view, depth + 1)
+        ):
+            return True
+    return False
 
 
 def _redact_encoded_credentials(data: bytes) -> bytes:
@@ -2415,9 +2530,43 @@ def _redact_escape_credentials(data: bytes) -> bytes:
             return b"<redacted-private-key>"
         return match.group()
 
-    return _SEPARATOR_HEX_RE.sub(
-        replace_separator_hex, _ESCAPE_RUN_RE.sub(replace_run, data)
+    return _redact_unicode_folded_credentials(
+        _SEPARATOR_HEX_RE.sub(
+            replace_separator_hex,
+            _ESCAPE_RUN_RE.sub(replace_run, data),
+        )
     )
+
+
+_FOLDED_RUN_RE = re.compile(
+    rb"(?:[\x20-\x2e\x30-\x7e]"  # printable ASCII except the slash
+    rb"|[\xc2-\xdf][\x80-\xbf]"
+    rb"|[\xe0-\xef][\x80-\xbf]{2}"
+    rb"|[\xf0-\xf4][\x80-\xbf]{3}){16,}"
+)
+
+
+def _redact_unicode_folded_credentials(data: bytes) -> bytes:
+    """Replace Unicode-folded runs that fold to a credential.
+
+    The folded counterpart of ``_redact_escape_credentials``: a
+    path named with a fullwidth token must not be re-published
+    in the refusal report one normalization away from raw. A
+    run is a maximal stretch of printable and UTF-8 characters
+    within one path segment; only a run whose folded view
+    actually carries a credential is replaced, so an innocent
+    fullwidth name still prints as itself.
+    """
+
+    def replace_run(match: re.Match[bytes]) -> bytes:
+        run = match.group()
+        if run.isascii():
+            return run
+        if _unicode_folded_carries_credential(run):
+            return b"<redacted-private-key>"
+        return run
+
+    return _FOLDED_RUN_RE.sub(replace_run, data)
 
 
 # The content scan reads in chunks and carries an overlap tail
@@ -2462,6 +2611,8 @@ def _window_carries_credential(window: bytes) -> bool:
         return True
     if _escape_carries_credential(window):
         return True
+    if _unicode_folded_carries_credential(window):
+        return True
     if window.count(b"\x00") < 16:
         return False
     return any(
@@ -2489,8 +2640,9 @@ def _carries_private_key_block(path: Path) -> bool:
     so a credential straddling a chunk boundary is still found
     and a large file is never loaded whole. UTF-16/UTF-32
     encoded text is searched in its de-interleaved views, and
-    encoded material in its decoded views and
-    escape-encoded material in its escape-decoded view (see
+    encoded material in its decoded views,
+    escape-encoded material in its escape-decoded view, and
+    Unicode-folded material in its folded view (see
     above). Raises ``OSError`` for an unreadable file: a file
     that cannot be read cannot be cleared.
     """
@@ -2518,6 +2670,7 @@ def _path_carries_private_key_material(path: str) -> bool:
         _PRIVATE_KEY_BLOCK_RE.search(encoded) is not None
         or _encoded_carries_credential(encoded)
         or _escape_carries_credential(encoded)
+        or _unicode_folded_carries_credential(encoded)
     )
 
 
@@ -2830,7 +2983,10 @@ def private_key_leak_paths(
     (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
     and octal escapes, numeric and named HTML entities — the
     forms the hex takes in a URL, a mail archive, a JSON dump
-    or a saved web page). The
+    or a saved web page), and the Unicode-folded view of each
+    window (the hex in fullwidth characters, or with invisible
+    format characters inserted — the form it takes pasted from
+    a rich-text page). The
     path itself is
     searched too: a file *named* with the key ships it in the
     manifest. Files are streamed with an overlap, so a match
@@ -2885,7 +3041,7 @@ def private_key_leak_paths(
         lowered.upper().encode("utf-16-be"),
     }
 
-    def carries(data: bytes, escaped: bool = False) -> bool:
+    def carries(data: bytes, depth: int = 0) -> bool:
         if (
             hex_pattern.search(data) is not None
             or any(
@@ -2895,11 +3051,18 @@ def private_key_leak_paths(
             or any(needle in data for needle in exact)
         ):
             return True
-        if escaped:
+        if depth >= 2:
             return False
+        # The escape-decoded and Unicode-folded views search in
+        # turn, so a percent-escaped fullwidth hex and a
+        # fullwidth percent-escape both resolve; depth bounds
+        # the nesting.
         return any(
-            carries(view, escaped=True)
+            carries(view, depth + 1)
             for view in _escape_decoded_regions(data)
+        ) or any(
+            carries(view, depth + 1)
+            for view in _unicode_folded_regions(data)
         )
 
     root = Path(root)

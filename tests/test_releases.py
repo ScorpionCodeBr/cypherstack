@@ -5338,3 +5338,123 @@ def test_octal_and_named_entity_credentials_refuse_by_content(
     assert private_key_leak_paths(
         tmp_path, ["docs/notes.md"], key_hex
     ) == ["docs/notes.md"]
+
+
+def test_unicode_folded_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Unicode-folded credentials refuse like raw ones.
+
+    Regression: the content scan decoded the standard text and
+    escape encodings but not Unicode compatibility folding — a
+    token pasted from a rich-text page in fullwidth characters,
+    in mathematical or circled letters, or with invisible
+    format characters (zero-width space, soft hyphen) inserted
+    at its underscore matched no ASCII pattern and shipped
+    inside the signed release, one NFKC normalization from raw.
+    Regions around the characters that fold to ASCII are now
+    also searched in their folded view (whose encoded and
+    escape-encoded runs decode in turn), in contents and in
+    paths alike, with the folded run redacted in reports, and
+    the release-key leak scan searches the same view.
+    Innocent folded text — fullwidth prose, accented words, a
+    zero-width space in a sentence — still ships: folding is
+    not itself a finding. Tokens are built by concatenation
+    and folded at runtime so this shipped test file does not
+    itself carry one, raw or folded.
+    """
+    import base64
+
+    def fullwidth(text: str) -> str:
+        return "".join(
+            chr(0xFF01 + ord(char) - 0x21)
+            if "!" <= char <= "~"
+            else char
+            for char in text
+        )
+
+    def math_bold(text: str) -> str:
+        folded = []
+        for char in text:
+            if "a" <= char <= "z":
+                folded.append(chr(0x1D41A + ord(char) - 97))
+            elif "A" <= char <= "Z":
+                folded.append(chr(0x1D400 + ord(char) - 65))
+            elif char.isdigit():
+                folded.append(chr(0x1D7CE + ord(char) - 48))
+            else:
+                folded.append(char)
+        return "".join(folded)
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = "gh" + "p_" + "A1" * 18
+    for innocent in (
+        fullwidth("hello world, design notes for readers"),
+        "café — naïve façade, “quoted” prose…",
+        "design\u200bnotes and a soft\u00adhyphen",
+        "steps " + "".join(chr(0x2460 + n) for n in range(5)),
+    ):
+        notes.write_text("# notes\n" + innocent + "\n", "utf-8")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    circled_prefix = "".join(
+        chr(0x24D0 + ord(char) - 97) for char in token[:3]
+    )
+    folded_forms = (
+        fullwidth(token),
+        token.replace("_", "\uff3f"),
+        math_bold(token),
+        circled_prefix + "\uff3f" + token[4:],
+        token[:3] + "\u200b" + token[3:],
+        token[:3] + "\u00ad" + token[3:],
+        token[:3] + "\u2060\ufe0f" + token[3:],
+        base64.b64encode(fullwidth(token).encode()).decode(),
+        fullwidth(base64.b64encode(token.encode()).decode()),
+        "".join(
+            "%%%02X" % byte for byte in fullwidth(token).encode()
+        ),
+    )
+    for folded in folded_forms:
+        notes.write_text("# backup\n" + folded + "\n", "utf-8")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or folded.
+        assert token not in str(exc.value)
+        assert folded.strip() not in str(exc.value)
+
+    # Named into a path, the folded form refuses and is
+    # redacted in the report the same way; an innocent
+    # fullwidth name still ships and prints as itself.
+    notes.write_text("# notes\n")
+    folded_name = fullwidth(token)
+    planted = tmp_path / "docs" / f"{folded_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(
+        ValueError, match="private-key/credential material"
+    ) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert folded_name not in str(exc.value)
+    assert token not in str(exc.value)
+    planted.unlink()
+    (tmp_path / "docs" / f"{fullwidth('notes')}.md").write_text(
+        "# notes\n", "utf-8"
+    )
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    # The release-key leak scan searches the folded view too:
+    # the key's hex in fullwidth characters, or with an
+    # invisible character inserted, is the key, one
+    # normalization from raw.
+    key_hex = "ab" * 32
+    for folded in (
+        fullwidth(key_hex),
+        key_hex[:32] + "\u200b" + key_hex[32:],
+    ):
+        notes.write_text("backup: " + folded + "\n", "utf-8")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

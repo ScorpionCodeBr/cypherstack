@@ -310,8 +310,16 @@ dashed byte pairs) — refuses the same way: each window is also searched in esc
 around each escape, whose base64/hex runs decode in turn, in
 contents and in paths, with the escaped run redacted in
 reports. Innocent
-escapes still ship.
-The same
+escapes still ship. The same material Unicode-folded —
+fullwidth, mathematical or circled characters, or invisible
+format characters inserted at its structural characters (a
+token pasted from a rich-text page) — refuses the same way:
+regions around the characters that fold to ASCII are also
+searched in their NFKC-folded view, whose encoded and
+escape-encoded runs decode in turn, in contents and in paths,
+with the folded run redacted in reports. Innocent folded text
+still ships; homoglyphs with no compatibility decomposition
+do not fold and are not caught. The same
 material encoded as UTF-16/UTF-32 text — a note saved by a
 Windows editor, every ASCII byte padded with NULs — refuses
 the same way: the scan also searches the de-interleaved

@@ -101,6 +101,7 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "base64/hex-encoded",
         "base32/base85-encoded",
         "escape-encoded",
+        "Unicode-folded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase
