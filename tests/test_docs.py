@@ -113,7 +113,6 @@ def test_reviewer_package_claims_every_credential_class() -> None:
         "Atbash-encoded",
         "UTF-7-encoded",
         "reversed-encoded",
-        "keyboard-shifted-encoded",
     ):
         assert phrase in releases, phrase
         assert phrase in review, phrase

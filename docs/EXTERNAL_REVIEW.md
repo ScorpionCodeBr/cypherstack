@@ -18,7 +18,7 @@ cryptography.
 
 Current state: v0.1 through v0.4 are implemented and the v1.0 release
 tooling (reproducible builds, signed releases) is done. The test suite
-has 373 tests, all passing. **No independent security review has been
+has 372 tests, all passing. **No independent security review has been
 done.** A self-review exists (see "Prior self-review" below) — it is
 background reading, not a substitute for this review. The network has
 no real users, nodes, or adoption yet; review the code and the design,
@@ -176,7 +176,7 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   optional separators between bytes or as a `0x`/decimal byte array,
   base64/base32 line-wrapped or not, base58/Crockford/Z85,
   uuencode/xxencode, base45, BinHex 4.0, yEnc, ROT13,
-  ROT47, Atbash, UTF-7, reversed, keyboard-shifted,
+  ROT47, Atbash, UTF-7, reversed,
   UTF-16 hex), so the
   hex pasted into an innocent `docs/notes.md` refuses the cut
   naming paths only, never the key; that is this key in those
@@ -432,22 +432,7 @@ The claims worth testing are in `docs/ANONYMITY.md` (threat model) and
   runs decode in turn, in contents and in paths, with the
   reversed run redacted in reports, and the signing-side
   scan searches the same form of the release key itself;
-  innocent reversed prose still ships. The same material
-  keyboard-shifted-encoded (typed with the hands one key
-  to the right or to the left on a QWERTY keyboard, every
-  character replaced by its neighbor on the same row and
-  shift layer, one mechanical unshift from raw) refuses
-  the same way: each window is also searched in both
-  keyboard-shifted views, whose encoded and
-  escape-encoded runs decode in turn, in contents and in
-  paths, with the keyboard-shifted run redacted in
-  reports, and the signing-side scan searches the same
-  form of the release key itself; innocent
-  keyboard-shifted prose still ships, other keyboard
-  layouts (AZERTY, Dvorak, ABNT, ...) are not caught, and
-  neither is a credential carrying a character at the
-  row end the hands shifted toward, which has no
-  neighbor to be typed as.
+  innocent reversed prose still ships.
   The content
   scan streams files with a 128 KiB overlap, so a long
   credential — a many-claim JSON Web Token, a long
@@ -709,10 +694,10 @@ No login or account is needed; after those installs, no network
 access is needed for the test suite. Without Node.js, the frontend
 dependencies, or `openssl`, the affected tests skip instead of
 failing, so the count below is lower — a skip is not a pass, and the
-373 figure assumes all three are present.
+372 figure assumes all three are present.
 
 ```sh
-# Full test suite (373 tests; takes about a minute)
+# Full test suite (372 tests; takes about a minute)
 python -m pytest tests/ -q
 
 # End-to-end demo: node, publish, gossip, offline-origin survival
