@@ -5157,3 +5157,94 @@ def test_escape_encoded_credentials_refuse_by_content(
     assert private_key_leak_paths(
         tmp_path, ["docs/notes.md"], key_hex
     ) == ["docs/notes.md"]
+
+
+def test_base32_base85_encoded_credentials_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Base32/base85-encoded credentials refuse like raw ones.
+
+    Regression: the content scan decoded base64/hex and the
+    escape encodings but not the other standard text encodings
+    a credential is pasted in — base32/base32hex (the
+    authenticator-setup and config-file forms, either case,
+    line-wrapped) and base85/ascii85 (the Python-repr,
+    PostScript/PDF and binary-patch forms, ascii85 framing and
+    a label glued on with an alphabet character included) — so
+    each pasted into ``docs/notes.md`` matched no pattern and
+    shipped inside the signed release, one mechanical decode
+    from raw. Candidate runs in each alphabet are now decoded
+    and searched with the same patterns, in contents and in
+    paths alike, with the encoded run redacted in reports; the
+    release-key leak scan searches the same encodings of the
+    key itself. Encoded public material still ships: decoding
+    is not itself a finding. Tokens are built by concatenation
+    and encoded at runtime so this shipped test file does not
+    itself carry one, raw or encoded.
+    """
+    import base64
+
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    token = ("ghp_" + "A1" * 18).encode()
+    for innocent in (
+        base64.b32encode(b"public design notes, nothing secret"),
+        base64.b85encode(b"public design notes, nothing secret"),
+        base64.a85encode(b"public design notes, nothing secret"),
+        b"some_very_long_function_name_here_and_more_text",
+    ):
+        notes.write_bytes(b"# notes\n" + innocent + b"\n")
+        build_manifest(tmp_path, "9.9.9", 0)
+
+    encoded_forms = (
+        base64.b32encode(token),
+        base64.b32encode(token).lower(),
+        base64.b32encode(token).rstrip(b"="),
+        base64.b32hexencode(token),
+        base64.encodebytes(base64.b32encode(token)),
+        base64.b85encode(token),
+        base64.a85encode(token),
+        b"<~" + base64.a85encode(token) + b"~>",
+        b"TOKEN=" + base64.b85encode(token),
+        b"TOKEN=" + base64.a85encode(token),
+        base64.b32encode(base64.b64encode(token)),
+    )
+    for encoded in encoded_forms:
+        notes.write_bytes(b"# backup\n" + encoded + b"\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        # The refusal names the place, never the credential,
+        # raw or encoded.
+        assert token.decode() not in str(exc.value)
+        assert encoded.decode().strip() not in str(exc.value)
+
+    # Named into a path, the encoded form refuses and is
+    # redacted in the report the same way.
+    notes.write_text("# notes\n")
+    encoded_name = base64.b32encode(token).decode()
+    planted = tmp_path / "docs" / f"{encoded_name}.md"
+    planted.write_text("# innocent contents\n")
+    with pytest.raises(
+        ValueError, match="private-key/credential material"
+    ) as exc:
+        build_manifest(tmp_path, "9.9.9", 0)
+    assert encoded_name not in str(exc.value)
+    assert token.decode() not in str(exc.value)
+    planted.unlink()
+
+    # The release-key leak scan searches the same encodings of
+    # the key itself: the key base32hex/base85/ascii85-encoded
+    # in a note is the key, one decode from raw.
+    key_hex = "ab" * 32
+    raw_key = bytes.fromhex(key_hex)
+    for encoded in (
+        base64.b32hexencode(raw_key),
+        base64.b85encode(raw_key),
+        base64.a85encode(raw_key),
+    ):
+        notes.write_bytes(b"backup: " + encoded + b"\n")
+        assert private_key_leak_paths(
+            tmp_path, ["docs/notes.md"], key_hex
+        ) == ["docs/notes.md"]

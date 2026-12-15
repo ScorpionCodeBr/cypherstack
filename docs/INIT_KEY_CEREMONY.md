@@ -258,7 +258,11 @@ What happens:
   secret value, a hex dump of a key file, double-encoded
   included) refuses the same way: candidate encoded runs are
   decoded and searched with the same patterns. The same
-  material escape-encoded (percent-encoding, quoted-printable,
+  material base32/base85-encoded (base32/base32hex, either
+  case, line-wrapped; base85/ascii85, ascii85 framing
+  included) refuses the same way, and the signing-side scan
+  searches the same encodings of the release key itself. The
+  same material escape-encoded (percent-encoding, quoted-printable,
   `\uXXXX` / `\xXX` escapes, numeric HTML entities, separator
   hex) refuses the same way: each window is also searched in
   escape-decoded regions around each escape, with the escaped

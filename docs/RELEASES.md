@@ -294,7 +294,13 @@ candidate base64/base64url (contiguous or line-wrapped) and
 hex runs are decoded and searched with the same patterns, in
 contents and in paths, and reports redact the encoded run.
 Encoded public material still ships; decoding is not itself
-a finding. The same material escape-encoded — percent-encoding
+a finding. The same material base32/base85-encoded —
+base32/base32hex (the authenticator-setup and config-file
+forms, either case, line-wrapped) and base85/ascii85 (the
+Python-repr, PostScript/PDF and binary-patch forms, ascii85
+framing and a label glued on with an alphabet character
+included) — refuses the same way, and the signing-side scan
+searches the same encodings of the release key itself. The same material escape-encoded — percent-encoding
 (a token in a URL or form dump), quoted-printable (a mail
 archive), `\uXXXX` / `\xXX` escapes (a JSON or JS string
 dump), numeric HTML entities (a saved web page), separator

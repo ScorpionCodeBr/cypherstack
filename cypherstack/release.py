@@ -1055,7 +1055,7 @@ def _display_path(path: str) -> str:
     and a bidi override or lone surrogate must not make the
     reported name read as a different one (or fail to print). A
     path that itself carries recognizable private-key/credential material
-    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex-encoded or escape-encoded,
+    (see ``_PRIVATE_KEY_BLOCK_RE`` below), raw, base64/hex/base32/base85-encoded or escape-encoded,
     is redacted at the match:
     reporting the refusal must not re-publish the key into logs.
     """
@@ -1859,6 +1859,19 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 # search each; long decodings are searched outright, so a token
 # inside a larger encoded document is still found.
 #
+# Base32/base85 encodings refuse too: base32 and base32hex
+# (the authenticator-setup and config-file forms, either case,
+# line-wrapped included) and base85/ascii85 (the Python-repr,
+# PostScript/PDF and binary-patch forms, ascii85 ``<~ ~>``
+# framing included) are the other standard text encodings a
+# credential is pasted in, and none of them matched a pattern
+# above either. Candidate runs in each alphabet are decoded
+# and searched the same way; a label glued to the value with
+# an alphabet character (``TOKEN=<base85>``) is tried from
+# after the separator too. Decoding is not itself a finding:
+# an encoded public key, prose or hash whose decoding matches
+# nothing still ships.
+#
 # Escape encodings refuse too: percent-encoding (a token in a
 # URL or a form dump), quoted-printable (a token in a mail
 # archive or an .eml backup), ``\uXXXX`` / ``\xXX`` escapes (a
@@ -1879,6 +1892,16 @@ _B64_WRAPPED_RE = re.compile(
     rb"[ \t]*){1,}[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])"
 )
 _HEX_CANDIDATE_RE = re.compile(rb"[0-9a-fA-F]{40,}")
+_B32_CANDIDATE_RE = re.compile(rb"[A-Za-z2-7]{32,}={0,6}")
+_B32HEX_CANDIDATE_RE = re.compile(rb"[0-9A-Va-v]{32,}={0,6}")
+_B32_WRAPPED_RE = re.compile(
+    rb"(?<![A-Za-z2-7=])(?:[A-Za-z2-7]{16,}={0,6}[ \t]*\r?\n"
+    rb"[ \t]*){1,}[A-Za-z2-7]{8,}={0,6}(?![A-Za-z2-7=])"
+)
+_B85_CANDIDATE_RE = re.compile(
+    rb"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]{40,}"
+)
+_A85_CANDIDATE_RE = re.compile(rb"[!-u]{40,}")
 _PRINTABLE_BYTES = bytes(range(32, 127)) + b"\t\r\n"
 
 
@@ -1907,8 +1930,66 @@ def _decode_base64_candidate(candidate: bytes) -> bytes | None:
         return None
 
 
+def _decode_base32_candidate(
+    candidate: bytes, hex_alphabet: bool = False
+) -> bytes | None:
+    body = candidate.rstrip(b"=")
+    # Padding, when present, completes an 8-char group; an
+    # unpadded body is a whole number of groups minus a valid
+    # remainder. One case only: a mixed-case run is an
+    # identifier, not an encoding.
+    if candidate[len(body) :] and len(candidate) % 8:
+        return None
+    if len(body) % 8 not in (0, 2, 4, 5, 7):
+        return None
+    if any(97 <= char <= 122 for char in body) and any(
+        65 <= char <= 90 for char in body
+    ):
+        return None
+    decode = (
+        base64.b32hexdecode if hex_alphabet else base64.b32decode
+    )
+    try:
+        return decode(body.upper() + b"=" * (-len(body) % 8))
+    except (ValueError, binascii.Error):
+        return None
+
+
+def _base85_decodings(candidate: bytes, ascii85: bool = False):
+    """Decoded bytes of a base85/ascii85 run and its suffixes.
+
+    ``=`` and ``:`` are alphabet characters, so a label glued
+    to the value (``TOKEN=<value>``) merges into the run and
+    shifts every group; the suffix after such a separator
+    near the start is decoded too, as is the suffix after a
+    path separator in an ascii85 run (``/`` is in its
+    alphabet) and after ascii85 ``<~`` framing.
+    """
+    starts = [0]
+    if candidate.startswith(b"<~"):
+        starts.append(2)
+    # A label is short, and each suffix decode costs a pattern
+    # search over the whole run, so only the first few
+    # separators of a not-huge run are tried.
+    if len(candidate) <= 64 * 1024:
+        for index, char in enumerate(candidate[:64]):
+            if char in b"=:/" and index + 1 < len(candidate):
+                starts.append(index + 1)
+                if len(starts) >= 4:
+                    break
+    decode = base64.a85decode if ascii85 else base64.b85decode
+    for start in starts:
+        run = candidate[start:]
+        if len(run) < 40:
+            continue
+        try:
+            yield start, decode(run)
+        except (ValueError, binascii.Error):
+            continue
+
+
 def _encoded_candidates(window: bytes):
-    """Decoded bytes of every base64/hex run in ``window``."""
+    """Decoded bytes of every encoded run in ``window``."""
     for match in _B64_CANDIDATE_RE.finditer(window):
         decoded = _decode_base64_candidate(match.group())
         if decoded is not None:
@@ -1939,6 +2020,34 @@ def _encoded_candidates(window: bytes):
             yield bytes.fromhex(text.decode("ascii"))
         except ValueError:
             continue
+    for pattern, hex_alphabet in (
+        (_B32_CANDIDATE_RE, False),
+        (_B32HEX_CANDIDATE_RE, True),
+    ):
+        for match in pattern.finditer(window):
+            decoded = _decode_base32_candidate(
+                match.group(), hex_alphabet
+            )
+            if decoded is not None:
+                yield decoded
+    if b"\n" in window and _mostly_printable(window):
+        for match in _B32_WRAPPED_RE.finditer(window):
+            joined = re.sub(rb"[ \t\r\n]+", b"", match.group())
+            for hex_alphabet in (False, True):
+                decoded = _decode_base32_candidate(
+                    joined, hex_alphabet
+                )
+                if decoded is not None:
+                    yield decoded
+    for pattern, ascii85 in (
+        (_B85_CANDIDATE_RE, False),
+        (_A85_CANDIDATE_RE, True),
+    ):
+        for match in pattern.finditer(window):
+            for _start, decoded in _base85_decodings(
+                match.group(), ascii85
+            ):
+                yield decoded
 
 
 _PERCENT_ESCAPE_RE = re.compile(rb"%([0-9a-fA-F]{2})")
@@ -2105,7 +2214,7 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
 
     Reporting a refused path must not re-publish the key in a
     form one decode away from raw, so a path carrying a
-    base64/hex credential is redacted at the encoded run, the
+    encoded credential is redacted at the encoded run, the
     same way a raw token in a path is redacted at the match.
     """
 
@@ -2143,8 +2252,39 @@ def _redact_encoded_credentials(data: bytes) -> bytes:
             return b"<redacted-private-key>"
         return match.group()
 
+    def replace_base32(hex_alphabet: bool):
+        def substitute(match: re.Match[bytes]) -> bytes:
+            decoded = _decode_base32_candidate(
+                match.group(), hex_alphabet
+            )
+            if decoded is not None and _decoded_carries_credential(
+                decoded, 0
+            ):
+                return b"<redacted-private-key>"
+            return match.group()
+
+        return substitute
+
+    def replace_base85(ascii85: bool):
+        def substitute(match: re.Match[bytes]) -> bytes:
+            run = match.group()
+            for start, decoded in _base85_decodings(run, ascii85):
+                if _decoded_carries_credential(decoded, 0):
+                    return run[:start] + b"<redacted-private-key>"
+            return run
+
+        return substitute
+
     redacted = _HEX_CANDIDATE_RE.sub(
         replace_hex, _B64_CANDIDATE_RE.sub(replace, data)
+    )
+    redacted = _B32HEX_CANDIDATE_RE.sub(
+        replace_base32(True),
+        _B32_CANDIDATE_RE.sub(replace_base32(False), redacted),
+    )
+    redacted = _A85_CANDIDATE_RE.sub(
+        replace_base85(True),
+        _B85_CANDIDATE_RE.sub(replace_base85(False), redacted),
     )
     return _redact_escape_credentials(redacted)
 
@@ -2262,7 +2402,7 @@ def _carries_private_key_block(path: Path) -> bool:
     so a credential straddling a chunk boundary is still found
     and a large file is never loaded whole. UTF-16/UTF-32
     encoded text is searched in its de-interleaved views, and
-    base64/hex-encoded material in its decoded views and
+    encoded material in its decoded views and
     escape-encoded material in its escape-decoded view (see
     above). Raises ``OSError`` for an unreadable file: a file
     that cannot be read cannot be cleared.
@@ -2597,8 +2737,9 @@ def private_key_leak_paths(
     optional whitespace/colon/dash/comma/dot/underscore separators
     between bytes and an optional ``0x`` per byte (the copy-paste,
     wrapped-line, and C/JS byte-array forms), base64 (standard and
-    URL-safe, padded or not, line-wrapped or not), base32,
-    UTF-16 hex, and the escape-decoded view of each window
+    URL-safe, padded or not, line-wrapped or not), base32 and
+    base32hex (padded or not), base85 and ascii85, UTF-16 hex,
+    and the escape-decoded view of each window
     (percent-encoding, quoted-printable, ``\\uXXXX`` / ``\\xXX``
     escapes, numeric HTML entities — the forms the hex takes in
     a URL, a mail archive, a JSON dump or a saved web page). The
@@ -2642,6 +2783,10 @@ def private_key_leak_paths(
             base64.urlsafe_b64encode(raw).rstrip(b"="),
             base64.b32encode(raw),
             base64.b32encode(raw).rstrip(b"="),
+            base64.b32hexencode(raw),
+            base64.b32hexencode(raw).rstrip(b"="),
+            base64.b85encode(raw),
+            base64.a85encode(raw),
         }
     ]
     exact = {
