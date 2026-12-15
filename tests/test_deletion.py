@@ -18,9 +18,11 @@ from urllib.request import urlopen
 
 import pytest
 
+from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
 from cypherstack.node import VolunteerNode
 from cypherstack.post import Post
+from cypherstack.tips import TipProfile
 from cypherstack.pruning import PrunePolicy, restore_archive, write_archive
 from cypherstack.store import ContentStore
 from cypherstack.sync import sync_pair
@@ -192,7 +194,10 @@ def test_deny_rejects_malformed_cid(author):
     with tempfile.TemporaryDirectory() as tmp:
         store = ContentStore(tmp)
         for bad in ("", "cs1-", "cs1-" + "z" * 64, "../etc/passwd",
-                    "cs1-enc-" + "a" * 64):
+                    # Revocation statements are deliberately not
+                    # deletable: hiding one would let a stolen key
+                    # look active on this node.
+                    "cs1-rev-" + "a" * 64):
             with pytest.raises(ValueError):
                 store.deny(bad)
         assert store.denied_cids() == []
@@ -312,3 +317,148 @@ def test_search_index_forgets_deleted_post(author):
         assert [p.cid for p in store.search("UniqueNeedleTitle")] == [post.cid]
         store.deny(post.cid)
         assert store.search("UniqueNeedleTitle") == []
+
+
+# ---------------------------------------------------------------------------
+# Encrypted envelopes and tip profiles (the recorded C2 gap, closed)
+# ---------------------------------------------------------------------------
+
+_BTC = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
+
+
+def _envelope(author):
+    envelope, _key = EncryptedPost.create(
+        author, "Sealed", "secret body", created_at=1000)
+    return envelope
+
+
+def _tips(author, updated_at=1000):
+    return TipProfile.create(
+        author, [{"network": "bitcoin", "address": _BTC}],
+        updated_at=updated_at)
+
+
+def test_deleted_envelope_does_not_resurrect_via_gossip_or_restart(author):
+    envelope = _envelope(author)
+    with tempfile.TemporaryDirectory() as tmp:
+        a = VolunteerNode("a", Path(tmp) / "a", port=0)
+        b = VolunteerNode("b", Path(tmp) / "b", port=0)
+        a.publish_encrypted(envelope)
+        sync_pair(a, b)
+        assert b.get_encrypted(envelope.cid) is not None
+        assert b.delete_content(envelope.cid) is True
+        assert b.get_encrypted(envelope.cid) is None
+        assert not (Path(tmp) / "b" / "encrypted"
+                    / f"{envelope.cid}.json").exists()
+        # Gossip and direct republication are refused; the refusal
+        # consumes no anti-spam quota (status is "denied", not stored).
+        sync_pair(a, b)
+        assert b.get_encrypted(envelope.cid) is None
+        assert b.publish_encrypted_status(envelope) == "denied"
+        assert b.publish_encrypted(envelope) is False
+        # Restart: the record loads first and keeps refusing.
+        b2 = VolunteerNode("b", Path(tmp) / "b", port=0)
+        assert b2.get_encrypted(envelope.cid) is None
+        assert b2.publish_encrypted_status(envelope) == "denied"
+        # Only the operator lifts it; then gossip may bring it back.
+        assert b2.undelete_content(envelope.cid) is True
+        sync_pair(a, b2)
+        assert b2.get_encrypted(envelope.cid) is not None
+
+
+def test_preemptive_envelope_denial_and_copied_back_file_unlinked(author):
+    envelope = _envelope(author)
+    with tempfile.TemporaryDirectory() as tmp:
+        b = VolunteerNode("b", Path(tmp) / "b", port=0)
+        # Denying an envelope never held pre-blocks it.
+        assert b.delete_content(envelope.cid) is True
+        assert b.publish_encrypted_status(envelope) == "denied"
+        # A denied envelope file copied back by hand is unlinked at
+        # startup, not merely skipped.
+        enc_dir = Path(tmp) / "b" / "encrypted"
+        enc_dir.mkdir(parents=True, exist_ok=True)
+        copied = enc_dir / f"{envelope.cid}.json"
+        copied.write_text(envelope.to_json(), encoding="utf-8")
+        b2 = VolunteerNode("b", Path(tmp) / "b", port=0)
+        assert b2.get_encrypted(envelope.cid) is None
+        assert not copied.exists()
+
+
+def test_deleted_tip_profile_does_not_resurrect_via_gossip_or_restart(author):
+    profile = _tips(author)
+    with tempfile.TemporaryDirectory() as tmp:
+        a = VolunteerNode("a", Path(tmp) / "a", port=0)
+        b = VolunteerNode("b", Path(tmp) / "b", port=0)
+        a.publish_tips(profile)
+        sync_pair(a, b)
+        assert b.get_tips(author.public_key_hex).tid == profile.tid
+        assert b.delete_content(profile.tid) is True
+        assert b.get_tips(author.public_key_hex) is None
+        assert not (Path(tmp) / "b" / "tips"
+                    / f"{author.public_key_hex}.json").exists()
+        sync_pair(a, b)
+        assert b.get_tips(author.public_key_hex) is None
+        assert b.publish_tips_status(profile) == "denied"
+        assert b.publish_tips(profile) is False
+        # Restart keeps refusing; a copied-back file is unlinked.
+        tips_dir = Path(tmp) / "b" / "tips"
+        tips_dir.mkdir(parents=True, exist_ok=True)
+        copied = tips_dir / f"{author.public_key_hex}.json"
+        copied.write_text(profile.to_json(), encoding="utf-8")
+        b2 = VolunteerNode("b", Path(tmp) / "b", port=0)
+        assert b2.get_tips(author.public_key_hex) is None
+        assert not copied.exists()
+        # A different (newer) profile is different content: deleting
+        # one TID does not block the author's next profile.
+        newer = _tips(author, updated_at=2000)
+        assert newer.tid != profile.tid
+        assert b2.publish_tips(newer) is True
+        assert b2.get_tips(author.public_key_hex).tid == newer.tid
+
+
+def test_http_doors_do_not_leak_envelope_or_tip_deletion(author):
+    envelope = _envelope(author)
+    profile = _tips(author)
+    with tempfile.TemporaryDirectory() as tmp:
+        a = VolunteerNode("a", Path(tmp) / "a", port=_free_port())
+        b = VolunteerNode("b", Path(tmp) / "b", port=_free_port())
+        a.publish_encrypted(envelope)
+        a.publish_tips(profile)
+        a.serve()
+        b.serve()
+        try:
+            b.sync_with_peer(a.base_url)
+            assert b.get_encrypted(envelope.cid) is not None
+            assert b.get_tips(author.public_key_hex) is not None
+            b.delete_content(envelope.cid)
+            b.delete_content(profile.tid)
+            # HTTP gossip does not resurrect either.
+            b.sync_with_peer(a.base_url)
+            assert b.get_encrypted(envelope.cid) is None
+            assert b.get_tips(author.public_key_hex) is None
+            # Direct republication answers exactly like stored (no
+            # deletion oracle), for both doors.
+            from urllib.request import Request
+            for path, payload in (
+                    ("/encrypted-post", envelope.to_json()),
+                    ("/tips", profile.to_json())):
+                req = Request(f"{b.base_url}{path}",
+                              data=payload.encode("utf-8"),
+                              headers={"Content-Type": "application/json"},
+                              method="POST")
+                with urlopen(req, timeout=5) as resp:
+                    assert resp.status == 200
+                    assert json.loads(resp.read())["stored"] is True
+            assert b.get_encrypted(envelope.cid) is None
+            assert b.get_tips(author.public_key_hex) is None
+            # /info counts each kind, never the IDs themselves.
+            with urlopen(f"{b.base_url}/info", timeout=5) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+            assert info["denied_posts"] == 0
+            assert info["denied_encrypted"] == 1
+            assert info["denied_tips"] == 1
+            assert envelope.cid not in json.dumps(info)
+            assert profile.tid not in json.dumps(info)
+        finally:
+            a.stop()
+            b.stop()

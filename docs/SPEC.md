@@ -210,16 +210,19 @@ the network; pinned posts and pinned authors are never pruned. See
 `docs/STORAGE_PRUNING.md`.
 
 Local deletion is likewise an operator decision, never a network
-command: an operator MAY delete a post from their own node (for any
-reason, including a legal order in their jurisdiction) and record
-its CID in a persistent local denylist, so gossip — HTTP or
+command: an operator MAY delete content from their own node — a
+post, an encrypted envelope, or a tip profile, by content ID (for
+any reason, including a legal order in their jurisdiction) — and
+record the ID in a persistent local denylist, so gossip — HTTP or
 WebSocket — and direct publication cannot bring it back, across
 restarts. There is deliberately no HTTP delete endpoint, the
 denylist is never gossiped or advertised (``/info`` reports counts
-only, never which CIDs), a corrupt denylist record fails closed
+only, never which IDs), a corrupt denylist record fails closed
 (the node refuses to start rather than forget deletions), and no
-node's deletion removes the post from any other node: there is no
-network-wide delete and this mechanism does not create one. An
+node's deletion removes content from any other node: there is no
+network-wide delete and this mechanism does not create one.
+Revocation statements are not deletable this way, so a stolen key
+cannot be made to look active by hiding its revocation. An
 author-signed retract message is a separate, undecided protocol
 change (see §9). See `docs/DELETION.md`.
 

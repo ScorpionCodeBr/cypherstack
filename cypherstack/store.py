@@ -13,12 +13,18 @@ Deletion that sticks (adversarial review 2026-12-09, finding C2): a
 post the operator deletes, and a post the pruning policy removes, must
 not walk back in on the next gossip round. The store therefore keeps a
 persistent local record, ``denylist.json`` in the data directory, with
-two sets of CIDs:
+two sets of content IDs:
 
-- ``denied`` — CIDs the operator deleted from this node (for any
-  reason, including a legal order in their jurisdiction). ``put()``
-  refuses them, gossip never re-fetches them, and the refusal survives
-  restarts. Only an explicit operator action (``undeny``) lifts it.
+- ``denied`` — content IDs the operator deleted from this node (for
+  any reason, including a legal order in their jurisdiction): post
+  CIDs (``cs1-…``), encrypted-envelope CIDs (``cs1-enc-…``), and
+  tip-profile TIDs (``cs1-tip-…``). ``put()`` refuses denied posts,
+  the node refuses denied envelopes and tip profiles at its own
+  doors, gossip never re-fetches a denied post or envelope, and the
+  refusal survives restarts. Only an explicit operator action
+  (``undeny``) lifts it. Deletion is per content ID: a different
+  profile or envelope from the same author is different content and
+  is not refused by deleting one ID.
 - ``pruned`` — CIDs the pruning policy removed to bound disk use.
   ``put()`` refuses them too, so pruning actually bounds disk on a
   connected node instead of oscillating. An explicit operator action
@@ -90,11 +96,20 @@ FIRST_SEEN_FILE = "first_seen.json"
 FIRST_SEEN_FORMAT = "cypherstack-first-seen/1"
 
 _CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
+_CONTENT_ID_RE = re.compile(r"^cs1-(?:enc-|tip-)?[0-9a-f]{64}$")
 
 
 def is_valid_cid(cid: object) -> bool:
     """True for a well-formed post CID (``cs1-`` + 64 lowercase hex)."""
     return isinstance(cid, str) and _CID_RE.match(cid) is not None
+
+
+def is_valid_content_id(content_id: object) -> bool:
+    """True for any deletable content ID: a post CID (``cs1-…``), an
+    encrypted-envelope CID (``cs1-enc-…``), or a tip-profile TID
+    (``cs1-tip-…``)."""
+    return isinstance(content_id, str) \
+        and _CONTENT_ID_RE.match(content_id) is not None
 
 
 class ContentStore:
@@ -164,10 +179,14 @@ class ContentStore:
             if not isinstance(data, dict) \
                     or data.get("format") != DENYLIST_FORMAT:
                 raise ValueError("unknown format")
-            for key in ("denied", "pruned"):
+            # ``denied`` may hold any deletable content ID (post,
+            # envelope, tip profile); ``pruned`` is post CIDs only,
+            # because pruning only removes posts.
+            for key, valid in (("denied", is_valid_content_id),
+                               ("pruned", is_valid_cid)):
                 entries = data.get(key)
                 if not isinstance(entries, list) \
-                        or not all(is_valid_cid(c) for c in entries):
+                        or not all(valid(c) for c in entries):
                     raise ValueError(f"{key} is not a list of CIDs")
             self._denied = set(data["denied"])
             self._pruned = set(data["pruned"]) - self._denied
@@ -312,6 +331,13 @@ class ContentStore:
             return cid in self._pruned
 
     def denied_cids(self) -> list[str]:
+        """Denied *post* CIDs only (envelope/tip IDs are in
+        :meth:`denied_ids`)."""
+        with self._lock:
+            return sorted(c for c in self._denied if is_valid_cid(c))
+
+    def denied_ids(self) -> list[str]:
+        """Every denied content ID: posts, envelopes, tip profiles."""
         with self._lock:
             return sorted(self._denied)
 
@@ -336,21 +362,25 @@ class ContentStore:
     def deny(self, cid: str) -> bool:
         """Delete ``cid`` from this node and refuse it from now on.
 
-        The CID is recorded persistently *before* the post file is
+        ``cid`` may be a post CID, an encrypted-envelope CID, or a
+        tip-profile TID; for the latter two this records the refusal
+        and the node removes its copy (the store itself holds only
+        posts). The ID is recorded persistently *before* any file is
         unlinked, so even a crash in between cannot resurrect it: the
-        next start loads the record first and skips the file. Denying
-        a CID this node does not hold yet is allowed and meaningful —
-        it pre-blocks a post the operator must not store. Returns
-        True if the CID was newly denied.
+        next start loads the record first and unlinks the file.
+        Denying an ID this node does not hold yet is allowed and
+        meaningful — it pre-blocks content the operator must not
+        store. Returns True if the ID was newly denied.
         """
-        if not is_valid_cid(cid):
-            raise ValueError(f"not a post CID: {cid!r}")
+        if not is_valid_content_id(cid):
+            raise ValueError(f"not a content ID: {cid!r}")
         with self._lock:
             newly = cid not in self._denied
             self._denied.add(cid)
             self._pruned.discard(cid)  # denied is the stronger record
             self._save_denylist()
-            self._remove(cid)
+            if is_valid_cid(cid):
+                self._remove(cid)
             return newly
 
     def undeny(self, cid: str) -> bool:

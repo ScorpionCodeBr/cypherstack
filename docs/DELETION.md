@@ -14,14 +14,23 @@ false on a connected node. They are true now, locally.
 
 Each node's data directory holds `denylist.json`
 (`cypherstack-denylist/1`), a persistent local record with two sets
-of post CIDs:
+of content IDs:
 
-- **`denied`** — CIDs the operator deleted from this node, for any
-  reason. The store refuses them at the door (`ContentStore.put`),
-  HTTP gossip does not even download them, WebSocket gossip offers
-  are refused on arrival, direct publication is refused, and the
-  refusal survives restarts. Denying a CID the node does not hold
-  yet is allowed: it pre-blocks a post the operator must not store.
+- **`denied`** — content IDs the operator deleted from this node,
+  for any reason: post CIDs (`cs1-…`), encrypted-envelope CIDs
+  (`cs1-enc-…`), and tip-profile TIDs (`cs1-tip-…`). The store
+  refuses denied posts at the door (`ContentStore.put`), the node
+  refuses denied envelopes and tip profiles at its own doors, HTTP
+  gossip does not even download a denied post or envelope,
+  WebSocket gossip offers are refused on arrival, direct
+  publication is refused, and the refusal survives restarts.
+  Denying an ID the node does not hold yet is allowed: it
+  pre-blocks content the operator must not store. Deletion is per
+  content ID: a different envelope or tip profile from the same
+  author is different content and may still be stored — deleting
+  one tip profile does not block the author's next one, and an
+  older profile a peer still holds as current can return after
+  the newer one is deleted here.
 - **`pruned`** — CIDs the pruning policy removed to bound disk use.
   Also refused at the door, so pruning bounds disk instead of
   oscillating. This memory is weaker than a denial by design: an
@@ -48,29 +57,37 @@ command. There is deliberately **no HTTP delete endpoint** — an
 unauthenticated one would let anyone delete from your node.
 
 ```bash
-# Delete a post from this node and refuse it from now on
-# (repeatable; applied before serving or gossiping):
+# Delete content from this node and refuse it from now on
+# (repeatable; applied before serving or gossiping). The ID may be
+# a post CID, an encrypted-envelope CID, or a tip-profile TID:
 .venv/bin/python scripts/run_node.py --data ./data \
-    --delete-cid cs1-<64 hex>
+    --delete-cid cs1-<64 hex> \
+    --delete-cid cs1-enc-<64 hex> \
+    --delete-cid cs1-tip-<64 hex>
 
 # Lift a previous deletion; the next gossip round may fetch it again:
 .venv/bin/python scripts/run_node.py --data ./data \
     --undelete-cid cs1-<64 hex>
 ```
 
-In code: `VolunteerNode.delete_post(cid)` / `undelete_post(cid)`,
-backed by `ContentStore.deny` / `undeny` / `forget_pruned`.
+In code: `VolunteerNode.delete_content(content_id)` /
+`undelete_content(content_id)` (`delete_post` / `undelete_post`
+remain as post-named aliases), backed by `ContentStore.deny` /
+`undeny` / `forget_pruned`.
 
-`/info` reports `denied_posts` and `pruned_posts` as **counts only**.
-Which CIDs an operator deleted is their business — possibly a legal
-matter — and is never advertised to peers or readers. The doors do
-not leak it either: `POST /post` answers a valid-but-refused post
-exactly like a stored one (accepted at the door, silently dropped),
-and the WebSocket gossip acknowledgement counts valid posts
-accepted, not only newly stored ones — otherwise anyone holding a
-post could enumerate, node by node, who deleted it. Deletion also
-holds under concurrency: a `deny` that lands while a large post is
-still being verified wins, and the post is never stored or served.
+`/info` reports `denied_posts`, `denied_encrypted`, `denied_tips`,
+and `pruned_posts` as **counts only**. Which IDs an operator
+deleted is their business — possibly a legal matter — and is never
+advertised to peers or readers. The doors do not leak it either:
+`POST /post`, `POST /encrypted-post`, and `POST /tips` answer a
+valid-but-refused submission exactly like a stored one (accepted
+at the door, silently dropped), and the WebSocket gossip
+acknowledgement counts valid posts accepted, not only newly
+stored ones — otherwise anyone holding the content could
+enumerate, node by node, who deleted it. Deletion also holds
+under concurrency: a `deny` that lands while a large post or
+envelope is still being verified wins, and it is never stored or
+served.
 
 ## Honest limits
 
@@ -85,19 +102,22 @@ still being verified wins, and the post is never stored or served.
   change (what must nodes honour, what stops a stolen key from
   retracting everything?) and is not decided here; it belongs with
   key revocation/rotation before any protocol freeze.
-- **Encrypted posts and tip profiles are not covered.** The record
-  holds post CIDs (`cs1-…`); envelopes (`cs1-enc-…`) and tip
-  profiles still have no local-deletion path. Recorded as a gap, not
-  papered over.
+- **Revocation statements are deliberately not deletable.** The
+  record refuses `cs1-rev-…` IDs: hiding a revocation would let a
+  stolen key look active on this node. An operator who must not
+  serve one at all should not run a node for that author key.
 - **A reader's offline cache is the reader's.** Deleting from a node
   does not reach copies readers already downloaded.
 
 ## Tests
 
-`tests/test_deletion.py` (14 tests) pins the review's probe and its
+`tests/test_deletion.py` (18 tests) pins the review's probe and its
 variants: prune/delete then gossip (in-process, HTTP, and WebSocket)
-does not resurrect; pre-emptive denial blocks a post never held;
+does not resurrect; pre-emptive denial blocks content never held;
 deletion and pruned memory survive restart; a denied file copied
-back by hand is not loaded; a corrupt record fails closed; archive
-restore lifts pruned memory but never a denial; `/info` shows counts
-without CIDs; the search index forgets deleted posts.
+back by hand is unlinked, not loaded; a corrupt record fails
+closed; archive restore lifts pruned memory but never a denial;
+`/info` shows counts without IDs; the search index forgets deleted
+posts; deleted envelopes and tip profiles do not resurrect via
+gossip, direct publication, or restart, and their HTTP doors do
+not leak the deletion.

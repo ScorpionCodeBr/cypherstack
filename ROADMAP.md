@@ -243,9 +243,20 @@
   gossip, refused on WebSocket gossip and direct publication,
   surviving restarts, fail-closed on a corrupt record, counts-only
   in `/info`, operator CLI `--delete-cid`/`--undelete-cid` (no HTTP
-  delete endpoint, by design), 14 tests in `tests/test_deletion.py`, see `docs/DELETION.md`. Still open from C2: the
-  author-signed retract message (protocol change, undecided) and
-  local deletion for encrypted envelopes/tip profiles. Of the other
+  delete endpoint, by design), see `docs/DELETION.md`. Extended
+  2026-12-15 to encrypted envelopes and tip profiles: the denylist
+  holds any content ID (`cs1-…`, `cs1-enc-…`, `cs1-tip-…`),
+  `delete_content`/`undelete_content` and `--delete-cid` accept all
+  three, denied envelopes are not even downloaded by HTTP gossip,
+  copied-back files are unlinked at startup, the `/encrypted-post`
+  and `/tips` doors answer refused-but-valid submissions exactly
+  like stored ones (no deletion oracle), `/info` counts each kind;
+  revocation statements are deliberately not deletable (hiding one
+  would let a stolen key look active), and deletion stays per
+  content ID — a different profile from the same author may still
+  be stored. 18 tests in `tests/test_deletion.py`. Still open from
+  C2: the author-signed retract message (protocol change,
+  undecided). Of the other
   three blockers, key revocation/rotation is implemented below
   (2026-12-15), as are the local halves of anti-spam and reliable
   time; the protocol-wide parts of both remain open.

@@ -94,9 +94,9 @@ def main() -> int:
     parser.add_argument("--archive-dir", default=None,
                         help="pruning: write pruned posts to a JSON-lines archive in this directory before deleting them")
     parser.add_argument("--delete-cid", action="append", default=[],
-                        help="local deletion: delete this post CID from this node and refuse it from now on, across restarts and gossip (repeatable; this node only, never network-wide)")
+                        help="local deletion: delete this content ID from this node and refuse it from now on, across restarts and gossip — a post CID (cs1-...), an encrypted-envelope CID (cs1-enc-...), or a tip-profile TID (cs1-tip-...) (repeatable; this node only, never network-wide)")
     parser.add_argument("--undelete-cid", action="append", default=[],
-                        help="lift a previous --delete-cid for this CID; the next gossip round may fetch it again (repeatable)")
+                        help="lift a previous --delete-cid for this content ID; the next gossip round may fetch it again (repeatable)")
     parser.add_argument("--max-posts-per-author-hour", type=int,
                         default=None,
                         help="anti-spam: newly stored posts (incl. encrypted envelopes) one author may add per sliding hour (default: 20; -1 disables the cap, 0 admits none)")
@@ -156,15 +156,15 @@ def main() -> int:
                          onion_address=args.onion_address)
     for peer in args.peer:
         node.add_peer(peer)
-    # Local deletions apply before serving or gossiping, so a post the
-    # operator must not hold is gone (and refused) from the first
-    # round, not after it. A malformed CID is a startup error.
+    # Local deletions apply before serving or gossiping, so content
+    # the operator must not hold is gone (and refused) from the first
+    # round, not after it. A malformed content ID is a startup error.
     for cid in args.undelete_cid:
-        if node.undelete_post(cid):
+        if node.undelete_content(cid):
             print(f"  undelete: {cid} may be fetched again")
     for cid in args.delete_cid:
         try:
-            node.delete_post(cid)
+            node.delete_content(cid)
         except ValueError as exc:
             parser.error(str(exc))
         print(f"  delete:   {cid} deleted from this node and refused")

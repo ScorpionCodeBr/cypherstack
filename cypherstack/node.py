@@ -17,14 +17,15 @@ center, because anyone can run one and every node is equal:
   explicitly, and readers are told so by the node's own policy.
 
 There is no account system, no admin panel, no delete button that works
-across the network. A node operator can delete a post from *their own*
-disk; the post survives on every other node that replicated it. That is
-the point: taking down one node takes down nothing. Local deletion
-sticks: the store remembers deleted and pruned CIDs persistently
-(``denylist.json``, see ``store.py``), so gossip does not resurrect
-them on the next round. There is deliberately no HTTP delete endpoint
-— an unauthenticated one would let anyone delete from this node;
-deletion is an operator action on the machine (``delete_post``, or
+across the network. A node operator can delete content from *their own*
+disk — a post, an encrypted envelope, a tip profile; it survives on
+every other node that replicated it. That is the point: taking down
+one node takes down nothing. Local deletion sticks: the store remembers
+deleted content IDs and pruned CIDs persistently (``denylist.json``,
+see ``store.py``), so gossip does not resurrect them on the next round.
+There is deliberately no HTTP delete endpoint — an unauthenticated one
+would let anyone delete from this node; deletion is an operator action
+on the machine (``delete_content``, or
 ``scripts/run_node.py --delete-cid``).
 """
 
@@ -56,7 +57,7 @@ from .publication import (is_author_hex, render_atom,
                           render_publication_page, render_rss)
 from .status import (NetworkStatus, NodeSample, collect_status,
                      render_status_page)
-from .store import ContentStore, is_valid_cid
+from .store import ContentStore, is_valid_cid, is_valid_content_id
 from .timekeeping import TIMEKEEPING_POLICY
 from .tips import TipProfile
 from .tls import is_loopback_host, load_client_context, load_server_context
@@ -542,6 +543,13 @@ class VolunteerNode:
             try:
                 profile = TipProfile.from_json(
                     file.read_text(encoding="utf-8"))
+                if self.store.is_denied(profile.tid):
+                    # Operator-deleted profile still on disk (crash,
+                    # restored backup, hand copy-back): unlink it,
+                    # like a denied post file — skipping would leave
+                    # the deleted addresses readable on disk.
+                    file.unlink(missing_ok=True)
+                    continue
                 if profile.verify():
                     existing = self._tips.get(profile.author)
                     if existing is None or \
@@ -553,24 +561,41 @@ class VolunteerNode:
     def publish_tips(self, profile: TipProfile) -> bool:
         """Accept a tip profile into this node (verified at the door).
 
-        Returns False when the profile fails verification, or when it
-        is not newer than the profile already stored for this author:
-        an old profile replayed later must never overwrite a newer
-        one, and an equal timestamp never replaces the stored profile.
+        Returns False when the profile fails verification, when the
+        operator deleted this TID from this node (local deletion,
+        see docs/DELETION.md), or when it is not newer than the
+        profile already stored for this author: an old profile
+        replayed later must never overwrite a newer one, and an
+        equal timestamp never replaces the stored profile.
         A stored profile is written to <data_dir>/tips/<author>.json.
         """
+        return self.publish_tips_status(profile) == "stored"
+
+    def publish_tips_status(self, profile: TipProfile) -> str:
+        """Publish a tip profile; report the outcome for the door.
+
+        "invalid" (verification failed), "denied" (operator deleted
+        this TID here), "not_newer" (a profile at least as new is
+        already stored), or "stored". The HTTP door answers every
+        valid profile alike, so neither a deletion nor the stored
+        profile's age can be probed from outside (the F5 rule).
+        Verification runs before the denial check, so a forged
+        profile is "invalid" whether or not its TID was deleted.
+        """
         if not profile.verify():
-            return False
+            return "invalid"
         with self._state_lock:
+            if self.store.is_denied(profile.tid):
+                return "denied"
             existing = self._tips.get(profile.author)
             if existing is not None and \
                     profile.updated_at <= existing.updated_at:
-                return False
+                return "not_newer"
             _write_json_atomic(
                 self._tips_dir / f"{profile.author}.json",
                 profile.to_json())
             self._tips[profile.author] = profile
-            return True
+            return "stored"
 
     def get_tips(self, author_pubkey_hex: str) -> TipProfile | None:
         author = normalize_author_hex(author_pubkey_hex)
@@ -689,10 +714,22 @@ class VolunteerNode:
         if not self._encrypted_dir.is_dir():
             return
         for file in self._encrypted_dir.glob("*.json"):
+            # A denied envelope's file still on disk (crash between
+            # recording the deletion and unlinking, restored backup,
+            # hand copy-back) is unlinked, not merely skipped — the
+            # post store's rule. The filename alone decides when it
+            # names a denied CID, even if the contents no longer
+            # parse; denied content under an innocent filename is
+            # caught after parsing.
+            if self.store.is_denied(file.name.removesuffix(".json")):
+                file.unlink(missing_ok=True)
+                continue
             try:
                 post = EncryptedPost.from_json(
                     file.read_text(encoding="utf-8"))
-                if post.verify():
+                if self.store.is_denied(post.cid):
+                    file.unlink(missing_ok=True)
+                elif post.verify():
                     self._encrypted[post.cid] = post
             except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue
@@ -709,18 +746,29 @@ class VolunteerNode:
         return self.publish_encrypted_status(post) in ("new", "present")
 
     def publish_encrypted_status(self, post: EncryptedPost) -> str:
-        """Publish an envelope; report "new"/"present"/"quota"/"invalid".
+        """Publish an envelope; report the outcome for the door.
 
-        Envelopes count against the same per-author quota as plain
-        posts (otherwise the quota would be trivially bypassed by
-        sealing spam). An already-present envelope is a no-op that
-        consumes nothing; an invalid one stays "invalid". The HTTP
-        door answers "quota" exactly like "stored", as it does for
-        plain posts (no quota oracle).
+        "new", "present", "quota", "denied" (the operator deleted
+        this CID from this node — local deletion, docs/DELETION.md),
+        or "invalid". Envelopes count against the same per-author
+        quota as plain posts (otherwise the quota would be trivially
+        bypassed by sealing spam). An already-present envelope is a
+        no-op that consumes nothing; a denied or invalid one
+        consumes nothing either. The HTTP door answers "quota" and
+        "denied" exactly like "stored", as it does for plain posts
+        (no quota or deletion oracle). Verification runs before the
+        denial check, so a forged envelope is "invalid" whether or
+        not its CID was deleted.
         """
         if not post.verify():
             return "invalid"
         with self._admission_lock:
+            # Denial is checked inside the admission lock, which
+            # delete_content also holds: a deletion landing while a
+            # large envelope verifies still wins, and the envelope
+            # is never stored or served (the F4 rule for posts).
+            if self.store.is_denied(post.cid):
+                return "denied"
             with self._state_lock:
                 if post.cid in self._encrypted:
                     return "present"
@@ -805,28 +853,62 @@ class VolunteerNode:
             self._author_content_counts.pop(author, None)
 
     # -- local deletion (operator action, never a network command) ----------
-    def delete_post(self, cid: str) -> bool:
-        """Delete a post from *this* node and refuse it from now on.
+    def delete_content(self, content_id: str) -> bool:
+        """Delete content from *this* node and refuse it from now on.
 
-        For any reason, including a legal order in the operator's
-        jurisdiction. The deletion is persistent: gossip, direct
-        publication, and restarts do not resurrect the post (see
-        ``ContentStore.deny``). Every other node keeps its copy —
-        there is no network-wide delete. Returns True if the CID was
-        newly denied. Raises ValueError for a malformed CID.
+        ``content_id`` is a post CID (``cs1-…``), an
+        encrypted-envelope CID (``cs1-enc-…``), or a tip-profile TID
+        (``cs1-tip-…``). For any reason, including a legal order in
+        the operator's jurisdiction. The deletion is persistent:
+        gossip, direct publication, and restarts do not resurrect
+        the content (see ``ContentStore.deny`` and docs/DELETION.md).
+        Every other node keeps its copy — there is no network-wide
+        delete. Deletion is per content ID: a different envelope or
+        tip profile from the same author is different content and
+        may still be stored. Revocation statements are deliberately
+        not deletable here: hiding a revocation would let a stolen
+        key look active on this node. Returns True if the ID was
+        newly denied. Raises ValueError for a malformed ID.
         """
+        if not is_valid_content_id(content_id):
+            raise ValueError(f"not a content ID: {content_id!r}")
         with self._admission_lock:
-            post = self.store.get(cid)
-            newly = self.store.deny(cid)
-            if post is not None:
-                self._forget_stored_author(post.author)
+            if is_valid_cid(content_id):
+                post = self.store.get(content_id)
+                newly = self.store.deny(content_id)
+                if post is not None:
+                    self._forget_stored_author(post.author)
+                return newly
+            # Record the refusal before unlinking anything, so a
+            # crash in between cannot resurrect the content: the
+            # next start loads the record first and unlinks the file.
+            newly = self.store.deny(content_id)
+            with self._state_lock:
+                envelope = self._encrypted.pop(content_id, None)
+                if envelope is not None:
+                    (self._encrypted_dir
+                     / f"{content_id}.json").unlink(missing_ok=True)
+                    self._forget_stored_author(envelope.author)
+                for author, profile in list(self._tips.items()):
+                    if profile.tid == content_id:
+                        del self._tips[author]
+                        (self._tips_dir
+                         / f"{author}.json").unlink(missing_ok=True)
             return newly
 
+    def delete_post(self, cid: str) -> bool:
+        """Delete a post from *this* node (see :meth:`delete_content`)."""
+        return self.delete_content(cid)
+
+    def undelete_content(self, content_id: str) -> bool:
+        """Lift a local deletion. The content itself is not fetched
+        here; the next gossip round may store it again. Returns True
+        if the ID was deleted on this node."""
+        return self.store.undeny(content_id)
+
     def undelete_post(self, cid: str) -> bool:
-        """Lift a local deletion. The post itself is not fetched here;
-        the next gossip round may store it again. Returns True if the
-        CID was deleted on this node."""
-        return self.store.undeny(cid)
+        """Lift a local post deletion (see :meth:`undelete_content`)."""
+        return self.undelete_content(cid)
 
     # -- peers & gossip ------------------------------------------------------
     def add_peer(self, base_url: str) -> bool:
@@ -1002,7 +1084,10 @@ class VolunteerNode:
             for cid in enc_cids:
                 if fetched >= MAX_SYNC_ITEMS:
                     break
-                if self.get_encrypted(cid) is not None:
+                if self.get_encrypted(cid) is not None \
+                        or self.store.is_denied(cid):
+                    # Held already, or operator-deleted here: do not
+                    # even download it (the post rule above).
                     continue
                 fetched += 1
                 try:
@@ -1649,7 +1734,12 @@ class VolunteerNode:
                     # tell this node deletes/prunes, but *which* CIDs
                     # were deleted is the operator's business and is
                     # never advertised.
+                    denied = node.store.denied_ids()
                     info["denied_posts"] = len(node.store.denied_cids())
+                    info["denied_encrypted"] = sum(
+                        1 for c in denied if c.startswith("cs1-enc-"))
+                    info["denied_tips"] = sum(
+                        1 for c in denied if c.startswith("cs1-tip-"))
                     info["pruned_posts"] = len(node.store.pruned_cids())
                     # Reliable-time honesty: which clock orders and
                     # prunes here, plus how many posts carry a
@@ -1733,11 +1823,17 @@ class VolunteerNode:
                         self._send_json({"error": "invalid tip profile"},
                                         status=400)
                         return
-                    if node.publish_tips(profile):
-                        self._send_json({"stored": True, "tid": profile.tid})
-                    else:
+                    # A valid profile this node refuses (operator
+                    # deleted this TID here) or does not need (a
+                    # profile at least as new is stored) gets exactly
+                    # the stored response, like a refused post (F5):
+                    # answering 400 only for refused profiles would
+                    # let anyone holding one enumerate who deleted it.
+                    if node.publish_tips_status(profile) == "invalid":
                         self._send_json({"error": "verification failed"},
                                         status=400)
+                    else:
+                        self._send_json({"stored": True, "tid": profile.tid})
                 elif path == "/revocation":
                     if not self._ingress_gate():
                         return
