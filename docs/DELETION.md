@@ -31,20 +31,27 @@ of content IDs:
   one tip profile does not block the author's next one, and an
   older profile a peer still holds as current can return after
   the newer one is deleted here.
-- **`pruned`** — CIDs the pruning policy removed to bound disk use.
-  Also refused at the door, so pruning bounds disk instead of
-  oscillating. This memory is weaker than a denial by design: an
-  explicit operator action lifts it (`forget_pruned`, or restoring
-  a community archive — that is how an archive volunteer un-prunes).
+- **`pruned`** — CIDs the pruning policy removed to bound disk use:
+  post CIDs and encrypted-envelope CIDs (one unified pruning
+  budget, see `docs/STORAGE_PRUNING.md`); tip profiles are never
+  pruned, so a TID here is corrupt and the record fails closed.
+  Also refused at the door — HTTP gossip does not even download a
+  pruned post or envelope, WebSocket offers and direct publication
+  are refused — so pruning bounds disk instead of oscillating.
+  This memory is weaker than a denial by design: an explicit
+  operator action lifts it (`forget_pruned` for either kind, or
+  restoring a community archive for a post — that is how an
+  archive volunteer un-prunes).
 
 The record is written atomically (temporary file + rename) and
-*before* the post file is unlinked, so a crash in between cannot
+*before* any file is unlinked, so a crash in between cannot
 resurrect anything: at startup the record loads first, and a
-denied/pruned post file still on disk (crash, restored backup,
-hand copy-back) is unlinked, not merely skipped — skipping would
-leave the deleted body readable on disk forever. Restoring such a
-post requires lifting the denial first (`--undelete-cid`), then
-gossip or republication brings it back.
+denied/pruned post or envelope file still on disk (crash, restored
+backup, hand copy-back) is unlinked, not merely skipped — skipping
+would leave the deleted body readable on disk forever. Restoring
+such content requires lifting the denial first (`--undelete-cid`)
+or the pruned memory (`forget_pruned`), then gossip or
+republication brings it back.
 
 A `denylist.json` that exists but cannot be parsed **fails closed**:
 the node refuses to start rather than silently forget deletions.
@@ -75,8 +82,8 @@ In code: `VolunteerNode.delete_content(content_id)` /
 remain as post-named aliases), backed by `ContentStore.deny` /
 `undeny` / `forget_pruned`.
 
-`/info` reports `denied_posts`, `denied_encrypted`, `denied_tips`,
-and `pruned_posts` as **counts only**. Which IDs an operator
+/info` reports `denied_posts`, `denied_encrypted`, `denied_tips`,
+`pruned_posts`, and `pruned_encrypted` as **counts only**. Which IDs an operator
 deleted is their business — possibly a legal matter — and is never
 advertised to peers or readers. The doors do not leak it either:
 `POST /post`, `POST /encrypted-post`, and `POST /tips` answer a

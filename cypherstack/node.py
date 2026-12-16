@@ -52,7 +52,7 @@ from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import (Post, is_sane_timestamp, loads_strict_json,
                    normalize_author_hex)
-from .pruning import PrunePolicy
+from .pruning import PrunePolicy, select_for_prune, write_archive
 from .retract import RetractStatement
 from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
                          KeyStatus, RevocationStatement, resolve_status)
@@ -1045,20 +1045,21 @@ class VolunteerNode:
         if not self._encrypted_dir.is_dir():
             return
         for file in self._encrypted_dir.glob("*.json"):
-            # A denied envelope's file still on disk (crash between
-            # recording the deletion and unlinking, restored backup,
-            # hand copy-back) is unlinked, not merely skipped — the
-            # post store's rule. The filename alone decides when it
-            # names a denied CID, even if the contents no longer
-            # parse; denied content under an innocent filename is
-            # caught after parsing.
-            if self.store.is_denied(file.name.removesuffix(".json")):
+            # A refused (operator-deleted or pruned) envelope's file
+            # still on disk (crash between recording the refusal and
+            # unlinking, restored backup, hand copy-back) is
+            # unlinked, not merely skipped — the post store's rule.
+            # The filename alone decides when it names a refused
+            # CID, even if the contents no longer parse; refused
+            # content under an innocent filename is caught after
+            # parsing.
+            if self.store.refuses(file.name.removesuffix(".json")):
                 file.unlink(missing_ok=True)
                 continue
             try:
                 post = EncryptedPost.from_json(
                     file.read_text(encoding="utf-8"))
-                if self.store.is_denied(post.cid):
+                if self.store.refuses(post.cid):
                     file.unlink(missing_ok=True)
                 elif post.verify():
                     self._encrypted[post.cid] = post
@@ -1067,8 +1068,8 @@ class VolunteerNode:
 
     def publish_encrypted(self, post: EncryptedPost) -> bool:
         """Accept an encrypted envelope into this node (verified at the
-        door). Returns False when the envelope fails verification or
-        is over the local anti-spam quota.
+        door). Returns False when the envelope fails verification, is
+        over the local anti-spam quota, or was deleted or pruned here.
 
         A stored envelope is written to <data_dir>/encrypted/<cid>.json.
         The node never sees the plaintext or the decryption key: both
@@ -1081,25 +1082,30 @@ class VolunteerNode:
 
         "new", "present", "quota", "denied" (the operator deleted
         this CID from this node — local deletion, docs/DELETION.md),
-        or "invalid". Envelopes count against the same per-author
-        quota as plain posts (otherwise the quota would be trivially
-        bypassed by sealing spam). An already-present envelope is a
-        no-op that consumes nothing; a denied or invalid one
-        consumes nothing either. The HTTP door answers "quota" and
-        "denied" exactly like "stored", as it does for plain posts
-        (no quota or deletion oracle). Verification runs before the
-        denial check, so a forged envelope is "invalid" whether or
-        not its CID was deleted.
+        "pruned" (the pruning policy removed it here and no operator
+        action has lifted that memory), or "invalid". Envelopes
+        count against the same per-author quota as plain posts
+        (otherwise the quota would be trivially bypassed by sealing
+        spam). An already-present envelope is a no-op that consumes
+        nothing; a denied, pruned, or invalid one consumes nothing
+        either. The HTTP door answers every non-"invalid" outcome
+        exactly like "stored", as it does for plain posts (no quota,
+        deletion, or pruning oracle). Verification runs before the
+        refusal checks, so a forged envelope is "invalid" whether or
+        not its CID was deleted or pruned.
         """
         if not post.verify():
             return "invalid"
         with self._admission_lock:
-            # Denial is checked inside the admission lock, which
-            # delete_content also holds: a deletion landing while a
-            # large envelope verifies still wins, and the envelope
-            # is never stored or served (the F4 rule for posts).
+            # Refusal is checked inside the admission lock, which
+            # delete_content and prune also hold: a deletion or prune
+            # landing while a large envelope verifies still wins, and
+            # the envelope is never stored or served (the F4 rule
+            # for posts).
             if self.store.is_denied(post.cid):
                 return "denied"
+            if self.store.is_pruned(post.cid):
+                return "pruned"
             with self._state_lock:
                 if post.cid in self._encrypted:
                     return "present"
@@ -1134,11 +1140,11 @@ class VolunteerNode:
         # A newly stored envelope is pushed live to WebSocket
         # subscribers, like a newly stored post. Only a "new"
         # envelope reaches here, so a replay cannot re-push itself
-        # to everyone (F3); an envelope deleted in the meantime is
-        # not pushed, and one too large for a WebSocket message
+        # to everyone (F3); an envelope deleted or pruned in the meantime
+        # is not pushed, and one too large for a WebSocket message
         # still replicates over HTTP gossip (see
         # _encrypted_ws_payload).
-        if not self.store.is_denied(post.cid):
+        if not self.store.refuses(post.cid):
             payload = _encrypted_ws_payload(post)
             if payload is not None:
                 self._notify_ws_payload(payload)
@@ -1174,18 +1180,19 @@ class VolunteerNode:
             reverse=True)
 
     def _encrypted_summaries(self) -> list[str]:
-        """CIDs advertised in a hello/have list. A denied envelope
-        is never advertised: deletion removes it from the store,
-        and the denylist itself is never gossiped (no deletion
-        oracle), so a peer may still offer it and be refused."""
+        """CIDs advertised in a hello/have list. A refused (deleted
+        or pruned) envelope is never advertised: removal takes it
+        out of the store, and the refusal record itself is never
+        gossiped (no deletion oracle), so a peer may still offer it
+        and be refused."""
         return [cid for cid in self.encrypted_cids()
-                if not self.store.is_denied(cid)]
+                if not self.store.refuses(cid)]
 
     def _encrypted_peer_lacks(
             self, peer_cids: set[str]) -> list[EncryptedPost]:
         """Stored envelopes the peer lacks, capped per session.
-        Denied envelopes are never sent, and neither are envelopes
-        too large for one WebSocket message (they still replicate
+        Refused (deleted or pruned) envelopes are never sent, and
+        neither are envelopes too large for one WebSocket message (they still replicate
         over HTTP gossip) — skipping them here, rather than at
         send time, keeps them from consuming the session cap
         round after round and starving smaller envelopes."""
@@ -1197,32 +1204,90 @@ class VolunteerNode:
             if len(out) >= MAX_WS_ENCRYPTED_PER_SESSION:
                 break
             if envelope.cid in peer_cids \
-                    or self.store.is_denied(envelope.cid) \
+                    or self.store.refuses(envelope.cid) \
                     or _encrypted_ws_payload(envelope) is None:
                 continue
             out.append(envelope)
         return out
 
     # -- storage pruning ------------------------------------------------------
+    def disk_usage_bytes(self) -> int:
+        """Bytes used by stored content files: plain posts plus
+        encrypted envelopes. (Tip profiles, revocation statements,
+        and retract tombstones are one small file per author/CID
+        and are not part of the pruning budget.)"""
+        total = self.store.disk_usage_bytes()
+        if self._encrypted_dir.is_dir():
+            for file in self._encrypted_dir.glob("*.json"):
+                try:
+                    total += file.stat().st_size
+                except OSError:
+                    continue
+        return total
+
     def prune(self, policy: PrunePolicy | None = None,
               now: int | None = None,
               archive_path: str | Path | None = None) -> list[str]:
-        """Apply a pruning policy to this node's store.
+        """Apply a pruning policy to this node, oldest first.
 
-        Uses the node's configured policy when none is passed. Returns
-        the CIDs removed from *this* node only; the network keeps its
-        copies. A node with no policy prunes nothing.
+        One policy across plain posts and encrypted envelopes
+        together: ``max_posts`` is the total item count kept,
+        ``max_bytes`` the total JSON bytes, ``max_age_seconds``
+        ages both kinds from node-observed ``first_seen``, and
+        pinned CIDs (post or envelope) and pinned authors protect
+        both kinds. Uses the node's configured policy when none is
+        passed. Returns the CIDs removed from *this* node only, in
+        oldest-first order; the network keeps its copies. A node
+        with no policy prunes nothing.
+
+        Selected plain posts are written to the community archive
+        first (when ``archive_path`` is given); envelopes are
+        pruned without an archive — the archive format is plain
+        posts, and other nodes and the author keep their copies of
+        the ciphertext (see docs/STORAGE_PRUNING.md). Every pruned
+        CID is remembered persistently before any file is
+        unlinked, so gossip and direct publication cannot
+        resurrect it; only an operator action (``forget_pruned``,
+        or restoring an archive for a post) lifts that memory.
         """
         policy = policy if policy is not None else self.prune_policy
         if policy is None or policy.is_empty:
             return []
+        # The admission lock serializes against publish/delete, so
+        # the snapshot the policy selects from is the state the
+        # removals below apply to (the F4 rule).
         with self._admission_lock:
-            authors = {post.cid: post.author for post in self.store.all()}
-            pruned = self.store.prune(
-                policy, now=now, archive_path=archive_path)
-            for cid in pruned:
+            posts = self.store.all()
+            with self._state_lock:
+                envelopes = list(self._encrypted.values())
+            selected = select_for_prune(
+                posts + envelopes, policy, now=now,
+                first_seen=self.store.first_seen_map())
+            if not selected:
+                return []
+            plain = [item for item in selected
+                     if is_valid_cid(item.cid)]
+            sealed = [item for item in selected
+                      if not is_valid_cid(item.cid)]
+            if archive_path is not None and plain:
+                write_archive(plain, archive_path, now)
+            # Remember every pruned CID before unlinking anything.
+            self.store.remember_pruned(item.cid for item in selected)
+            authors = {item.cid: item.author for item in selected}
+            removed = self.store.remove_stored_posts(
+                post.cid for post in plain)
+            for cid in removed:
                 self._forget_stored_author(authors.get(cid))
-            return pruned
+            for envelope in sealed:
+                with self._state_lock:
+                    held = self._encrypted.pop(envelope.cid, None)
+                if held is None:
+                    continue
+                (self._encrypted_dir
+                 / f"{envelope.cid}.json").unlink(missing_ok=True)
+                self.store.forget_first_seen(envelope.cid)
+                self._forget_stored_author(held.author)
+            return [item.cid for item in selected]
 
     def _forget_stored_author(self, author: str | None) -> None:
         """Drop one stored-content count (caller holds admission lock)."""
@@ -1468,8 +1533,8 @@ class VolunteerNode:
                 if fetched >= MAX_SYNC_ITEMS:
                     break
                 if self.get_encrypted(cid) is not None \
-                        or self.store.is_denied(cid):
-                    # Held already, or operator-deleted here: do not
+                        or self.store.refuses(cid):
+                    # Held already, or deleted/pruned here: do not
                     # even download it (the post rule above).
                     continue
                 fetched += 1
@@ -1746,7 +1811,7 @@ class VolunteerNode:
             for envelope in self._encrypted_peer_lacks(peer_encrypted):
                 payload = _encrypted_ws_payload(envelope)
                 if payload is not None \
-                        and not self.store.is_denied(envelope.cid):
+                        and not self.store.refuses(envelope.cid):
                     conn.send_text(payload)
         if peer_retracts is not None:
             for statement in self._retracts_peer_lacks(peer_retracts):
@@ -1997,7 +2062,7 @@ class VolunteerNode:
                         peer_encrypted):
                     payload = _encrypted_ws_payload(envelope)
                     if payload is not None \
-                            and not self.store.is_denied(envelope.cid):
+                            and not self.store.refuses(envelope.cid):
                         ws.send_text(payload)
             if peer_retracts is not None:
                 for statement in self._retracts_peer_lacks(
@@ -2394,7 +2459,7 @@ class VolunteerNode:
                     info = {
                         "node": node.name,
                         "posts": node.post_count(),
-                        "disk_bytes": node.store.disk_usage_bytes(),
+                        "disk_bytes": node.disk_usage_bytes(),
                         "peers": list(node.peers),
                         "tls": node.tls_enabled,
                         "tor": node.tor_enabled,
@@ -2427,7 +2492,10 @@ class VolunteerNode:
                         1 for c in denied if c.startswith("cs1-enc-"))
                     info["denied_tips"] = sum(
                         1 for c in denied if c.startswith("cs1-tip-"))
-                    info["pruned_posts"] = len(node.store.pruned_cids())
+                    info["pruned_posts"] = len(
+                        node.store.pruned_post_cids())
+                    info["pruned_encrypted"] = len(
+                        node.store.pruned_encrypted_cids())
                     # Reliable-time honesty: which clock orders and
                     # prunes here, plus how many posts carry a
                     # receipt record — never the per-post times
@@ -2579,9 +2647,10 @@ class VolunteerNode:
                         self._send_json({"error": "invalid encrypted post"},
                                         status=400)
                         return
-                    # Over-quota envelopes get exactly the stored
-                    # response, like plain posts (no quota oracle);
-                    # only a verification failure is a 400.
+                    # Over-quota, deleted, and pruned envelopes get
+                    # exactly the stored response, like plain posts
+                    # (no quota/deletion/pruning oracle); only a
+                    # verification failure is a 400.
                     if node.publish_encrypted_status(envelope) \
                             == "invalid":
                         self._send_json({"error": "verification failed"},

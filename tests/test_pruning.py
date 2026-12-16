@@ -4,11 +4,15 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 """
 
 import json
+import socket
 import tempfile
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 
+from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
 from cypherstack.node import VolunteerNode
 from cypherstack.post import Post
@@ -245,3 +249,196 @@ def test_node_without_policy_prunes_nothing(author):
             node.publish(post)
         assert node.prune() == []
         assert node.post_count() == 2
+
+
+# ---------------------------------------------------------------------------
+# Unified pruning: plain posts + encrypted envelopes, one budget
+# ---------------------------------------------------------------------------
+
+def _envelope(author, created_at, title="Sealed", body="sealed body"):
+    envelope, _key = EncryptedPost.create(
+        author, title, body, created_at=created_at)
+    return envelope
+
+
+def _free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_node_prune_max_posts_counts_posts_and_envelopes_together(author):
+    posts = _posts(author, 3, start=1000, step=2000)  # 1000, 3000, 5000
+    envelopes = [_envelope(author, 2000, "Sealed 1"),
+                 _envelope(author, 4000, "Sealed 2")]
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode("n", Path(tmp) / "n", port=18803)
+        for post in posts:
+            assert node.publish(post)
+        for envelope in envelopes:
+            assert node.publish_encrypted(envelope)
+        archive = Path(tmp) / "archive.jsonl"
+        # Five items, keep two: the three oldest go, whatever kind
+        # they are, oldest first across both kinds.
+        pruned = node.prune(PrunePolicy(max_posts=2),
+                            archive_path=archive)
+        assert pruned == [posts[0].cid, envelopes[0].cid, posts[1].cid]
+        assert node.post_count() == 1
+        assert node.encrypted_cids() == [envelopes[1].cid]
+        assert not (Path(tmp) / "n" / "encrypted"
+                    / f"{envelopes[0].cid}.json").exists()
+        assert node.store.first_seen(envelopes[0].cid) is None
+        # The community archive holds the pruned plain posts only:
+        # there is no envelope archive format (honest limit).
+        assert {p.cid for p in read_archive(archive)} == {
+            posts[0].cid, posts[1].cid}
+
+
+def test_node_prune_max_bytes_counts_envelope_bytes(author):
+    envelope = _envelope(author, 1000, body="x" * 5000)
+    posts = _posts(author, 2, start=2000, step=1000)
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode("n", Path(tmp) / "n", port=18804)
+        assert node.publish_encrypted(envelope)
+        for post in posts:
+            assert node.publish(post)
+        post_bytes = sum(len(p.to_json().encode("utf-8")) for p in posts)
+        envelope_bytes = len(envelope.to_json().encode("utf-8"))
+        # /info disk_bytes covers both kinds, not just plain posts.
+        assert node.disk_usage_bytes() == post_bytes + envelope_bytes
+        # A budget that fits only the posts prunes the envelope:
+        # its bytes are part of the same budget.
+        pruned = node.prune(PrunePolicy(max_bytes=post_bytes))
+        assert pruned == [envelope.cid]
+        assert node.post_count() == 2
+        assert node.encrypted_count() == 0
+        assert node.disk_usage_bytes() == post_bytes
+
+
+def test_envelope_age_pruning_uses_first_seen_not_backdated_claim(author):
+    # Backdated to 1970, but received just now: age runs from
+    # receipt, so it is not age-pruned on arrival day.
+    envelope = _envelope(author, 1000)
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode("n", Path(tmp) / "n", port=18805)
+        assert node.publish_encrypted(envelope)
+        stamp = node.store.first_seen(envelope.cid)
+        assert stamp is not None and stamp > 1000
+        policy = PrunePolicy(max_age_seconds=3600)
+        assert node.prune(policy, now=stamp + 3599) == []
+        assert node.encrypted_count() == 1
+        assert node.prune(policy, now=stamp + 3600) == [envelope.cid]
+        assert node.encrypted_count() == 0
+
+
+def test_pinned_envelope_and_pinned_author_survive_pruning(author):
+    bob = Identity.generate()
+    carol = Identity.generate()
+    pinned_envelope = _envelope(author, 1000, "Pinned")
+    pinned_author_envelope = _envelope(carol, 2000, "Carol sealed")
+    post = _posts(bob, 1, start=3000)[0]
+    envelope = _envelope(bob, 4000, "Bob sealed")
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode("n", Path(tmp) / "n", port=18806)
+        assert node.publish_encrypted(pinned_envelope)
+        assert node.publish_encrypted(pinned_author_envelope)
+        assert node.publish(post)
+        assert node.publish_encrypted(envelope)
+        policy = PrunePolicy(
+            max_posts=1,
+            pinned_cids=frozenset({pinned_envelope.cid}),
+            pinned_authors=frozenset({carol.public_key_hex}))
+        pruned = node.prune(policy)
+        # Both unpinned items go; the pins stay even though they
+        # alone exceed the count cap (the operator's choice).
+        assert pruned == [post.cid, envelope.cid]
+        assert set(node.encrypted_cids()) == {
+            pinned_envelope.cid, pinned_author_envelope.cid}
+        assert node.post_count() == 0
+
+
+def test_pruned_envelope_stays_pruned_across_restart(author):
+    envelope = _envelope(author, 1000)
+    post = _posts(author, 1, start=2000)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "n"
+        node = VolunteerNode("n", data, port=_free_port())
+        assert node.publish_encrypted(envelope)
+        assert node.publish(post)
+        assert node.prune(PrunePolicy(max_posts=1)) == [envelope.cid]
+        assert node.store.pruned_cids() == [envelope.cid]
+        assert node.store.pruned_post_cids() == []
+        assert node.store.pruned_encrypted_cids() == [envelope.cid]
+        # Direct republication is refused as pruned; a forgery
+        # carrying the same CID is still just invalid.
+        assert node.publish_encrypted_status(envelope) == "pruned"
+        forged = EncryptedPost.from_dict(
+            {**envelope.to_dict(), "title": "Forged"})
+        assert node.publish_encrypted_status(forged) == "invalid"
+        # The HTTP door answers a pruned envelope exactly like a
+        # stored one (no pruning oracle), a forgery with 400.
+        node.serve()
+        try:
+            req = Request(f"{node.base_url}/encrypted-post",
+                          data=envelope.to_json().encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST")
+            with urlopen(req, timeout=5) as resp:
+                assert json.loads(resp.read().decode("utf-8")) == {
+                    "stored": True, "cid": envelope.cid}
+            assert node.encrypted_count() == 0
+            with urlopen(f"{node.base_url}/info", timeout=5) as resp:
+                info = json.loads(resp.read().decode("utf-8"))
+            assert info["pruned_posts"] == 0
+            assert info["pruned_encrypted"] == 1
+            assert info["disk_bytes"] == len(
+                post.to_json().encode("utf-8"))
+            assert envelope.cid not in json.dumps(info)
+            req = Request(f"{node.base_url}/encrypted-post",
+                          data=forged.to_json().encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                          method="POST")
+            with pytest.raises(HTTPError) as excinfo:
+                urlopen(req, timeout=5)
+            assert excinfo.value.code == 400
+        finally:
+            node.stop()
+        # Restart: the memory persists, the file is gone, and only
+        # the operator lifting it lets the envelope back in.
+        reopened = VolunteerNode("n", data, port=_free_port())
+        assert reopened.encrypted_count() == 0
+        assert not (data / "encrypted" / f"{envelope.cid}.json").exists()
+        assert reopened.publish_encrypted_status(envelope) == "pruned"
+        assert reopened.store.forget_pruned(envelope.cid)
+        assert reopened.publish_encrypted_status(envelope) == "new"
+        assert (data / "encrypted" / f"{envelope.cid}.json").exists()
+        # The pruned record accepts envelope CIDs but fails closed
+        # on a tip TID or garbage: tip profiles are never pruned.
+        for bad in ("cs1-tip-" + "0" * 64, "garbage"):
+            bad_dir = Path(tmp) / "bad"
+            bad_dir.mkdir(exist_ok=True)
+            (bad_dir / "denylist.json").write_text(json.dumps({
+                "format": "cypherstack-denylist/1",
+                "denied": [], "pruned": [bad]}), encoding="utf-8")
+            with pytest.raises(ValueError):
+                ContentStore(bad_dir)
+
+
+def test_copied_back_pruned_envelope_file_is_unlinked_at_startup(author):
+    envelope = _envelope(author, 1000)
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "n"
+        node = VolunteerNode("n", data, port=18807)
+        assert node.publish_encrypted(envelope)
+        saved = (data / "encrypted"
+                 / f"{envelope.cid}.json").read_text(encoding="utf-8")
+        assert node.prune(PrunePolicy(max_posts=0)) == [envelope.cid]
+        # Copy the pruned envelope back by hand, once under its own
+        # name and once under an innocent one.
+        (data / "encrypted" / f"{envelope.cid}.json").write_text(
+            saved, encoding="utf-8")
+        (data / "encrypted" / "innocent.json").write_text(
+            saved, encoding="utf-8")
+        reopened = VolunteerNode("n", data, port=18808)
+        assert reopened.encrypted_count() == 0
+        assert not list((data / "encrypted").glob("*.json"))

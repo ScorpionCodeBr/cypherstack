@@ -63,7 +63,14 @@
   node `prune()` + `/info` reporting, `run_node.py` flags
   (`--max-posts`, `--max-age-days`, `--max-bytes-mb`, `--pin-cid`,
   `--pin-author`, `--archive-dir`), 18 tests, see
-  `docs/STORAGE_PRUNING.md`.
+  `docs/STORAGE_PRUNING.md`. Extended 2026-12-16 to one unified
+  budget over plain posts and encrypted envelopes (`max_posts` =
+  total items, `max_bytes` = total JSON bytes, age from
+  `first_seen` for both, pinned CIDs/authors protect both, pruned
+  envelope CIDs remembered persistently and refused at every door,
+  `/info` `pruned_encrypted` + envelope-inclusive `disk_bytes`);
+  envelopes prune without a community archive (no envelope archive
+  format — honest limit). 24 tests in `tests/test_pruning.py`.
 - [x] Cross-implementation interop test: a post created by the Python
   library verifies in the TypeScript frontend and vice versa, in CI.
   Implemented 2026-12-08: `scripts/interop_check.py` + Node harness

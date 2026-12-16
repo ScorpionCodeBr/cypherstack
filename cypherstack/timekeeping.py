@@ -42,7 +42,8 @@ required. Honest limits:
   directory resets ``first_seen`` to load time (conservative: nothing
   becomes prune-eligible early, but ordering history is lost).
 - Encrypted envelopes joined the rule 2026-12-16 (same receipt
-  record, ordering by effective time; they are not age-pruned).
+  record, ordering by effective time, and age pruning from
+  ``first_seen`` under the unified pruning policy).
   Tip profiles remain uncovered by design: newer-wins compares
   the signed ``updated_at``, protocol semantics every node must
   agree on, so a local receipt clock there would fork the answer.

@@ -82,17 +82,17 @@ def main() -> int:
     parser.add_argument("--sync-every", type=int, default=60,
                         help="seconds between gossip rounds (default: 60)")
     parser.add_argument("--max-posts", type=int, default=None,
-                        help="pruning: keep at most this many posts (oldest first out)")
+                        help="pruning: keep at most this many items in total, plain posts plus encrypted envelopes (oldest first out)")
     parser.add_argument("--max-age-days", type=int, default=None,
-                        help="pruning: drop posts older than this many days (opt-in expiry)")
+                        help="pruning: drop posts and encrypted envelopes older than this many days (opt-in expiry)")
     parser.add_argument("--max-bytes-mb", type=int, default=None,
-                        help="pruning: keep stored posts under this many MB (oldest first out)")
+                        help="pruning: keep stored posts and encrypted envelopes under this many MB (oldest first out)")
     parser.add_argument("--pin-cid", action="append", default=[],
-                        help="pruning: never prune this post CID (repeatable)")
+                        help="pruning: never prune this CID, post or encrypted envelope (repeatable)")
     parser.add_argument("--pin-author", action="append", default=[],
-                        help="pruning: never prune posts by this author public key (repeatable)")
+                        help="pruning: never prune posts or envelopes by this author public key (repeatable)")
     parser.add_argument("--archive-dir", default=None,
-                        help="pruning: write pruned posts to a JSON-lines archive in this directory before deleting them")
+                        help="pruning: write pruned plain posts to a JSON-lines archive in this directory before deleting them (envelopes are pruned without an archive)")
     parser.add_argument("--delete-cid", action="append", default=[],
                         help="local deletion: delete this content ID from this node and refuse it from now on, across restarts and gossip — a post CID (cs1-...), an encrypted-envelope CID (cs1-enc-...), or a tip-profile TID (cs1-tip-...) (repeatable; this node only, never network-wide)")
     parser.add_argument("--undelete-cid", action="append", default=[],
@@ -189,7 +189,7 @@ def main() -> int:
         archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
         pruned = node.prune(archive_path=archive_path)
         print(f"  pruning:  {policy.to_dict()}"
-              + (f" — {len(pruned)} post(s) pruned at startup"
+              + (f" — {len(pruned)} item(s) pruned at startup"
                  if pruned else " — nothing to prune at startup"))
     print("  stop:     Ctrl+C")
     if node.peers:
@@ -208,7 +208,7 @@ def main() -> int:
                 archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
                 pruned = node.prune(archive_path=archive_path)
                 if pruned:
-                    print(f"  pruning: -{len(pruned)} post(s) "
+                    print(f"  pruning: -{len(pruned)} item(s) "
                           f"(total: {node.post_count()})")
     except KeyboardInterrupt:
         print("\nShutting down. Stored posts remain on disk.")

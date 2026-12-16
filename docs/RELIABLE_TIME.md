@@ -123,8 +123,11 @@ metadata does not belong inside it.
   order by effective time, and the publication page and RSS/Atom
   feeds order posts and envelopes by effective time too (the
   renderer previously re-sorted by the claim, quietly undoing the
-  node's order). Envelopes are not age-pruned, so only ordering
-  uses the record. **Tip profiles remain uncovered by design:**
+  node's order). Since 2026-12-16 the record also ages envelopes:
+  the unified pruning policy (see `docs/STORAGE_PRUNING.md`)
+  age-prunes posts and envelopes alike from `first_seen`, so a
+  backdated envelope is not dropped on arrival and a future-dated
+  one cannot evade expiry. **Tip profiles remain uncovered by design:**
   their newer-wins rule compares the signed `updated_at`, which is
   protocol semantics every node must agree on — a local receipt
   clock there would make nodes disagree about which profile is

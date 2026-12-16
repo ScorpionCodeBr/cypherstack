@@ -25,11 +25,15 @@ two sets of content IDs:
   (``undeny``) lifts it. Deletion is per content ID: a different
   profile or envelope from the same author is different content and
   is not refused by deleting one ID.
-- ``pruned`` — CIDs the pruning policy removed to bound disk use.
-  ``put()`` refuses them too, so pruning actually bounds disk on a
-  connected node instead of oscillating. An explicit operator action
-  (``forget_pruned``, or restoring a community archive) lifts it;
-  gossip and direct publication cannot.
+- ``pruned`` — CIDs the pruning policy removed to bound disk use:
+  post CIDs and encrypted-envelope CIDs (the node's policy covers
+  both under one budget; tip profiles are never pruned, so a TID
+  here is corrupt). ``put()`` refuses pruned posts and the node
+  refuses pruned envelopes at its own doors, so pruning actually
+  bounds disk on a connected node instead of oscillating. An
+  explicit operator action (``forget_pruned``, or restoring a
+  community archive for a post) lifts it; gossip and direct
+  publication cannot.
 
 This is local policy, not a protocol feature: the denylist is never
 advertised to peers (what an operator deleted is their business), no
@@ -113,6 +117,16 @@ def is_valid_content_id(content_id: object) -> bool:
         and _CONTENT_ID_RE.match(content_id) is not None
 
 
+def is_valid_pruned_cid(cid: object) -> bool:
+    """True for a CID pruning may remove: a post CID (``cs1-…``) or
+    an encrypted-envelope CID (``cs1-enc-…``). Tip profiles are
+    never pruned, so a TID in the pruned set is corrupt and the
+    record fails closed on it, exactly like garbage."""
+    return isinstance(cid, str) and (
+        _CID_RE.match(cid) is not None
+        or _ENCRYPTED_CID_RE.match(cid) is not None)
+
+
 class ContentStore:
     """A directory-backed store of verified posts, indexed by CID."""
 
@@ -181,10 +195,11 @@ class ContentStore:
                     or data.get("format") != DENYLIST_FORMAT:
                 raise ValueError("unknown format")
             # ``denied`` may hold any deletable content ID (post,
-            # envelope, tip profile); ``pruned`` is post CIDs only,
-            # because pruning only removes posts.
+            # envelope, tip profile); ``pruned`` holds post and
+            # envelope CIDs (the unified pruning budget) but never
+            # a tip TID — tip profiles are not pruned.
             for key, valid in (("denied", is_valid_content_id),
-                               ("pruned", is_valid_cid)):
+                               ("pruned", is_valid_pruned_cid)):
                 entries = data.get(key)
                 if not isinstance(entries, list) \
                         or not all(valid(c) for c in entries):
@@ -410,8 +425,64 @@ class ContentStore:
             return sorted(self._denied)
 
     def pruned_cids(self) -> list[str]:
+        """Every pruned CID: plain posts and encrypted envelopes."""
         with self._lock:
             return sorted(self._pruned)
+
+    def pruned_post_cids(self) -> list[str]:
+        """Pruned *post* CIDs only (envelopes are in
+        :meth:`pruned_encrypted_cids`)."""
+        with self._lock:
+            return sorted(c for c in self._pruned if is_valid_cid(c))
+
+    def pruned_encrypted_cids(self) -> list[str]:
+        """Pruned encrypted-envelope CIDs only."""
+        with self._lock:
+            return sorted(c for c in self._pruned
+                          if _ENCRYPTED_CID_RE.match(c))
+
+    def remember_pruned(self, cids) -> None:
+        """Persistently remember CIDs as pruned, before unlinking.
+
+        The recording half of a prune, split out so the node's
+        unified prune can remember plain posts and envelopes in one
+        atomic record write before any file is unlinked — a crash
+        in between cannot resurrect either kind: the next start
+        loads the record first and unlinks the files. Denied CIDs
+        stay denied (the stronger record) and are not duplicated
+        into the pruned set. Raises ValueError, recording nothing,
+        if any CID is not a post or envelope CID.
+        """
+        cids = list(cids)
+        for cid in cids:
+            if not is_valid_pruned_cid(cid):
+                raise ValueError(f"not a prunable CID: {cid!r}")
+        with self._lock:
+            self._pruned.update(c for c in cids if c not in self._denied)
+            self._save_denylist()
+
+    def forget_first_seen(self, cid: str) -> bool:
+        """Drop the receipt record for ``cid`` (pruned/removed
+        envelope; posts drop theirs in ``_remove``). If the item
+        ever returns it is a fresh first sighting. Returns True if
+        a record was held."""
+        with self._lock:
+            if self._first_seen.pop(cid, None) is None:
+                return False
+            self._save_first_seen()
+            return True
+
+    def remove_stored_posts(self, cids) -> list[str]:
+        """Remove stored plain posts from memory, index, and disk.
+
+        The removal half of the node's unified prune: the caller
+        has already archived what it archives and remembered the
+        CIDs via :meth:`remember_pruned`, so this records nothing.
+        Returns the CIDs that were actually held and removed, in
+        the order given.
+        """
+        with self._lock:
+            return [cid for cid in cids if self._remove(cid)]
 
     def _remove(self, cid: str) -> bool:
         """Drop a stored post from memory, index, and disk."""
@@ -468,9 +539,10 @@ class ContentStore:
             return True
 
     def forget_pruned(self, cid: str) -> bool:
-        """Lift the pruned memory for ``cid`` (operator action only),
-        so gossip may fetch it again. Never lifts a denial. Returns
-        True if the CID was remembered as pruned."""
+        """Lift the pruned memory for ``cid`` — a post or an
+        encrypted envelope (operator action only) — so gossip may
+        fetch it again. Never lifts a denial. Returns True if the
+        CID was remembered as pruned."""
         with self._lock:
             if cid not in self._pruned:
                 return False
@@ -600,9 +672,12 @@ class ContentStore:
               archive_path: str | Path | None = None) -> list[str]:
         """Apply a pruning policy to this store. Returns pruned CIDs.
 
-        Posts are archived first (when ``archive_path`` is given) and
-        only then deleted from disk. A policy with no limits prunes
-        nothing. Pruning is local: it never touches any other node.
+        Plain posts only — this is the store-level API; the node's
+        ``prune`` applies one policy across posts and encrypted
+        envelopes together. Posts are archived first (when
+        ``archive_path`` is given) and only then deleted from disk.
+        A policy with no limits prunes nothing. Pruning is local:
+        it never touches any other node.
 
         Pruned CIDs are remembered persistently (the ``pruned`` set
         in ``denylist.json``) before their files are unlinked, so the
@@ -622,12 +697,6 @@ class ContentStore:
                 return []
             if archive_path is not None:
                 write_archive(selected, archive_path, now)
-            for post in selected:
-                if post.cid not in self._denied:
-                    self._pruned.add(post.cid)
-            self._save_denylist()
-            pruned: list[str] = []
-            for post in selected:
-                self._remove(post.cid)
-                pruned.append(post.cid)
-            return pruned
+            self.remember_pruned(post.cid for post in selected)
+            self.remove_stored_posts(post.cid for post in selected)
+            return [post.cid for post in selected]

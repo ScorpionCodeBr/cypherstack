@@ -47,9 +47,9 @@ Added 2026-12-15, the per-author half (`cypherstack/antispam.py`):
   are exempt automatically.
 
 Quota is consumed only by a post or envelope that is actually newly
-stored. An invalid post, an already-present post, and a post this
-node refuses because the operator deleted or pruned it consume
-nothing, and a refused new author does not consume new-author budget
+stored. An invalid item, an already-present item, and a post or
+envelope this node refuses because the operator deleted or pruned
+it consume nothing, and a refused new author does not consume new-author budget
 (retrying after the window slides can still succeed).
 
 Windows are keyed on **node-observed receipt time** — when this node

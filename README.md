@@ -132,7 +132,7 @@ behind a key the author sells or shares through their own channel,
 title public, node never sees the key — see
 [`docs/ENCRYPTED_POSTS.md`](docs/ENCRYPTED_POSTS.md)).
 Local deletion that sticks is implemented too: an operator-deleted
-post, encrypted envelope, or tip profile (and any pruned post) is
+post, encrypted envelope, or tip profile (and any pruned post or envelope) is
 remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
 Key revocation and rotation are implemented end to end too: an
@@ -145,7 +145,7 @@ A public network-status page is implemented too: any node serves
 public gossip listings, never from tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-510 Python tests passing; the frontend production build passes. The
+516 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

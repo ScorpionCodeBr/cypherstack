@@ -3,47 +3,58 @@
 A volunteer node is a librarian, not a data center. Text posts are
 tiny, but a node that runs forever still grows forever — and an
 operator on a Raspberry Pi should not have to choose between keeping
-the commons alive and running out of disk.
+the commons alive and running out of disk. Encrypted envelopes are
+not tiny (up to ~1 MiB of ciphertext each), so the node's policy
+covers plain posts and envelopes under one unified budget: an
+operator who caps disk use caps all of it, not just the plain half.
 
 Pruning is therefore *local, opt-in, and archival*:
 
 - Nothing is pruned unless the operator sets a policy. The default
   is to keep everything, as in v0.1.
-- Pruning never deletes from the network. It removes posts from
-  *this node's* disk only. Every other node that replicated the post
-  keeps its copy; the post survives as long as one copy survives.
-- Before anything is deleted it can be written to a community
+- Pruning never deletes from the network. It removes items from
+  *this node's* disk only. Every other node that replicated the item
+  keeps its copy; the item survives as long as one copy survives.
+- Before a plain post is deleted it can be written to a community
   archive: a plain JSON-lines file of verified posts that any node
   can re-import later (`restore_archive`), or hand to an archive
-  volunteer who keeps cold copies of the commons.
-- Pinned posts and pinned authors are never pruned. An operator who
-  cares about a particular author or post can keep them forever,
-  regardless of age or disk budget.
+  volunteer who keeps cold copies of the commons. Envelopes are
+  pruned without an archive — the archive format is plain posts,
+  and there is no envelope archive format; other nodes and the
+  author keep their copies of the ciphertext (honest limit, see
+  ``docs/STORAGE_PRUNING.md``).
+- Pinned items (a post CID or an envelope CID) and pinned authors
+  are never pruned. An operator who cares about a particular author
+  or item can keep them forever, regardless of age or disk budget.
 
 What the policy can limit:
 
-- ``max_age_seconds`` — opt-in expiry: drop posts older than this.
+- ``max_age_seconds`` — opt-in expiry: drop items older than this.
   Off by default. An operator who sets it should say so publicly
   (their node's ``/info`` reports the policy), so readers and authors
   know this node is not an archive.
-- ``max_posts`` — keep at most this many posts, oldest first out.
-- ``max_bytes`` — keep total stored bytes under this budget, oldest
-  first out.
+- ``max_posts`` — keep at most this many items in total (plain posts
+  plus encrypted envelopes; the field name predates envelopes and
+  is kept for the CLI and ``/info``), oldest first out.
+- ``max_bytes`` — keep total stored JSON bytes (posts plus
+  envelopes) under this budget, oldest first out.
 
 When several limits apply, the union of their selections is pruned,
-oldest first. Within a limit, pinned posts are skipped and newer
-posts are kept in preference to older ones.
+oldest first. Within a limit, pinned items are skipped and newer
+items are kept in preference to older ones.
 
 Reliable time, local half (see ``docs/RELIABLE_TIME.md``): when the
 caller supplies the store's node-observed ``first_seen`` record, age
 eligibility is measured from receipt time, never the
-author-asserted ``created_at`` — a backdated post received today is
-not age-pruned today, and a future-dated post cannot evade age
+author-asserted ``created_at`` — a backdated item received today is
+not age-pruned today, and a future-dated item cannot evade age
 pruning past ``first_seen + max_age_seconds``. Oldest-first
-ordering (which posts the count/byte caps sacrifice, and the order
+ordering (which items the count/byte caps sacrifice, and the order
 of the result) uses effective time, ``min(created_at, first_seen)``,
 the same clock the feed orders by. Without a record, both fall back
 to ``created_at`` (the pre-policy behaviour for direct callers).
+Posts and envelopes both carry receipt records, so both age by the
+same clock.
 """
 
 from __future__ import annotations
@@ -52,8 +63,8 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .timekeeping import age_reference_time, effective_time
 
@@ -64,10 +75,33 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 ARCHIVE_FORMAT = "cypherstack-archive/1"
 
 
+class PrunableItem(Protocol):
+    """What pruning needs from an item, plain post or envelope.
+
+    Both document kinds carry exactly these fields, so one policy
+    selection runs over the union: ``cid`` (``cs1-…`` for a post,
+    ``cs1-enc-…`` for an envelope), ``author``, ``created_at``, and
+    ``to_json()`` for the byte budget.
+    """
+
+    cid: str
+    author: str
+    created_at: int
+
+    def to_json(self) -> str: ...
+
+
+ItemT = TypeVar("ItemT", bound=PrunableItem)
+
+
 @dataclass(frozen=True)
 class PrunePolicy:
     """An operator's local retention policy. All limits are optional;
-    a policy with no limits prunes nothing."""
+    a policy with no limits prunes nothing. At node level the limits
+    cover plain posts and encrypted envelopes together:
+    ``max_posts`` is the total item count kept, ``max_bytes`` the
+    total JSON bytes, and ``pinned_cids`` may name envelope CIDs as
+    well as post CIDs."""
 
     max_posts: int | None = None
     max_bytes: int | None = None
@@ -98,24 +132,28 @@ class PrunePolicy:
         }
 
 
-def _eligible(post: "Post", policy: PrunePolicy) -> bool:
-    """A post may be pruned only if neither it nor its author is pinned."""
-    return post.cid not in policy.pinned_cids and post.author not in policy.pinned_authors
+def _eligible(item: PrunableItem, policy: PrunePolicy) -> bool:
+    """An item may be pruned only if neither it nor its author is pinned."""
+    return item.cid not in policy.pinned_cids \
+        and item.author not in policy.pinned_authors
 
 
-def select_for_prune(posts: list["Post"], policy: PrunePolicy,
+def select_for_prune(items: Sequence[ItemT], policy: PrunePolicy,
                      now: int | None = None,
                      first_seen: Mapping[str, int] | None = None,
-                     ) -> list["Post"]:
-    """Choose which posts a policy would remove, oldest first.
+                     ) -> list[ItemT]:
+    """Choose which items a policy would remove, oldest first.
 
-    ``posts`` may be in any order; the result is sorted oldest first
-    so a caller that stops early still drops the oldest posts first.
+    ``items`` are plain posts, encrypted envelopes, or the union of
+    both (the node's unified budget), in any order; the result is
+    sorted oldest first so a caller that stops early still drops the
+    oldest items first. ``max_posts`` caps the total item count and
+    ``max_bytes`` the total JSON bytes across everything passed in.
 
     ``first_seen`` is the store's node-observed receipt record
     (CID -> Unix seconds). Age eligibility is measured from it and
     oldest-first ordering uses effective time
-    ``min(created_at, first_seen)``; a post missing from the record
+    ``min(created_at, first_seen)``; an item missing from the record
     (or no record at all) falls back to its claimed ``created_at``.
     """
     if policy.is_empty:
@@ -123,50 +161,50 @@ def select_for_prune(posts: list["Post"], policy: PrunePolicy,
     now = int(now if now is not None else time.time())
     seen = first_seen if first_seen is not None else {}
 
-    def order_key(post: "Post") -> tuple[int, str]:
-        return (effective_time(post.created_at, seen.get(post.cid)),
-                post.cid)
+    def order_key(item: ItemT) -> tuple[int, str]:
+        return (effective_time(item.created_at, seen.get(item.cid)),
+                item.cid)
 
-    # Oldest first: pruning always sacrifices the oldest eligible post.
-    ordered = sorted(posts, key=order_key)
+    # Oldest first: pruning always sacrifices the oldest eligible item.
+    ordered = sorted(items, key=order_key)
     eligible = [p for p in ordered if _eligible(p, policy)]
-    selected: dict[str, Post] = {}
+    selected: dict[str, ItemT] = {}
 
     # 1. Opt-in expiry: anything older than the age limit goes.
     if policy.max_age_seconds is not None:
         cutoff = now - policy.max_age_seconds
-        for post in eligible:
-            if age_reference_time(post.created_at,
-                                  seen.get(post.cid)) <= cutoff:
-                selected[post.cid] = post
+        for item in eligible:
+            if age_reference_time(item.created_at,
+                                  seen.get(item.cid)) <= cutoff:
+                selected[item.cid] = item
 
-    # 2. Post-count cap: keep the newest max_posts, drop the rest.
-    #    Posts already selected by the age rule count toward the
-    #    excess — they are leaving anyway.
+    # 2. Item-count cap: keep the newest max_posts items in total,
+    #    drop the rest. Items already selected by the age rule count
+    #    toward the excess — they are leaving anyway.
     if policy.max_posts is not None:
-        remaining = len(posts) - len(selected) - policy.max_posts
+        remaining = len(items) - len(selected) - policy.max_posts
         dropped = 0
-        for post in eligible:
+        for item in eligible:
             if dropped >= remaining:
                 break
-            if post.cid not in selected:
-                selected[post.cid] = post
+            if item.cid not in selected:
+                selected[item.cid] = item
                 dropped += 1
 
-    # 3. Byte cap: drop the oldest eligible posts until under budget.
-    #    Pinned posts count toward the total but are never dropped, so
-    #    a store full of pins can exceed the budget — that is the
-    #    operator's explicit choice, not a bug. Posts already selected
+    # 3. Byte cap: drop the oldest eligible items until under budget.
+    #    Pinned items count toward the total but are never dropped, so
+    #    a node full of pins can exceed the budget — that is the
+    #    operator's explicit choice, not a bug. Items already selected
     #    above no longer count toward the total.
     if policy.max_bytes is not None:
-        total = sum(len(p.to_json().encode("utf-8")) for p in posts
+        total = sum(len(p.to_json().encode("utf-8")) for p in items
                     if p.cid not in selected)
-        for post in eligible:
+        for item in eligible:
             if total <= policy.max_bytes:
                 break
-            if post.cid not in selected:
-                selected[post.cid] = post
-                total -= len(post.to_json().encode("utf-8"))
+            if item.cid not in selected:
+                selected[item.cid] = item
+                total -= len(item.to_json().encode("utf-8"))
 
     return [selected[cid] for cid in
             sorted(selected, key=lambda c: order_key(selected[c]))]
@@ -174,6 +212,8 @@ def select_for_prune(posts: list["Post"], policy: PrunePolicy,
 
 # ---------------------------------------------------------------------------
 # Community archives: plain JSON-lines files any node can re-import.
+# Plain posts only — there is no envelope archive format, so a pruned
+# envelope leaves no local archive copy (see the module docstring).
 # ---------------------------------------------------------------------------
 
 def write_archive(posts: list["Post"], path: str | Path,

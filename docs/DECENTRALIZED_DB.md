@@ -74,8 +74,10 @@ Properties:
 - **Pinning is automatic**: every post a node receives is stored on
   disk until the operator deletes it. By default there is no expiry
   and no garbage collection — but an operator MAY set an explicit
-  pruning policy (age, post count, or disk budget) to keep a small
-  node running forever; pruned posts are archived first and never
+  pruning policy (age, item count, or disk budget — plain posts
+  and encrypted envelopes under one budget) to keep a small
+  node running forever; pruned plain posts are archived first
+  (envelopes have no archive format) and pruned items never
   leave the network, only this node's disk. See
   `docs/STORAGE_PRUNING.md`.
 - **Redundancy is the durability strategy.** A post with 1 copy is
