@@ -74,15 +74,22 @@ ID and signature). An over-quota, operator-denied, pruned or
 superseded submission therefore reports `False`, and the author
 keeps their copy and can try another node, instead of believing a
 post, envelope, tip profile or tip retraction is live when the node
-silently dropped it. The retract door answers a refusal with
-`400` — no silent drop — so its helper needs no read-back. The
-revocation helper (`publish_revocation_statement`, and the
-frontend's `publishRevocation`) reads back anyway, for the
-opposite failure: an older node answers an exact replay `400`
-even though it holds and serves that statement, so trusting the
-POST alone told the author "no node accepted it" about a live
-revoke on a retry; the read-back is the whole verdict there, and
-a forged or superseded statement confirms nothing. Confirmation proves only that this one node served the document
+silently dropped it. The revocation helper
+(`publish_revocation_statement`, and the frontend's
+`publishRevocation`) reads back too, for the opposite failure: an
+older node answers an exact replay `400` even though it holds and
+serves that statement, so trusting the POST alone told the author
+"no node accepted it" about a live revoke on a retry; the
+read-back is the whole verdict there, and a forged or superseded
+statement confirms nothing. The retract helpers
+(`publish_retract_statement`, and the frontend's
+`publishRetract`) read back as well: the retract door answers a
+refusal with `400`, but a node holding a stranger's pre-tombstone
+for content it has never seen answers the author's own tombstone
+`200` ("present" — one tombstone per CID) while holding only the
+stranger's, which retracts nothing. They claim success only when
+the node serves back a verified tombstone for the same CID signed
+by the same author. Confirmation proves only that this one node served the document
 back at that moment, never that it reached any other node or
 will keep serving it.
 

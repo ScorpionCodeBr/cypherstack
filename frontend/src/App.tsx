@@ -1243,12 +1243,13 @@ export default function App() {
       if (ok) {
         // Remember your own tombstone too, so this browser keeps
         // hiding the post even if a later node still serves it.
-        // Only after a node accepts it: caching a tombstone no
-        // node took would hide the post here on the next load —
-        // and with it the retract control needed to retry
-        // publishing — while claiming nothing about the network.
-        // (If the publish landed but its answer was lost, the
-        // next load's listing re-learns and caches it anyway.)
+        // Only after a node confirms holding an author-signed
+        // tombstone for this CID (publishRetract reads it back —
+        // a 200 alone can mean the node holds only a stranger's
+        // pre-tombstone): caching an unconfirmed tombstone would
+        // hide the post here on the next load — and with it the
+        // retract control needed to retry publishing — while
+        // claiming nothing about the network.
         rememberCachedRetracts(localStorage, [statement])
         if (locked) {
           const remainingLocked = encryptedPosts.filter(
@@ -1272,12 +1273,12 @@ export default function App() {
         }
         setNotice(
           locked
-            ? 'Retract tombstone published. Nodes that verify it stop serving the locked post and pass the tombstone on — but copies already downloaded are not erased, a key already sold or shared still opens them, and an older node may keep serving the envelope.'
-            : 'Retract tombstone published. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
+            ? 'Retract tombstone published and confirmed on the node. Nodes that verify it stop serving the locked post and pass the tombstone on — but copies already downloaded are not erased, a key already sold or shared still opens them, and an older node may keep serving the envelope.'
+            : 'Retract tombstone published and confirmed on the node. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
         )
       } else {
         setNotice(
-          `Signed locally, but no node accepted the tombstone — the ${locked ? 'locked post' : 'post'} is still up. Try again when a node answers.`,
+          `Signed locally, but the node did not confirm holding your tombstone — it may be unreachable, an older node that rejects this tombstone, or it may already hold a stranger's pre-tombstone for this ${locked ? 'locked post' : 'post'}, which retracts nothing. The ${locked ? 'locked post' : 'post'} may still be served; try another node.`,
         )
       }
     } catch (error) {

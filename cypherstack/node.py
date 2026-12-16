@@ -3168,13 +3168,17 @@ def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
     (``frontend/src/lib/api.ts``). ``matches(body)`` decides
     whether the read-back body is that exact document, verified.
 
-    With ``read_back_despite_refusal`` (revocation statements) the
-    read-back runs even when the POST did not answer 200: an older
-    node refuses an exact replay with 400 even though it holds and
-    serves that statement, and a POST whose answer was lost may
-    still have landed. The read-back is then the whole verdict —
-    True only when the node serves the exact verified document,
-    so a forged or superseded statement still confirms nothing.
+    With ``read_back_despite_refusal`` (revocation and retract
+    statements) the read-back runs even when the POST did not
+    answer 200: an older node refuses an exact replay with 400
+    even though it holds and serves that statement, and a POST
+    whose answer was lost may still have landed. The read-back is
+    then the whole verdict — True only when the node serves a
+    verified document ``matches`` accepts, so a forged or
+    superseded statement still confirms nothing. A 200 alone
+    confirms nothing either: a retract door answers "present" for
+    a CID whose one tombstone slot a stranger's pre-tombstone
+    already occupies, without holding the author's tombstone.
     """
     answer = _remote_request(node_url, post_path, timeout=timeout,
                              cafile=cafile, tor_proxy=tor_proxy,
@@ -3365,20 +3369,48 @@ def publish_retract_statement(node_url: str,
     peers are certificate-verified (system trust store, or
     ``cafile`` for a self-signed peer), and a ``.onion`` node
     needs ``tor_proxy`` or the publish fails closed — a ``.onion``
-    name is never resolved on the clearnet. Returns True when the
-    node holds the tombstone afterwards, newly stored or already
-    known, so retrying after a timeout does not error; a forged
-    tombstone, or a stranger's tombstone naming a post or
-    envelope the node holds, answers 400 and returns False, as
-    does an unreachable node (this door has no silent drop, so no
-    read-back is needed). Copies already downloaded or archived
-    elsewhere are not erased — the tombstone only stops nodes
-    that accept it from serving the post or envelope again, and
-    an older node rejects an envelope tombstone as invalid and
-    keeps serving the envelope.
+    name is never resolved on the clearnet, for the read-back
+    too. Like :func:`publish_post`, True is claimed only after
+    reading a tombstone back from ``GET /retract/<cid>``: the
+    door's 200 alone cannot be trusted, because a node holding a
+    stranger's pre-tombstone for content it has never seen
+    answers the author's own tombstone "present" (200) while
+    still holding only the stranger's — which retracts nothing,
+    and the post can still arrive and be served there. So the
+    read-back runs whatever the POST answered (a lost answer may
+    still have landed), and it is the whole verdict: True only
+    when the submitted statement itself verifies and the node
+    serves a verified tombstone for the same CID signed by the
+    same author. Any author-signed tombstone for the CID
+    confirms, not only the exact RID submitted: the reader signs
+    a fresh statement on every attempt, and an earlier attempt
+    that landed before its answer was lost has already retracted
+    the content there. A forged submission, a stranger's
+    tombstone served back, a lying node answering 200 while
+    holding nothing, and an unreachable node all return False.
+    Confirmation proves only that this node served an
+    author-signed tombstone back then, never that the retract
+    reached any other node. Copies already downloaded or
+    archived elsewhere are not erased — the tombstone only stops
+    nodes that accept it from serving the post or envelope
+    again, and an older node rejects an envelope tombstone as
+    invalid and keeps serving the envelope.
     """
-    answer = _remote_request(
-        node_url, "/retract", timeout=timeout, cafile=cafile,
-        tor_proxy=tor_proxy,
-        data=statement.to_json().encode("utf-8"))
-    return answer is not None and answer[0] == 200
+    def matches(body: bytes) -> bool:
+        if not statement.verify():
+            return False
+        try:
+            held = RetractStatement.from_json(body.decode("utf-8"))
+        except (ValueError, KeyError, TypeError,
+                json.JSONDecodeError, UnicodeDecodeError):
+            return False
+        return (held.cid == statement.cid
+                and held.author == statement.author
+                and held.verify())
+
+    return _publish_confirmed(
+        node_url, "/retract",
+        statement.to_json().encode("utf-8"),
+        f"/retract/{statement.cid}", MAX_RETRACT_JSON_BYTES,
+        matches, timeout=timeout, cafile=cafile,
+        tor_proxy=tor_proxy, read_back_despite_refusal=True)

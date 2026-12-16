@@ -28,7 +28,10 @@ import {
   verifyRevocationStatement,
   type RevocationStatement,
 } from './revocation'
-import type { RetractStatement } from './retract'
+import {
+  verifyRetractStatement,
+  type RetractStatement,
+} from './retract'
 
 export interface NodeInfo {
   node: string
@@ -280,13 +283,45 @@ export class NodeClient {
     return (await res.json()) as RetractStatement
   }
 
+  /** Publish a retract tombstone and confirm by read-back: true
+   *  only when this node now serves a verified tombstone for the
+   *  same CID signed by the same author. The POST answer alone
+   *  cannot be trusted — a node holding a stranger's
+   *  pre-tombstone for content it has never seen answers the
+   *  author's own tombstone 200 ("present") while still holding
+   *  only the stranger's, which retracts nothing and lets the
+   *  post arrive and be served there; claiming success then
+   *  would hide the post in this browser while the network
+   *  keeps serving it. So the read-back runs whatever the POST
+   *  answered (including a lost answer, which may still have
+   *  landed), and it is the whole verdict. Any author-signed
+   *  tombstone for the CID confirms, not only the exact RID
+   *  submitted: every attempt signs a fresh statement, and an
+   *  earlier attempt that landed before its answer was lost has
+   *  already retracted the content there. A forged submission,
+   *  a stranger's tombstone served back, or a node holding
+   *  nothing confirms nothing. Confirmation proves only that
+   *  this node served it back then. */
   async publishRetract(statement: RetractStatement): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/retract`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(statement),
-    })
-    return res.ok
+    try {
+      await fetch(`${this.baseUrl}/retract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(statement),
+      })
+    } catch {
+      // The POST may still have landed; the read-back decides.
+    }
+    if (!(await verifyRetractStatement(statement))) return false
+    const held = await this.fetchRetract(statement.cid).catch(
+      () => null,
+    )
+    if (!held) return false
+    return (
+      held.cid === statement.cid &&
+      held.author === statement.author &&
+      (await verifyRetractStatement(held))
+    )
   }
 }
 

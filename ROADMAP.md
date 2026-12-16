@@ -470,7 +470,28 @@
   unaffected, and one tombstone per CID means a stranger's
   pre-tombstone occupies the slot until the content is held;
   8 tests in `tests/test_retract_envelope.py`, byte-identical
-  envelope tombstone proved by `scripts/retract_check.py`. Of the other
+  envelope tombstone proved by `scripts/retract_check.py`. Retract
+  publish confirmed by read-back 2026-12-16 (post-v1.0 hardening),
+  closing the false-retracted gap: both publish paths trusted the
+  door's 200 alone, but a node holding a stranger's pre-tombstone
+  for unseen content answers the author's own tombstone
+  "present" while holding only the stranger's — which retracts
+  nothing, and the post can still arrive and be served there —
+  so the author was told "retracted" (and the reader hid the
+  post and remembered the tombstone) for a retract no node held.
+  `publish_retract_statement()` and the frontend `publishRetract`
+  now claim success only after reading back a verified tombstone
+  for the same CID signed by the same author, whatever the POST
+  answered; any author-signed tombstone for the CID confirms
+  (every attempt signs fresh, and an earlier landed attempt has
+  already retracted it there), a forged submission, a stranger's
+  or tampered tombstone served back, and a lying node confirm
+  nothing, and the reader remembers/hides only on confirmation.
+  Limit: confirmation proves only that this node served an
+  author-signed tombstone back then, and a stranger-occupied slot
+  still does not hold the author's tombstone until the node
+  holds the content — publish to another node; tests in
+  `tests/test_publish_helpers.py`. Of the other
   three blockers, key revocation/rotation is implemented below
   (2026-12-15), and anti-spam/reliable time froze hybrid into
   spec v1 the same day (protocol floor + local policy; local rule
@@ -576,10 +597,12 @@
   for content the node never held; the helpers now return True
   only after reading the exact signed document back (verified,
   same content ID and signature, same TLS/Tor transport rules),
-  with the retract helper unchanged because its door answers
-  refusals with 400 (the revocation helper joined the read-back
-  rule later the same day, for the opposite failure — see the key
-  revocation item above); confirmation proves only that this node
+  (the revocation helper joined the read-back rule later the
+  same day, for the opposite failure — see the key revocation
+  item above — and the retract helpers joined it too, because a
+  stranger's pre-tombstone makes its door answer 200 without
+  holding the author's tombstone — see the deletion item above);
+  confirmation proves only that this node
   served it back then, never network-wide reach; tests in
   `tests/test_publish_helpers.py`.
 

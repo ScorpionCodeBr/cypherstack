@@ -184,10 +184,31 @@ served.
   counterpart of the remote publish helpers for posts, encrypted
   envelopes, tip profiles and revocation statements, with the same
   transport rules (verified TLS for `https://`, a `.onion` node
-  needs a Tor proxy or the publish fails closed). It returns True
-  when the node holds the tombstone afterwards, newly stored or
-  already known, so a retry after a timeout does not error; a
-  forged or stranger-signed tombstone returns False.
+  needs a Tor proxy or the publish fails closed). Like the other
+  helpers it claims success only after reading the tombstone back
+  (`GET /retract/<cid>`), and so does the reader's
+  `publishRetract`: the door's `200` alone cannot be trusted,
+  because a node holding a stranger's pre-tombstone for content
+  it has never seen answers the author's own tombstone "present"
+  while still holding only the stranger's — which retracts
+  nothing, and the post can still arrive and be served there.
+  The read-back is the whole verdict, whatever the POST answered:
+  True only when the submitted statement verifies and the node
+  serves a verified tombstone for the same CID signed by the
+  same author (any author-signed tombstone for the CID confirms,
+  not only the exact RID, since every attempt signs a fresh
+  statement and an earlier attempt that landed before its answer
+  was lost has already retracted the content there). A forged
+  submission, a stranger's tombstone served back, a lying node
+  answering `200` while holding nothing, and an unreachable node
+  all report failure, and the reader remembers its own tombstone
+  — and hides the post — only on that confirmation. Confirmation
+  proves only that this node served an author-signed tombstone
+  back then, never that the retract reached any other node; a
+  node whose slot a stranger's pre-tombstone occupies still does
+  not hold the author's tombstone until it holds the content, so
+  the author should publish to another node (the one-per-CID
+  limit above).
 - **Revocation statements are deliberately not deletable.** The
   record refuses `cs1-rev-…` IDs: hiding a revocation would let a
   stolen key look active on this node. An operator who must not
@@ -222,6 +243,14 @@ accepts the author's tombstone while refusing a stranger's, and
 the Python remote publish helper stores and replays the author's
 tombstone while reporting False for a stranger's, a forged one,
 an unreachable node, and a `.onion` node without a Tor proxy.
+`tests/test_publish_helpers.py` pins the read-back confirmation:
+a stranger's pre-tombstone occupying the slot reports False (and
+the post still arrives and is served) until the node holds the
+content and the author's tombstone replaces it, a fresh-signed
+retry confirms against the already-held author tombstone, and a
+lying node (200 with nothing, a stranger's, or a tampered
+tombstone served back) confirms nothing while a refused POST
+with the author's tombstone served back confirms.
 `tests/test_retract_envelope.py` (8 tests) pins the envelope
 half on the node: create/verify and tip-TID rejection, held
 envelope removed (memory, file, denial) with re-admission
