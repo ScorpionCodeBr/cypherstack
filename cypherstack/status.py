@@ -4,10 +4,14 @@ Any volunteer can publish a status page showing how healthy the
 network looks *from where they stand*: how many sampled nodes answered,
 and how many copies of each post those nodes report holding. The page
 is computed exclusively from the public node API every peer already
-exposes to gossip (``GET /posts`` and ``GET /encrypted`` — the same
-CID listings sync uses). Encrypted posts are counted by envelope CID
-only: never ciphertext, title, or key, none of which the listing
-carries. Nothing about readers is collected, requested, or shown:
+exposes to gossip (``GET /posts``, ``GET /encrypted``, and
+``GET /retracts`` — the same CID listings sync uses). Encrypted posts
+are counted by envelope CID only: never ciphertext, title, or key,
+none of which the listing carries. Author retract tombstones are
+counted by the retracted post CID they name: a tombstone held by one
+sampled node is as fragile as a single-copy post, because if that
+node dies the retracted post can resurrect from peers that never saw
+the tombstone, so tombstone copies belong on the page too. Nothing about readers is collected, requested, or shown:
 there is no reader input to this module at all, and the rendered
 page carries no JavaScript, no external resources, and no analytics.
 
@@ -25,7 +29,9 @@ Honest limits, stated on the page itself:
   nodes are down must look like one.
 - Encrypted coverage can be *unknown* per node (an older peer, or a
   failed ``GET /encrypted`` fetch): unknown is reported as unknown,
-  never as zero envelopes claimed.
+  never as zero envelopes claimed. The same holds for retract
+  coverage (a failed ``GET /retracts`` fetch): unknown, never zero
+  tombstones claimed.
 """
 
 from __future__ import annotations
@@ -67,6 +73,12 @@ class NodeSample:
     #: ``None`` is distinct from a known-empty ``frozenset()``.
     encrypted_cids: frozenset | None = None
     encrypted_truncated: bool = False
+    #: Retracted post CIDs this node claims a tombstone for, or
+    #: ``None`` when unknown (not sampled: an older peer/fetcher, or
+    #: the retract listing failed). ``None`` is distinct from a
+    #: known-empty ``frozenset()``.
+    retracted_cids: frozenset | None = None
+    retracted_truncated: bool = False
 
 
 @dataclass
@@ -114,6 +126,20 @@ class NetworkStatus:
                 counts.update(sample.encrypted_cids)
         return dict(counts)
 
+    def copies_per_retract(self) -> dict[str, int]:
+        """Retracted post CID -> sampled nodes claiming its tombstone.
+
+        Only samples whose retract coverage is known
+        (``retracted_cids is not None``) count; unknown coverage is
+        never treated as zero. Each node counts at most once per
+        tombstone.
+        """
+        counts: Counter = Counter()
+        for sample in self.samples:
+            if sample.reachable and sample.retracted_cids is not None:
+                counts.update(sample.retracted_cids)
+        return dict(counts)
+
     def to_dict(self) -> dict:
         copies = self.copies_per_post()
         # Least-copied first (most at risk), CID as a stable tiebreak.
@@ -123,6 +149,10 @@ class NetworkStatus:
         encrypted_rows = sorted(
             encrypted_copies.items(), key=lambda item: (item[1], item[0]))
         encrypted_histogram: Counter = Counter(encrypted_copies.values())
+        retract_copies = self.copies_per_retract()
+        retract_rows = sorted(
+            retract_copies.items(), key=lambda item: (item[1], item[0]))
+        retract_histogram: Counter = Counter(retract_copies.values())
         return {
             "generated_at": self.generated_at,
             "nodes_sampled": self.nodes_sampled,
@@ -149,6 +179,16 @@ class NetworkStatus:
             ],
             "encrypted_posts_truncated":
                 len(encrypted_rows) > MAX_STATUS_ROWS,
+            "distinct_retracts": len(retract_copies),
+            "retract_copies_histogram": {
+                str(copies_count): retract_histogram[copies_count]
+                for copies_count in sorted(retract_histogram)
+            },
+            "retracts": [
+                {"cid": cid, "copies": count}
+                for cid, count in retract_rows[:MAX_STATUS_ROWS]
+            ],
+            "retracts_truncated": len(retract_rows) > MAX_STATUS_ROWS,
             "nodes": [
                 {
                     "url": sample.url,
@@ -161,14 +201,23 @@ class NetworkStatus:
                         and sample.encrypted_cids is not None else None),
                     "encrypted_listing_truncated":
                         sample.encrypted_truncated,
+                    "retracts": (
+                        len(sample.retracted_cids)
+                        if sample.reachable
+                        and sample.retracted_cids is not None else None),
+                    "retract_listing_truncated":
+                        sample.retracted_truncated,
                 }
                 for sample in self.samples
             ],
             "basis": (
                 "sample of operator-configured peers, from the public "
-                "GET /posts and GET /encrypted gossip listings "
+                "GET /posts, GET /encrypted, and GET /retracts gossip "
+                "listings "
                 "(envelope CIDs only, never ciphertext, title, or "
-                "key; encrypted coverage unknown for a node is "
+                "key; retracts counted by the retracted post CID "
+                "each tombstone names; encrypted or retract coverage "
+                "unknown for a node is "
                 "reported as unknown, not zero); copies are "
                 "self-reported claims among reachable sampled nodes, "
                 "not a network-wide census; no reader data is "
@@ -180,7 +229,8 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     """Build a sample from one peer's listings (untrusted input).
 
     ``listing`` is the peer's ``/posts`` JSON, optionally carrying an
-    ``encrypted_cids`` list merged in from its ``/encrypted`` JSON by
+    ``encrypted_cids`` list merged in from its ``/encrypted`` JSON and
+    a ``retracted_cids`` list merged in from its ``/retracts`` JSON by
     the fetcher. Anything that is not an object with a ``cids`` list
     counts as unreachable rather than crashing the page or inventing
     copies: a malformed answer proves nothing about that node.
@@ -188,7 +238,10 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     twice for one post or envelope. An absent ``encrypted_cids`` key
     (older peer/fetcher) or a non-list value means encrypted coverage
     is unknown (``None``) — never zero, and never a reason to mark
-    the node unreachable when its posts listing is valid.
+    the node unreachable when its posts listing is valid. The same
+    holds for an absent or non-list ``retracted_cids``: retract
+    coverage is unknown (``None``), never zero. A retract names a
+    plain post CID, so entries are validated as plain CIDs.
     """
     if not isinstance(listing, dict):
         return NodeSample(url=url, reachable=False)
@@ -212,10 +265,24 @@ def sample_from_listing(url: str, listing) -> NodeSample:
             valid_encrypted = set(
                 sorted(valid_encrypted)[:MAX_STATUS_CIDS_PER_PEER])
         encrypted_cids = frozenset(valid_encrypted)
+    retracted_cids: frozenset | None = None
+    retracted_truncated = False
+    raw_retracted = listing.get("retracted_cids")
+    if isinstance(raw_retracted, list):
+        valid_retracted = {cid for cid in raw_retracted
+                           if isinstance(cid, str) and is_valid_cid(cid)}
+        retracted_truncated = (
+            len(valid_retracted) > MAX_STATUS_CIDS_PER_PEER)
+        if retracted_truncated:
+            valid_retracted = set(
+                sorted(valid_retracted)[:MAX_STATUS_CIDS_PER_PEER])
+        retracted_cids = frozenset(valid_retracted)
     return NodeSample(url=url, reachable=True,
                       cids=frozenset(valid), truncated=truncated,
                       encrypted_cids=encrypted_cids,
-                      encrypted_truncated=encrypted_truncated)
+                      encrypted_truncated=encrypted_truncated,
+                      retracted_cids=retracted_cids,
+                      retracted_truncated=retracted_truncated)
 
 
 def collect_status(peer_urls, fetch_listing, *,
@@ -257,7 +324,7 @@ def render_status_page(status: NetworkStatus) -> str:
     esc = html.escape
     node_rows = "\n".join(
         "<tr><td>{url}</td><td>{state}</td><td>{posts}</td>"
-        "<td>{encrypted}</td></tr>".format(
+        "<td>{encrypted}</td><td>{retracts}</td></tr>".format(
             url=esc(node["url"]),
             state="reachable" if node["reachable"] else "unreachable",
             posts=("—" if node["posts"] is None else
@@ -268,9 +335,14 @@ def render_status_page(status: NetworkStatus) -> str:
                 "—" if node["encrypted_posts"] is None else
                 str(node["encrypted_posts"]) +
                 (" (encrypted listing truncated)"
-                 if node["encrypted_listing_truncated"] else "")))
+                 if node["encrypted_listing_truncated"] else "")),
+            retracts=(
+                "—" if node["retracts"] is None else
+                str(node["retracts"]) +
+                (" (retract listing truncated)"
+                 if node["retract_listing_truncated"] else "")))
         for node in data["nodes"]) or \
-        '<tr><td colspan="4">No peers sampled yet.</td></tr>'
+        '<tr><td colspan="5">No peers sampled yet.</td></tr>'
     post_rows = "\n".join(
         f"<tr><td><code>{esc(row['cid'])}</code></td>"
         f"<td>{row['copies']}</td></tr>"
@@ -291,6 +363,17 @@ def render_status_page(status: NetworkStatus) -> str:
         f"{data['distinct_encrypted_posts']} distinct encrypted "
         f"posts.</p>"
         if data["encrypted_posts_truncated"] else "")
+    retract_rows = "\n".join(
+        f"<tr><td><code>{esc(row['cid'])}</code></td>"
+        f"<td>{row['copies']}</td></tr>"
+        for row in data["retracts"]) or \
+        ('<tr><td colspan="2">No retract tombstones seen in this '
+         'sample.</td></tr>')
+    retract_truncated_note = (
+        f"<p>Showing the {MAX_STATUS_ROWS} least-copied of "
+        f"{data['distinct_retracts']} distinct retract "
+        f"tombstones.</p>"
+        if data["retracts_truncated"] else "")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8">
@@ -298,24 +381,32 @@ def render_status_page(status: NetworkStatus) -> str:
 <body>
 <h1>CypherStack network status</h1>
 <p>Computed from public gossip only (each sampled node's public
-<code>GET /posts</code> and <code>GET /encrypted</code> listings).
+<code>GET /posts</code>, <code>GET /encrypted</code>, and
+<code>GET /retracts</code> listings).
 Encrypted posts are counted by envelope CID only — never ciphertext,
-title, or key. No reader data is collected or shown; this page has
+title, or key. Retract tombstones are counted by the retracted post
+CID each one names: a tombstone held by a single sampled node is as
+fragile as a single-copy post, because the retracted post can
+resurrect from peers that never saw it. No reader data is collected
+or shown; this page has
 no JavaScript and loads nothing external.</p>
 <p><strong>{data['nodes_reachable']} of {data['nodes_sampled']}</strong>
-sampled nodes reachable; {data['distinct_posts']} distinct posts and
-{data['distinct_encrypted_posts']} distinct encrypted posts seen in
+sampled nodes reachable; {data['distinct_posts']} distinct posts,
+{data['distinct_encrypted_posts']} distinct encrypted posts, and
+{data['distinct_retracts']} distinct retract tombstones seen in
 the sample. Generated at Unix time {data['generated_at']}.</p>
 <p><em>This is a sample of operator-configured peers, not a census of
 the network. Copy counts are what reachable sampled nodes claim to
 hold; a lying or Sybil peer can inflate them. Unreachable nodes are
-counted above, not hidden. A node whose encrypted coverage is unknown
-(an older peer, or a failed encrypted listing) shows — for encrypted
-posts claimed, not zero: unknown is not the same as holding none.</em></p>
+counted above, not hidden. A node whose encrypted or retract coverage
+is unknown
+(an older peer, or a failed encrypted or retract listing) shows — for
+encrypted posts or retracts claimed, not zero:
+unknown is not the same as holding none.</em></p>
 <h2>Sampled nodes</h2>
 <table>
 <tr><th>Node</th><th>State</th><th>Posts claimed</th>
-<th>Encrypted posts claimed</th></tr>
+<th>Encrypted posts claimed</th><th>Retracts claimed</th></tr>
 {node_rows}
 </table>
 <h2>Copies per post (least-copied first)</h2>
@@ -329,6 +420,12 @@ posts claimed, not zero: unknown is not the same as holding none.</em></p>
 <table>
 <tr><th>Encrypted post CID</th><th>Copies in sample</th></tr>
 {encrypted_rows}
+</table>
+<h2>Copies per retract tombstone (least-copied first)</h2>
+{retract_truncated_note}
+<table>
+<tr><th>Retracted post CID</th><th>Copies in sample</th></tr>
+{retract_rows}
 </table>
 </body>
 </html>

@@ -13,6 +13,7 @@ from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
 from cypherstack.node import VolunteerNode
 from cypherstack.post import Post
+from cypherstack.retract import create_retract_statement
 from cypherstack.status import (
     MAX_STATUS_CIDS_PER_PEER,
     MAX_STATUS_PEERS,
@@ -109,6 +110,7 @@ def test_page_escapes_peer_urls_and_tracks_nobody():
     intro = page.split("Sampled nodes")[0].split("<body>")[1]
     intro = intro.replace("<code>GET /posts</code>", "")
     intro = intro.replace("<code>GET /encrypted</code>", "")
+    intro = intro.replace("<code>GET /retracts</code>", "")
     assert "http://" not in intro
 
 
@@ -264,3 +266,104 @@ def test_node_status_counts_encrypted_envelope_copies(two_nodes):
     # Envelope CID only: no title or ciphertext on the status page.
     assert "Sealed" not in page
     assert envelope.ciphertext not in page
+
+
+def test_retract_copies_counted_once_per_node():
+    status = collect_status(
+        ["http://one", "http://two"],
+        _fetch({
+            "http://one": {"cids": [CID_C],
+                           "retracted_cids": [CID_A, CID_A, CID_B]},
+            # A retract names a plain post CID: envelope CIDs and
+            # junk are dropped, never counted as tombstones.
+            "http://two": {"cids": [],
+                           "retracted_cids": [CID_A, ENC_A,
+                                              "cs1-XYZ", 123]},
+        }),
+        now=1)
+    assert status.copies_per_retract() == {CID_A: 2, CID_B: 1}
+    data = status.to_dict()
+    assert data["distinct_retracts"] == 2
+    assert data["retract_copies_histogram"] == {"1": 1, "2": 1}
+    # Least-copied first: the fragile tombstone leads.
+    assert data["retracts"][0] == {"cid": CID_B, "copies": 1}
+    assert data["retracts_truncated"] is False
+    assert [node["retracts"] for node in data["nodes"]] == [2, 1]
+    assert "GET /retracts" in data["basis"]
+    page = render_status_page(status)
+    assert "Copies per retract tombstone (least-copied first)" in page
+    assert CID_B in page and "2 distinct retract tombstones" in page
+
+
+def test_retract_unknown_is_not_zero_and_node_stays_reachable():
+    # Absent key (older peer/fetcher) and malformed value both mean
+    # unknown, never zero; the posts listing still counts.
+    for listing in ({"cids": [CID_A]},
+                    {"cids": [CID_A], "retracted_cids": "nope"},
+                    {"cids": [CID_A], "retracted_cids": None}):
+        sample = sample_from_listing("http://x", listing)
+        assert sample.reachable and sample.cids == frozenset({CID_A})
+        assert sample.retracted_cids is None
+    status = collect_status(
+        ["http://old", "http://empty"],
+        _fetch({
+            "http://old": {"cids": [CID_A]},
+            "http://empty": {"cids": [], "retracted_cids": []},
+        }),
+        now=1)
+    data = status.to_dict()
+    assert data["nodes_reachable"] == 2
+    assert data["distinct_retracts"] == 0
+    by_url = {node["url"]: node for node in data["nodes"]}
+    assert by_url["http://old"]["retracts"] is None
+    # Known-empty is a real zero claimed, distinct from unknown.
+    assert by_url["http://empty"]["retracts"] == 0
+    page = render_status_page(status)
+    assert "unknown is not the same as holding none" in page
+    assert "No retract tombstones seen in this sample." in page
+
+
+def test_retract_listing_truncation_reported_separately():
+    many = [f"cs1-{i:064x}" for i in range(MAX_STATUS_CIDS_PER_PEER + 5)]
+    sample = sample_from_listing(
+        "http://big", {"cids": [CID_A], "retracted_cids": many})
+    assert sample.reachable and not sample.truncated
+    assert sample.retracted_truncated
+    assert len(sample.retracted_cids) == MAX_STATUS_CIDS_PER_PEER
+    status = collect_status(
+        ["http://big"],
+        _fetch({"http://big": {"cids": [], "retracted_cids": many}}),
+        now=1)
+    node = status.to_dict()["nodes"][0]
+    assert node["retract_listing_truncated"] is True
+    assert node["listing_truncated"] is False
+    assert "(retract listing truncated)" in render_status_page(status)
+
+
+def test_node_status_counts_retract_tombstone_copies(two_nodes):
+    node, shared, only_one = two_nodes
+    author = Identity.generate()
+    doomed = Post.create(author, "Doomed", "retract me",
+                         created_at=1000)
+    assert node.publish(doomed)
+    assert node.publish_retract(
+        create_retract_statement(author, doomed.cid))
+    with urlopen(f"{node.base_url}/status.json") as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    # Only this node holds the tombstone; the peer was sampled over
+    # GET /retracts and honestly claims none, the dead peer is
+    # unknown/unreachable. The retracted post itself is gone from
+    # the local listing, so distinct posts stay shared + only_one.
+    assert data["distinct_posts"] == 2
+    assert doomed.cid not in {row["cid"] for row in data["posts"]}
+    assert data["distinct_retracts"] == 1
+    assert data["retracts"] == [{"cid": doomed.cid, "copies": 1}]
+    assert data["retract_copies_histogram"] == {"1": 1}
+    claimed = sorted(
+        (node_row["retracts"] for node_row in data["nodes"]),
+        key=lambda value: (value is None, value))
+    assert claimed == [0, 1, None]
+    with urlopen(f"{node.base_url}/status") as resp:
+        page = resp.read().decode("utf-8")
+    assert "Copies per retract tombstone (least-copied first)" in page
+    assert doomed.cid in page

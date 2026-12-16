@@ -6,9 +6,10 @@ publish the resulting static HTML wherever they like — that is the
 "public, volunteer-run status page" of the v1.0 roadmap. It polls
 each given peer's public ``GET /posts`` listing (the same listing
 gossip sync uses), then best-effort its ``GET /encrypted``
-envelope-CID listing (a failure leaves that node's encrypted
-coverage unknown, never zero), counts copies per post and per
-encrypted post among reachable sampled nodes, and writes a page
+envelope-CID listing and its ``GET /retracts`` retracted-CID listing
+(a failure leaves that node's coverage of that kind unknown, never
+zero), counts copies per post, per encrypted post, and per retract
+tombstone among reachable sampled nodes, and writes a page
 with no JavaScript and no external resources. No reader data is collected: readers never touch this
 script, and the page it writes tracks nobody.
 
@@ -53,10 +54,10 @@ def fetch_listing(peer_url: str):
             _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
     if listing is None:
         raise ValueError("peer listing is not a JSON object")
-    # Never trust an encrypted_cids key smuggled into
-    # the posts listing itself.
+    # Never trust encrypted_cids / retracted_cids keys smuggled
+    # into the posts listing itself.
     listing = {key: value for key, value in listing.items()
-               if key != "encrypted_cids"}
+               if key not in ("encrypted_cids", "retracted_cids")}
     # Best-effort second listing: envelope CIDs only. Any failure
     # leaves encrypted coverage unknown for this node; it stays
     # reachable for posts.
@@ -68,6 +69,19 @@ def fetch_listing(peer_url: str):
         if encrypted is not None and isinstance(
                 encrypted.get("cids"), list):
             listing = {**listing, "encrypted_cids": encrypted["cids"]}
+    except Exception:
+        pass
+    # Best-effort third listing: retracted post CIDs this node
+    # claims a tombstone for. Any failure leaves retract coverage
+    # unknown for this node; it stays reachable for posts.
+    try:
+        request = Request(f"{base}/retracts")
+        with urlopen(request, timeout=10) as resp:
+            retracts = _json_object(
+                _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
+        if retracts is not None and isinstance(
+                retracts.get("cids"), list):
+            listing = {**listing, "retracted_cids": retracts["cids"]}
     except Exception:
         pass
     return listing
