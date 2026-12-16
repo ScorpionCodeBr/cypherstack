@@ -39,12 +39,21 @@ Locked posts ride along as envelopes under their own key
 (`cypherstack.encrypted.cache`): the signed ciphertext and its
 plaintext teaser are public data, so a reader holding the key can
 still unlock offline — the key and the decrypted body are never
-cached.
+cached. Verified retract tombstones persist under a third key
+(`cypherstack.retracts.cache`), so a retraction this browser has
+already verified is not forgotten when a later load cannot reach a
+node, cannot fetch the retract listing, or reaches an older node
+that still serves the post — without that memory the retracted
+post would reappear and be re-cached.
 
 ### Behaviour
 
 1. **On load**, the feed starts from the cache immediately — the reader
    sees posts (and locked envelopes) before the node even answers.
+   Tombstone verification is asynchronous, so a cached post its
+   author later retracted can be on screen for the first moments;
+   a mount effect then purges it from the feed and the post cache
+   as soon as the remembered tombstone verifies.
 2. **On a successful fetch**, the fresh posts replace the cache;
    fresh envelopes merge into theirs (fresh wins on the same CID,
    cache-only envelopes survive a node that pruned them). A failed
@@ -61,6 +70,18 @@ cached.
 5. **Your own posts join the cache** when published — locked ones
    as envelopes only — so a post you just wrote stays readable (or
    unlockable, with your key) here even if the node never answers.
+6. **Verified tombstones are remembered.** On a successful fetch,
+   remembered tombstones are consulted (and re-verified against
+   each post) before the node's listing, so a failed listing or a
+   node still serving the post cannot resurrect it; newly verified
+   tombstones join the cache, including one listed for a post held
+   only in the post cache. Offline, cached posts are filtered
+   through remembered tombstones before display and hidden ones
+   are purged from the post cache. Your own tombstone is
+   remembered once a node accepts it — not before, so a failed
+   publish keeps the post (and its retract control, for retrying)
+   visible here instead of hiding it locally while it is still up
+   everywhere else.
 
 ### Bounds and safety
 
@@ -73,6 +94,22 @@ cached.
   nine a signed envelope carries — a `key`, a decrypted `body`,
   anything — is refused on load and dropped on save. The cache
   holds ciphertext and teaser only, never a secret.
+- **Tombstones are bounded and exact-shape**: newest **1,000
+  statements, ~512 KiB** (a statement is ~380 bytes of JSON, so the
+  count cap binds first; the byte cap is the backstop, sized at
+  half a share because the post and envelope caches already budget
+  ~1 MiB each against the shared quota). An entry with any field
+  beyond the six a signed tombstone carries is refused on load and
+  dropped on save; duplicates collapse by RID and by post+author
+  (newest wins). Only tombstones verified against a post this
+  browser holds are remembered — a stranger's tombstone is not
+  cached, and a lying node cannot fill the cache with statements
+  for posts nobody here has.
+- **The tombstone cache is shape-only.** It does not verify
+  signatures; every cached tombstone is re-verified against the
+  actual post (hash, signature, signed by that post's own author
+  key) before it hides anything, so a forged or stranger-signed
+  entry planted in the cache hides nothing.
 - **Versioned payload** (`version: 1`): a future format change makes
   old caches load as empty instead of misreading them.
 - **Corrupt entries are deleted** on sight, so one bad write cannot
@@ -87,12 +124,15 @@ cached.
 
 ### Privacy
 
-The caches hold only the signed posts and envelopes themselves —
-public by design. No identity, no private key, no decryption key,
-no decrypted body, no follows/blocks (those live under their own
-keys), no read history, no timestamps of what you read. Clearing
-the browser's site data clears the caches; so do the
-`clearCachedPosts()` / `clearCachedEncryptedPosts()` helpers.
+The caches hold only the signed posts, envelopes and tombstones
+themselves — public by design. No identity, no private key, no
+decryption key, no decrypted body, no follows/blocks (those live
+under their own keys), no read history, no timestamps of what you
+read. (A remembered tombstone does record, locally, that this
+browser saw a post retracted — like the post cache records that it
+saw the post.) Clearing the browser's site data clears the
+caches; so do the `clearCachedPosts()` /
+`clearCachedEncryptedPosts()` / `clearCachedRetracts()` helpers.
 Nothing in a cache is ever sent anywhere: it is only read back by
 the same browser.
 
@@ -100,24 +140,34 @@ the same browser.
 
 - `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
   `loadCachedPosts`, `mergePosts`, `trimForCache`, `clearCachedPosts`,
-  and the envelope twins `saveCachedEncryptedPosts`,
+  the envelope twins `saveCachedEncryptedPosts`,
   `loadCachedEncryptedPosts`, `mergeEncryptedPosts`,
-  `trimEncryptedForCache`, `clearCachedEncryptedPosts`. Pure
-  functions over a `Storage`-like object, so they are testable
-  without a browser.
+  `trimEncryptedForCache`, `clearCachedEncryptedPosts`, and the
+  tombstone twins `saveCachedRetracts`, `loadCachedRetracts`,
+  `mergeRetracts`, `trimRetractsForCache`, `rememberCachedRetracts`,
+  `clearCachedRetracts`. Pure functions over a `Storage`-like
+  object, so they are testable without a browser.
 - `frontend/src/App.tsx` — starts the feed from the cache, saves on
   fetch and on publish, shows the offline status.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (52 assertions: round-trip,
-  corrupt/stale entries, merge rules, both caps, failing storage,
-  and the envelope cache's ciphertext-only refusals).
+  it in Node against a fake storage (79 assertions: round-trip,
+  corrupt/stale entries, merge rules, the caps, failing storage,
+  the envelope cache's ciphertext-only refusals, and the tombstone
+  cache's exact-shape refusals and deduplication).
 - `tests/test_offline.py` — pytest wrapper (skipped where node or the
   frontend toolchain is unavailable).
 
 ## What is still missing
 
+- The tombstone memory is per-browser and bounded: a retraction
+  verified on your laptop is not remembered on your phone, clearing
+  site data forgets it, and a tombstone evicted past the
+  1,000-statement cap can let its post reappear if a node still
+  serves it and no listing is available. Encrypted envelopes are
+  not covered by tombstones at all, and copies of a retracted post
+  held elsewhere are not erased — see `docs/DELETION.md`.
 - The cache is per-browser: a post fetched on your laptop is not on
   your phone until that phone fetches it from a node. Syncing a
   reader's cache across their own devices would need a keyed, signed

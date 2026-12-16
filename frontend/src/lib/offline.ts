@@ -25,6 +25,17 @@
  * save that fails (e.g. storage quota) returns false and never
  * throws — the reader must never break because its cache did.
  *
+ * Verified retract tombstones persist here too, under their own key,
+ * so a retraction this browser has already verified is not forgotten
+ * when a later load cannot reach a node, cannot fetch the retract
+ * listing, or reaches an older node that still serves the post:
+ * without that memory the retracted post would reappear and be
+ * re-cached. This module stores statement *shape* only — whether a
+ * cached tombstone actually retracts a post (hash, signature, and
+ * signed by that post's own author key) is re-verified on every use
+ * in App.tsx via statementRetractsPost (lib/retract.ts), so a forged
+ * or stranger-signed entry planted in this cache hides nothing.
+ *
  * The functions take a Storage-like object instead of touching
  * localStorage directly, so they are unit-testable in Node — see
  * scripts/offline_harness.mjs (run by scripts/offline_check.py).
@@ -32,17 +43,34 @@
 
 import type { Post } from './crypto'
 import type { EncryptedPost } from './encrypted'
+// Type-only, like the imports above: erased at compile time, so the
+// Node harness still loads this module with no runtime dependency
+// (retract.ts itself imports ./crypto.js and tweetnacl).
+import type { RetractStatement } from './retract'
 
 export const OFFLINE_CACHE_KEY = 'cypherstack.posts.cache'
 export const ENCRYPTED_CACHE_KEY = 'cypherstack.encrypted.cache'
+export const RETRACT_CACHE_KEY = 'cypherstack.retracts.cache'
 export const CACHE_VERSION = 1
 /** Newest 200 posts at most — a feed, not an archive. */
 export const MAX_CACHED_POSTS = 200
 /** Newest 100 locked envelopes at most; ciphertext is bulky. */
 export const MAX_CACHED_ENCRYPTED = 100
 /** About 1 MiB of JSON per cache; localStorage is typically 5 MiB
- *  per origin, and the two caches share that quota. */
+ *  per origin, and the caches share that quota. */
 export const MAX_CACHE_BYTES = 1_048_576
+/** Newest 1,000 tombstones at most. A tombstone is small and fixed
+ *  size (~380 bytes of JSON), so 1,000 of them is ~380 KiB — far
+ *  more retractions than the 200-post cache can ever resurrect,
+ *  while still bounded. */
+export const MAX_CACHED_RETRACTS = 1000
+/** About 512 KiB of JSON for tombstones: the post and envelope
+ *  caches already budget ~1 MiB each against a typical 5 MiB
+ *  per-origin quota that also holds the identity, follows/blocks
+ *  and the first-seen record, so the tombstone cache takes half a
+ *  share rather than a third full one. The count cap binds first
+ *  for honest statements; this byte cap is the backstop. */
+export const MAX_RETRACT_CACHE_BYTES = 524_288
 
 /** Minimal storage surface, so tests can pass a fake. */
 export interface StorageLike {
@@ -59,6 +87,12 @@ export interface CachedPosts {
 
 export interface CachedEncryptedPosts {
   posts: EncryptedPost[]
+  /** Unix timestamp in milliseconds, when the cache was saved. */
+  savedAt: number
+}
+
+export interface CachedRetracts {
+  statements: RetractStatement[]
   /** Unix timestamp in milliseconds, when the cache was saved. */
   savedAt: number
 }
@@ -404,6 +438,224 @@ export function loadCachedEncryptedPosts(
 export function clearCachedEncryptedPosts(storage: StorageLike): void {
   try {
     storage.removeItem(ENCRYPTED_CACHE_KEY)
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Retract tombstones: verified retractions this browser remembers
+// ---------------------------------------------------------------------------
+
+const RETRACT_FIELDS = [
+  'version', 'author', 'cid', 'created_at', 'rid', 'signature',
+] as const
+
+/**
+ * A stored tombstone must have exactly the six fields a signed
+ * retract statement carries — no more — each in canonical form.
+ * This is a shape check only, deliberately: it does not recompute
+ * the RID hash or check the signature, and it cannot know whether
+ * the signer authored the named post. That full verification
+ * (statementRetractsPost in lib/retract.ts) runs in App.tsx on
+ * every use, against the actual post, so an entry that passes here
+ * but is forged or stranger-signed hides nothing. The timestamp
+ * window mirrors lib/crypto.ts isSaneTimestamp (not imported: this
+ * module stays dependency-free for its Node harness), so a
+ * far-future-dated plant cannot pin itself at the front of the
+ * eviction order either.
+ */
+export function isValidRetractStatementShape(
+  value: unknown,
+): value is RetractStatement {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(value)
+  if (
+    keys.length !== RETRACT_FIELDS.length ||
+    !RETRACT_FIELDS.every((field) =>
+      Object.prototype.hasOwnProperty.call(value, field),
+    )
+  ) {
+    return false
+  }
+  return (
+    value.version === 1 &&
+    typeof value.author === 'string' &&
+    /^[0-9a-f]{64}$/.test(value.author) &&
+    // A plain post CID only: envelope CIDs (cs1-enc-…) and
+    // statement IDs do not match, as in lib/retract.ts.
+    typeof value.cid === 'string' &&
+    /^cs1-[0-9a-f]{64}$/.test(value.cid) &&
+    typeof value.created_at === 'number' &&
+    Number.isSafeInteger(value.created_at) &&
+    value.created_at >= 0 &&
+    value.created_at <= Math.floor(Date.now() / 1000) + 86_400 &&
+    typeof value.rid === 'string' &&
+    /^cs1-ret-[0-9a-f]{64}$/.test(value.rid) &&
+    typeof value.signature === 'string' &&
+    /^[0-9a-f]{128}$/.test(value.signature)
+  )
+}
+
+/** Keep only the signed statement fields, in canonical order. */
+function sanitiseRetractStatement(
+  statement: RetractStatement,
+): RetractStatement {
+  return {
+    version: statement.version,
+    author: statement.author,
+    cid: statement.cid,
+    created_at: statement.created_at,
+    rid: statement.rid,
+    signature: statement.signature,
+  }
+}
+
+/** Newest first by asserted creation time, RID as tie-break.
+ *  Does not mutate the input. */
+export function sortRetractsNewestFirst(
+  statements: RetractStatement[],
+): RetractStatement[] {
+  return [...statements].sort(
+    (a, b) =>
+      b.created_at - a.created_at ||
+      (a.rid < b.rid ? 1 : a.rid > b.rid ? -1 : 0),
+  )
+}
+
+/**
+ * Keep the newest tombstones within the count and byte budgets,
+ * dropping the oldest first. Entries that fail the shape check are
+ * dropped outright and survivors are rebuilt from the six signed
+ * fields only, so a save can never write an extra field some caller
+ * attached. Duplicates collapse: the same RID twice is one
+ * statement, and two statements by the same author for the same
+ * post (signed at different times) keep only the newest — either
+ * would hide the post once verified, so the older is dead weight
+ * against the caps. A stranger's statement for the same CID is a
+ * different author and is kept separately; it hides nothing, but
+ * this layer does not judge authorship.
+ */
+export function trimRetractsForCache(
+  statements: RetractStatement[],
+): RetractStatement[] {
+  const valid = statements
+    .filter(isValidRetractStatementShape)
+    .map(sanitiseRetractStatement)
+  const seenRids = new Set<string>()
+  const seenPostAuthor = new Set<string>()
+  const deduped: RetractStatement[] = []
+  for (const statement of sortRetractsNewestFirst(valid)) {
+    const postAuthor = `${statement.cid}\n${statement.author}`
+    if (seenRids.has(statement.rid) || seenPostAuthor.has(postAuthor)) {
+      continue
+    }
+    seenRids.add(statement.rid)
+    seenPostAuthor.add(postAuthor)
+    deduped.push(statement)
+  }
+  const sorted = deduped.slice(0, MAX_CACHED_RETRACTS)
+  while (
+    sorted.length > 0 &&
+    JSON.stringify(sorted).length > MAX_RETRACT_CACHE_BYTES
+  ) {
+    sorted.pop()
+  }
+  return sorted
+}
+
+/**
+ * Merge freshly verified tombstones into the cached ones. The
+ * union survives (a node that no longer lists a tombstone does not
+ * un-retract the post here), deduplicated and bounded by
+ * trimRetractsForCache — so for the same post and author the
+ * newest statement wins, whichever side it came from.
+ */
+export function mergeRetracts(
+  cached: RetractStatement[],
+  fresh: RetractStatement[],
+): RetractStatement[] {
+  return trimRetractsForCache([...cached, ...fresh])
+}
+
+/** Save tombstones to the cache. Returns false (never throws). */
+export function saveCachedRetracts(
+  storage: StorageLike,
+  statements: RetractStatement[],
+): boolean {
+  try {
+    const payload = JSON.stringify({
+      version: CACHE_VERSION,
+      savedAt: Date.now(),
+      statements: trimRetractsForCache(statements),
+    })
+    storage.setItem(RETRACT_CACHE_KEY, payload)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Load the tombstone cache, or null when there is none, it is
+ * corrupt, it was written by an older format, or it holds no
+ * valid-shaped statement. A corrupt entry is deleted, as with the
+ * other caches. Shape-valid is not verified: callers must still
+ * run statementRetractsPost before hiding anything.
+ */
+export function loadCachedRetracts(
+  storage: StorageLike,
+): CachedRetracts | null {
+  let raw: string | null
+  try {
+    raw = storage.getItem(RETRACT_CACHE_KEY)
+  } catch {
+    return null
+  }
+  if (raw === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    try {
+      storage.removeItem(RETRACT_CACHE_KEY)
+    } catch {
+      /* best effort */
+    }
+    return null
+  }
+  if (!isRecord(parsed) || parsed.version !== CACHE_VERSION) return null
+  if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.statements)) {
+    return null
+  }
+  const statements = parsed.statements.filter(isValidRetractStatementShape)
+  if (statements.length === 0) return null
+  // Merging into an empty cache deduplicates and re-applies the
+  // caps, so a hand-edited cache cannot exceed the bounds.
+  const bounded = mergeRetracts([], statements)
+  if (bounded.length === 0) return null
+  return { statements: bounded, savedAt: parsed.savedAt }
+}
+
+/**
+ * Remember newly verified tombstones alongside the ones already
+ * cached: load, merge, save. Returns false (never throws) when the
+ * save fails — the reader then simply re-learns the tombstone from
+ * a node next time one answers, exactly as before this cache.
+ */
+export function rememberCachedRetracts(
+  storage: StorageLike,
+  fresh: RetractStatement[],
+): boolean {
+  if (fresh.length === 0) return true
+  const cached = loadCachedRetracts(storage)?.statements ?? []
+  return saveCachedRetracts(storage, mergeRetracts(cached, fresh))
+}
+
+/** Delete the tombstone cache. */
+export function clearCachedRetracts(storage: StorageLike): void {
+  try {
+    storage.removeItem(RETRACT_CACHE_KEY)
   } catch {
     /* best effort */
   }

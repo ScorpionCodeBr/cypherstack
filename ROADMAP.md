@@ -139,8 +139,23 @@
   `body` field is refused on load and dropped on save, and the
   decrypted body still lives only in memory; a failed envelope
   listing keeps the cached envelopes (unknown coverage, not
-  zero), and your own envelope joins the cache on publish. The
-  offline harness now runs 52 assertions.
+  zero), and your own envelope joins the cache on publish.
+  Extended again 2026-12-16 (post-v1.0 hardening): verified
+  retract tombstones persist in the reader cache
+  (`cypherstack.retracts.cache`, newest 1,000 / ~512 KiB, exact
+  six-field shape, deduplicated by RID and post+author), are
+  re-verified against each post before hiding anything (a forged
+  or stranger-signed cached entry hides nothing), and are
+  consulted on load, in the offline fallback, and in a mount
+  purge of the initial cache render — so an unreachable node, a
+  failed retract listing, or an older node still serving the post
+  no longer resurrects a retraction this browser already
+  verified; only tombstones verified against a held post are
+  remembered, and your own only once a node accepts it. Limits:
+  per-browser, bounded (an evicted tombstone can resurrect if a
+  node still serves the post and no listing answers), clearing
+  site data forgets it, envelopes still not covered. The offline
+  harness now runs 79 assertions.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation

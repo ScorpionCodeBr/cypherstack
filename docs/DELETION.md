@@ -135,7 +135,20 @@ served.
   verifies and is signed by that post's own author key. The
   `GET /retracts` listing alone hides nothing, a stranger's
   tombstone hides nothing, and a failed listing is unknown
-  coverage, not proof nothing was retracted. A tombstone names a
+  coverage, not proof nothing was retracted. Since 2026-12-16
+  (post-v1.0 hardening) the reader also remembers tombstones it
+  has verified (`cypherstack.retracts.cache`, newest 1,000 /
+  ~512 KiB, exact six-field shape) and re-verifies them against
+  each post on later loads, so an unreachable node, a failed
+  listing, or an older node still serving the post cannot
+  resurrect it in this browser, and the offline fallback filters
+  cached posts through them too; a forged or stranger-signed
+  cached entry hides nothing, because the cache stores shape only
+  and verification always runs against the post. The memory is
+  per-browser and bounded — clearing site data forgets it, and an
+  evicted tombstone can let its post reappear if a node still
+  serves it and no listing answers (see
+  `docs/MOBILE_AND_OFFLINE.md`). A tombstone names a
   plain post CID only; encrypted envelopes are not covered.
   A Python author publishes one to a remote node with
   `publish_retract_statement()` in `cypherstack/node.py` — the

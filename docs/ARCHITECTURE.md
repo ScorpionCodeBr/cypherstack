@@ -64,9 +64,12 @@ The reader/writer. Runs entirely in the browser:
   posts carry a two-step retract control that signs a tombstone
   locally and publishes it (`POST /retract`); on load, a post the
   node still serves is hidden — and purged from the offline cache
-  — only when the fetched tombstone verifies and is signed by
-  that post's own author key, never on the node's listing alone.
-  See `docs/DELETION.md`.
+  — only when a fetched or remembered tombstone verifies and is
+  signed by that post's own author key, never on the node's
+  listing alone; verified tombstones persist in the reader cache
+  (`cypherstack.retracts.cache`, re-verified on every use), so a
+  later unreachable node or failed listing cannot resurrect the
+  post here. See `docs/DELETION.md`.
 - **Offline fallback**: if no node answers, the reader shows the
   posts it already fetched, from a local cache labelled with its age
   (`offline — showing N cached post(s) from <date>`); with no cache

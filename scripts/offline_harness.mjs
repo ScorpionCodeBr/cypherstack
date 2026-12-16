@@ -9,8 +9,11 @@
  * It exercises the real TypeScript cache module against a fake
  * in-memory storage: save/load round-trip, corrupt and stale entries,
  * merge rules, the count and byte caps, and a storage that throws —
- * for plain posts and for locked envelopes (ciphertext only: an
- * envelope carrying a key or a plaintext body is refused/dropped).
+ * for plain posts, for locked envelopes (ciphertext only: an
+ * envelope carrying a key or a plaintext body is refused/dropped),
+ * and for retract tombstones (exact six-field shape only: signature
+ * verification lives in App.tsx/lib/retract.ts, not in this cache
+ * layer, so the fixtures here are shape-valid, not signed).
  * Prints one JSON summary line to stdout and exits non-zero on any
  * failure.
  */
@@ -27,22 +30,32 @@ const offline = await import(pathToFileURL(offlinePath).href)
 const {
   OFFLINE_CACHE_KEY,
   ENCRYPTED_CACHE_KEY,
+  RETRACT_CACHE_KEY,
   CACHE_VERSION,
   MAX_CACHED_POSTS,
   MAX_CACHED_ENCRYPTED,
   MAX_CACHE_BYTES,
+  MAX_CACHED_RETRACTS,
+  MAX_RETRACT_CACHE_BYTES,
   clearCachedEncryptedPosts,
   clearCachedPosts,
+  clearCachedRetracts,
   isValidEncryptedPost,
   isValidPost,
+  isValidRetractStatementShape,
   loadCachedEncryptedPosts,
   loadCachedPosts,
+  loadCachedRetracts,
   mergeEncryptedPosts,
   mergePosts,
+  mergeRetracts,
+  rememberCachedRetracts,
   saveCachedEncryptedPosts,
   saveCachedPosts,
+  saveCachedRetracts,
   trimEncryptedForCache,
   trimForCache,
+  trimRetractsForCache,
 } = offline
 
 function fail(message, extra = {}) {
@@ -294,4 +307,140 @@ saveCachedEncryptedPosts(envStorage, envelopes)
 clearCachedEncryptedPosts(envStorage)
 check(loadCachedEncryptedPosts(envStorage) === null, 'clear removes the envelope cache')
 
-console.log(JSON.stringify({ ok: true, checks: 12 }))
+// 13. Retract tombstones: remembered verified retractions, exact
+// six-field shape only. The fixture signature is filler — this
+// layer never verifies it; App.tsx re-verifies every cached
+// tombstone against its post before hiding anything.
+function makeRetract(n, createdAt, author = 'a'.repeat(64)) {
+  return {
+    version: 1,
+    author,
+    cid: `cs1-${n.toString(16).padStart(64, '0')}`,
+    created_at: createdAt,
+    rid: `cs1-ret-${(n * 1_000_000 + createdAt).toString(16).padStart(64, '0')}`,
+    signature: 'b'.repeat(128),
+  }
+}
+const retractStorage = makeStorage()
+check(loadCachedRetracts(retractStorage) === null, 'empty tombstone storage loads null')
+const tombstones = [makeRetract(1, 1000), makeRetract(2, 2000)]
+const beforeRetract = Date.now()
+check(saveCachedRetracts(retractStorage, tombstones) === true, 'tombstone save returns true')
+const loadedRetracts = loadCachedRetracts(retractStorage)
+check(
+  loadedRetracts !== null && loadedRetracts.statements.length === 2,
+  'tombstone round-trip keeps both',
+)
+check(
+  loadedRetracts.statements[0].cid === tombstones[1].cid,
+  'tombstone round-trip sorts newest first',
+)
+check(
+  loadedRetracts.savedAt >= beforeRetract && loadedRetracts.savedAt <= Date.now(),
+  'tombstone savedAt is now',
+)
+check(
+  retractStorage._raw(OFFLINE_CACHE_KEY) === null &&
+    retractStorage._raw(ENCRYPTED_CACHE_KEY) === null &&
+    JSON.parse(retractStorage._raw(RETRACT_CACHE_KEY)).version === CACHE_VERSION,
+  'tombstones live under their own versioned cache key',
+)
+check(isValidRetractStatementShape(makeRetract(3, 3000)) === true, 'valid tombstone shape passes')
+check(
+  isValidRetractStatementShape({ ...makeRetract(3, 3000), note: 'extra' }) === false,
+  'tombstone carrying an extra field is refused',
+)
+check(
+  isValidRetractStatementShape({
+    ...makeRetract(3, 3000),
+    cid: `cs1-enc-${'0'.repeat(64)}`,
+  }) === false,
+  'envelope CID fails tombstone validation',
+)
+check(
+  isValidRetractStatementShape({ ...makeRetract(3, 3000), author: 'A'.repeat(64) }) === false,
+  'non-canonical author fails tombstone validation',
+)
+check(
+  isValidRetractStatementShape(
+    makeRetract(3, Math.floor(Date.now() / 1000) + 86_401),
+  ) === false,
+  'far-future tombstone fails validation',
+)
+// An extra field attached to the object must never reach disk:
+// dropped on save, refused on load — same rule as envelopes.
+const poisonedRetract = { ...makeRetract(4, 4000), note: 'do-not-store-this' }
+saveCachedRetracts(retractStorage, [poisonedRetract])
+check(
+  !retractStorage._raw(RETRACT_CACHE_KEY).includes('do-not-store'),
+  'tombstone save drops extra fields instead of writing them to disk',
+)
+retractStorage._setRaw(
+  RETRACT_CACHE_KEY,
+  JSON.stringify({ version: CACHE_VERSION, savedAt: Date.now(), statements: [poisonedRetract] }),
+)
+check(loadCachedRetracts(retractStorage) === null, 'cached extra-field tombstone loads null')
+// Merge: union survives, duplicates collapse. Same RID is one
+// statement; same post+author signed twice keeps the newest; a
+// stranger's statement for the same CID is kept separately (this
+// layer does not judge authorship — verification does).
+const mergedRetracts = mergeRetracts(
+  [makeRetract(1, 1000), makeRetract(9, 500)],
+  [makeRetract(2, 2000)],
+)
+check(mergedRetracts.length === 3, 'tombstone merge keeps the union of both sides')
+check(
+  mergeRetracts(tombstones, [makeRetract(1, 1000)]).length === 2,
+  'tombstone merge deduplicates the same RID',
+)
+const reSigned = mergeRetracts([makeRetract(1, 1000)], [makeRetract(1, 3000)])
+check(
+  reSigned.length === 1 && reSigned[0].created_at === 3000,
+  'same post and author keeps only the newest tombstone',
+)
+check(
+  mergeRetracts(
+    [makeRetract(1, 1000)],
+    [makeRetract(1, 1500, 'c'.repeat(64))],
+  ).length === 2,
+  "a stranger's tombstone for the same CID is kept separately",
+)
+// Caps: newest 1,000 of 1,200 survive, within the byte budget
+// (the count cap binds first for fixed-size v1 statements; the
+// byte cap is the backstop).
+const manyRetracts = Array.from({ length: 1200 }, (_, i) => makeRetract(i + 1, i))
+const trimmedRetracts = trimRetractsForCache(manyRetracts)
+check(trimmedRetracts.length === MAX_CACHED_RETRACTS, 'tombstone count cap keeps 1000')
+check(trimmedRetracts[0].created_at === 1199, 'tombstone count cap keeps the newest')
+check(
+  JSON.stringify(trimmedRetracts).length <= MAX_RETRACT_CACHE_BYTES,
+  'tombstone payload stays within the byte budget',
+)
+retractStorage._setRaw(RETRACT_CACHE_KEY, '{not json')
+check(loadCachedRetracts(retractStorage) === null, 'corrupt tombstone cache loads null')
+check(retractStorage._raw(RETRACT_CACHE_KEY) === null, 'corrupt tombstone entry is deleted')
+check(
+  saveCachedRetracts(makeFailingStorage(), tombstones) === false,
+  'failing storage: tombstone save returns false',
+)
+check(
+  loadCachedRetracts(makeFailingStorage()) === null,
+  'failing storage: tombstone load returns null',
+)
+// Remembering merges into what is already cached; remembering
+// nothing is a no-op that keeps the cache.
+saveCachedRetracts(retractStorage, [makeRetract(1, 1000)])
+check(
+  rememberCachedRetracts(retractStorage, [makeRetract(2, 2000)]) === true &&
+    loadCachedRetracts(retractStorage).statements.length === 2,
+  'remembering a tombstone merges with the cached ones',
+)
+check(
+  rememberCachedRetracts(retractStorage, []) === true &&
+    loadCachedRetracts(retractStorage).statements.length === 2,
+  'remembering nothing keeps the tombstone cache',
+)
+clearCachedRetracts(retractStorage)
+check(loadCachedRetracts(retractStorage) === null, 'clear removes the tombstone cache')
+
+console.log(JSON.stringify({ ok: true, checks: 13 }))

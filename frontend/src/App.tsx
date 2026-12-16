@@ -16,7 +16,9 @@ import { renderMarkdown } from './lib/markdown'
 import {
   loadCachedEncryptedPosts,
   loadCachedPosts,
+  loadCachedRetracts,
   mergeEncryptedPosts,
+  rememberCachedRetracts,
   saveCachedEncryptedPosts,
   saveCachedPosts,
 } from './lib/offline'
@@ -53,6 +55,7 @@ import {
 import {
   createRetractStatement,
   statementRetractsPost,
+  type RetractStatement,
 } from './lib/retract'
 
 type Tab = 'read' | 'write' | 'identity'
@@ -84,6 +87,37 @@ function formatDate(ts: number): string {
 
 function shortKey(hex: string): string {
   return `${hex.slice(0, 8)}…${hex.slice(-6)}`
+}
+
+// Does any of these tombstones retract this post? Every candidate
+// is fully re-verified against the post itself (hash, signature,
+// signed by the post's own author key) — a tombstone read back from
+// the local cache is never trusted on shape alone, so a forged or
+// stranger-signed entry planted there hides nothing.
+async function postIsRetracted(
+  post: Post,
+  statements: RetractStatement[],
+): Promise<boolean> {
+  for (const statement of statements) {
+    if (statement.cid !== post.cid) continue
+    if (await statementRetractsPost(statement, post)) return true
+  }
+  return false
+}
+
+/** Split posts into those still shown and those a verified
+ *  tombstone retracts. */
+async function withoutRetracted(
+  posts: Post[],
+  statements: RetractStatement[],
+): Promise<{ visible: Post[]; hidden: Post[] }> {
+  const visible: Post[] = []
+  const hidden: Post[] = []
+  for (const post of posts) {
+    if (await postIsRetracted(post, statements)) hidden.push(post)
+    else visible.push(post)
+  }
+  return { visible, hidden }
 }
 
 export default function App() {
@@ -183,6 +217,46 @@ export default function App() {
     [firstSeen],
   )
 
+  // The feed starts from the post cache synchronously, before any
+  // tombstone can be verified (verification is async), so a cached
+  // post its author later retracted can be on screen for the first
+  // moments. Purge it as soon as the remembered tombstones verify:
+  // filter the *current* feed by CID (never restore the initial
+  // snapshot over a fresh load that already landed), and purge the
+  // post cache too — but only while it still holds exactly the
+  // initial snapshot, since a completed loadPosts has already
+  // saved a filtered cache of its own.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const tombstones =
+        loadCachedRetracts(localStorage)?.statements ?? []
+      if (tombstones.length === 0 || posts.length === 0) return
+      const { hidden } = await withoutRetracted(posts, tombstones)
+      if (cancelled || hidden.length === 0) return
+      const hiddenCids = new Set(hidden.map((p) => p.cid))
+      setPosts((prev) => prev.filter((p) => !hiddenCids.has(p.cid)))
+      const cached = loadCachedPosts(localStorage, firstSeen)
+      if (
+        cached &&
+        cached.posts.length === posts.length &&
+        cached.posts.every((p) => posts.some((q) => q.cid === p.cid))
+      ) {
+        saveCachedPosts(
+          localStorage,
+          cached.posts.filter((p) => !hiddenCids.has(p.cid)),
+          firstSeen,
+        )
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // Mount only: `posts`/`firstSeen` here are the initial cache
+    // snapshot this purge exists for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const loadPosts = useCallback(async () => {
     const client = new NodeClient(nodeUrl)
     try {
@@ -196,20 +270,60 @@ export default function App() {
       // signed by that post's own author key. A failed listing
       // leaves coverage unknown, never proof nothing was
       // retracted, and never blocks the feed.
+      //
+      // Tombstones verified on earlier loads are remembered in
+      // the retract cache and consulted first, re-verified
+      // against each post: a listing that fails today, or an
+      // older node still serving the post, cannot resurrect a
+      // retraction this browser already verified. Newly verified
+      // tombstones join that cache — but only ones verified
+      // against a post this browser actually holds (fetched, or
+      // in the post cache below): a stranger's tombstone hides
+      // nothing and is not remembered, and a lying node cannot
+      // fill the bounded cache with statements for posts nobody
+      // here has.
+      const remembered =
+        loadCachedRetracts(localStorage)?.statements ?? []
       const retractedCids = new Set(
         await client.listRetractedCids().catch(() => [] as string[]),
       )
+      const learned: RetractStatement[] = []
       const visible: Post[] = []
       for (const post of fetched) {
+        if (await postIsRetracted(post, remembered)) continue
         if (retractedCids.has(post.cid)) {
           const statement = await client
             .fetchRetract(post.cid)
             .catch(() => null)
           if (statement && (await statementRetractsPost(statement, post))) {
+            learned.push(statement)
             continue
           }
         }
         visible.push(post)
+      }
+      // A listed CID this browser holds only in its post cache
+      // (the node no longer serves it, or never did): fetch and
+      // verify its tombstone too, so the retraction is remembered
+      // before some other node serves the post again. Bounded by
+      // the post cache, whatever the listing claims.
+      const fetchedCids = new Set(fetched.map((p) => p.cid))
+      const cachedOnly =
+        loadCachedPosts(localStorage, firstSeen)?.posts ?? []
+      for (const post of cachedOnly) {
+        if (fetchedCids.has(post.cid) || !retractedCids.has(post.cid)) {
+          continue
+        }
+        if (await postIsRetracted(post, remembered)) continue
+        const statement = await client
+          .fetchRetract(post.cid)
+          .catch(() => null)
+        if (statement && (await statementRetractsPost(statement, post))) {
+          learned.push(statement)
+        }
+      }
+      if (learned.length > 0) {
+        rememberCachedRetracts(localStorage, learned)
       }
       const ordered = applyPosts(visible)
       saveCachedPosts(localStorage, ordered, observePosts(firstSeen, visible))
@@ -248,14 +362,27 @@ export default function App() {
     } catch {
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts are
-      // still signature-verified before display, like fresh ones.
+      // still signature-verified before display, like fresh ones —
+      // and still filtered through remembered tombstones, so going
+      // offline cannot resurrect a retracted post from the cache.
+      // Hidden posts are purged from the post cache; the age shown
+      // stays the original cache's, not the purge's.
       const cached = loadCachedPosts(localStorage, firstSeen)
       const cachedLocked = loadCachedEncryptedPosts(localStorage, firstSeen)
       if (cachedLocked) setEncryptedPosts(cachedLocked.posts)
       if (cached) {
-        applyPosts(cached.posts)
+        const tombstones =
+          loadCachedRetracts(localStorage)?.statements ?? []
+        const { visible, hidden } = await withoutRetracted(
+          cached.posts,
+          tombstones,
+        )
+        if (hidden.length > 0) {
+          saveCachedPosts(localStorage, visible, firstSeen)
+        }
+        applyPosts(visible)
         setNodeStatus(
-          `offline — showing ${cached.posts.length} cached post(s)${cachedLocked ? ` and ${cachedLocked.posts.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}`,
+          `offline — showing ${visible.length} cached post(s)${cachedLocked ? ` and ${cachedLocked.posts.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}${hidden.length > 0 ? `; ${hidden.length} retracted post(s) hidden by a remembered tombstone` : ''}`,
         )
       } else if (cachedLocked) {
         const demo = await buildDemoPosts()
@@ -626,6 +753,15 @@ export default function App() {
       const client = new NodeClient(nodeUrl)
       const ok = await client.publishRetract(statement).catch(() => false)
       if (ok) {
+        // Remember your own tombstone too, so this browser keeps
+        // hiding the post even if a later node still serves it.
+        // Only after a node accepts it: caching a tombstone no
+        // node took would hide the post here on the next load —
+        // and with it the retract control needed to retry
+        // publishing — while claiming nothing about the network.
+        // (If the publish landed but its answer was lost, the
+        // next load's listing re-learns and caches it anyway.)
+        rememberCachedRetracts(localStorage, [statement])
         const remaining = posts.filter((p) => p.cid !== post.cid)
         const ordered = applyPosts(remaining)
         saveCachedPosts(

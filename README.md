@@ -138,8 +138,10 @@ remembered persistently and gossip cannot resurrect it
 Author retract is implemented in the reader too: your own posts
 carry a retract control that signs a tombstone locally and
 publishes it to the node, and the reader hides a post only when a
-fetched tombstone verifies and is signed by that post's own author
-key — a stranger's tombstone hides nothing (see
+fetched or remembered tombstone verifies and is signed by that
+post's own author key — a stranger's tombstone hides nothing, and
+a verified retraction is remembered locally so a later node still
+serving the post cannot resurrect it in this browser (see
 [`docs/DELETION.md`](docs/DELETION.md)).
 Key revocation and rotation are implemented end to end too: an
 author can pre-commit to a successor key while safe and later

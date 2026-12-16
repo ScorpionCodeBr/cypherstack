@@ -4,7 +4,9 @@ Posts the browser already fetched are cached in localStorage, so the
 reader keeps working when the node — or the connection — is gone.
 Locked posts cache as envelopes only (ciphertext and teaser, never
 a key or a decrypted body), so a key-holder can still unlock
-offline. The
+offline, and verified retract tombstones cache as exact six-field
+shape only, so a retraction this browser verified is not forgotten
+when a later node still serves the post. The
 cache logic lives in TypeScript (``frontend/src/lib/offline.ts``), so
 these tests drive ``scripts/offline_check.py``, which compiles the real
 module and runs it in Node against a fake storage — the same pattern
@@ -48,3 +50,8 @@ def test_offline_cache_check_script():
     assert "[ok] save drops key/body instead of writing them to disk" in result.stdout
     assert "[ok] cached key/body entry loads null" in result.stdout
     assert "[ok] future-dated envelope orders by first sighting" in result.stdout
+    assert "[ok] tombstone round-trip keeps both" in result.stdout
+    assert "[ok] tombstone carrying an extra field is refused" in result.stdout
+    assert "[ok] same post and author keeps only the newest tombstone" in result.stdout
+    assert "[ok] tombstone count cap keeps 1000" in result.stdout
+    assert "[ok] remembering a tombstone merges with the cached ones" in result.stdout
