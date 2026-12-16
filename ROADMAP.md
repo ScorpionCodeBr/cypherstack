@@ -197,8 +197,9 @@
   node resurrect retracted addresses, again if no node answers
   with the newest profile), an older node may keep serving the
   old addresses to others, and a reader holding an old copy can
-  still send to it. The offline harness now runs 186
-  assertions.
+  still send to it. The offline harness now runs 190
+  assertions (including cache-only plain posts surviving an
+  empty node's listing in the reader union, like envelopes).
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation

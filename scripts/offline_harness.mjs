@@ -87,6 +87,7 @@ const {
   trimRetractsForCache,
   trimRevocationsForCache,
   trimTipProfilesForCache,
+  unionPosts,
   verifiedRevocationsForAuthor,
   verifiedTipProfileForAuthor,
 } = offline
@@ -199,6 +200,35 @@ check(merged[0].cid === 'cs1-new', 'merge sorts newest first')
 check(
   merged.find((p) => p.cid === 'cs1-aaa').body === 'fresh body',
   'merge lets the fresh copy win on the same CID',
+)
+
+// 6b. Union (the display rule App.tsx applies on a successful
+// fetch): cache-only posts survive even an empty fresh listing —
+// an empty or censoring node must not wipe the reader's copies —
+// the fresh copy wins, duplicates collapse, and the union is not
+// trimmed to cache bounds (saving trims, the feed does not).
+check(
+  unionPosts([makePost('cs1-kept', 1000)], []).length === 1,
+  'union keeps cache-only posts when the node serves none',
+)
+const unioned = unionPosts(
+  [makePost('cs1-aaa', 1000, 'old body'), makePost('cs1-old', 500)],
+  [makePost('cs1-aaa', 1000, 'fresh body'), makePost('cs1-aaa', 1000, 'fresh body')],
+)
+check(unioned.length === 2, 'union collapses duplicate CIDs to one post')
+check(
+  unioned.find((p) => p.cid === 'cs1-aaa').body === 'fresh body',
+  'union lets the fresh copy win on the same CID',
+)
+check(
+  unionPosts(
+    Array.from({ length: MAX_CACHED_POSTS + 1 }, (_, i) =>
+      makePost(`cs1-u${i}`, i),
+    ),
+    [],
+  ).length ===
+    MAX_CACHED_POSTS + 1,
+  'union is not trimmed to cache bounds',
 )
 
 // 7. Count cap: newest 200 of 250 survive.

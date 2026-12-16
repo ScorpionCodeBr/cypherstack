@@ -35,6 +35,7 @@ import {
   saveCachedEncryptedPosts,
   saveCachedPosts,
   tipProfileForAuthor,
+  unionPosts,
   verifiedRevocationsForAuthor,
   verifiedTipProfileForAuthor,
 } from './lib/offline'
@@ -517,9 +518,9 @@ export default function App() {
       // before some other node serves the post again. Bounded by
       // the post cache, whatever the listing claims.
       const fetchedCids = new Set(fetched.map((p) => p.cid))
-      const cachedOnly =
+      const cachedPosts =
         loadCachedPosts(localStorage, firstSeen)?.posts ?? []
-      for (const post of cachedOnly) {
+      for (const post of cachedPosts) {
         if (fetchedCids.has(post.cid) || !retractedCids.has(post.cid)) {
           continue
         }
@@ -534,8 +535,28 @@ export default function App() {
       if (learned.length > 0) {
         rememberCachedRetracts(localStorage, learned)
       }
-      const ordered = applyPosts(visible)
-      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, visible))
+      // Cache-only posts survive a successful fetch, exactly like
+      // cache-only envelopes below: this node may have pruned a
+      // post, never held it, or be censoring it, and its listing
+      // is not proof the post is gone — replacing the feed and
+      // the cache with only what this node served would let one
+      // empty or censoring node wipe the reader's offline copies.
+      // A cache-only post is kept only when no remembered or
+      // newly learned tombstone retracts it and its signature
+      // verifies here, so a forged entry a lying node once got
+      // cached is dropped (and purged by the save below) instead
+      // of persisting across every later node.
+      const knownTombstones = [...remembered, ...learned]
+      const cacheOnlyKept: Post[] = []
+      for (const post of cachedPosts) {
+        if (fetchedCids.has(post.cid)) continue
+        if (await postIsRetracted(post, knownTombstones)) continue
+        if (!(await verifyPost(post))) continue
+        cacheOnlyKept.push(post)
+      }
+      const union = unionPosts(cacheOnlyKept, visible, firstSeen)
+      const ordered = applyPosts(union)
+      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, union))
       // Encrypted envelopes ride along, verified like posts, and
       // join their offline cache — envelope only: ciphertext and
       // teaser, never a key, never a decrypted body. Fresh copies
@@ -561,7 +582,6 @@ export default function App() {
       // retraction is learned before another node serves the
       // envelope again; bounded by what this browser holds,
       // whatever the listing claims.
-      const knownTombstones = [...remembered, ...learned]
       const learnedLocked: RetractStatement[] = []
       const visibleLocked: EncryptedPost[] = []
       for (const envelope of locked) {
@@ -587,7 +607,7 @@ export default function App() {
       // open posts into it, so envelopes join that record instead
       // of overwriting it with a posts-free one.
       const lockedRecord = observePosts(
-        observePosts(firstSeen, visible),
+        observePosts(firstSeen, union),
         visibleLocked,
       )
       if (lockedRecord !== firstSeen) {
@@ -603,7 +623,18 @@ export default function App() {
       if (fetchedLocked !== null || visibleLocked.length !== locked.length) {
         saveCachedEncryptedPosts(localStorage, orderedLocked, lockedRecord)
       }
-      setNodeStatus(`connected to node — ${visible.length} post(s), ${orderedLocked.length} locked`)
+      // Say whose posts these are: cache-only posts this node did
+      // not serve are shown from this browser's cache, and the
+      // status must not credit them to the node.
+      const cacheOnlyShown =
+        union.length - new Set(visible.map((p) => p.cid)).size
+      setNodeStatus(
+        `connected to node — ${visible.length} post(s)` +
+          (cacheOnlyShown > 0
+            ? `, ${cacheOnlyShown} more only in this browser's cache`
+            : '') +
+          `, ${orderedLocked.length} locked`,
+      )
     } catch {
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts and

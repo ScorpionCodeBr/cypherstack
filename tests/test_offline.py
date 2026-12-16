@@ -52,6 +52,8 @@ def test_offline_cache_check_script():
     assert "PASS: offline cache verified" in result.stdout
     assert "[ok] corrupt cache loads null" in result.stdout
     assert "[ok] merge lets the fresh copy win on the same CID" in result.stdout
+    assert "[ok] union keeps cache-only posts when the node serves none" in result.stdout
+    assert "[ok] union is not trimmed to cache bounds" in result.stdout
     assert "[ok] failing storage: save returns false" in result.stdout
     assert "[ok] envelope round-trip keeps both" in result.stdout
     assert "[ok] save drops key/body instead of writing them to disk" in result.stdout

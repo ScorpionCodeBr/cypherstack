@@ -67,11 +67,18 @@ verified the newer signed empty retraction profile.
    can be on screen for the first moments; a mount effect then
    purges it from the feed and its cache as soon as the remembered
    tombstone verifies.
-2. **On a successful fetch**, the fresh posts replace the cache;
-   fresh envelopes merge into theirs (fresh wins on the same CID,
-   cache-only envelopes survive a node that pruned them). A failed
-   envelope listing keeps the cached envelopes: unknown coverage
-   is not proof the node holds none.
+2. **On a successful fetch**, fresh posts and envelopes merge into
+   their caches (fresh wins on the same CID; cache-only posts and
+   envelopes survive a node that pruned them, never held them, or
+   is censoring them — one empty or censoring node's listing is
+   not proof a post is gone and must not wipe this browser's
+   copies). A cache-only post is kept only when no remembered or
+   newly learned tombstone retracts it and its signature verifies
+   here, so a forged entry a lying node once got cached is dropped
+   instead of persisting across every later node; the status line
+   counts cache-only posts separately, never crediting them to
+   the node. A failed envelope listing keeps the cached
+   envelopes: unknown coverage is not proof the node holds none.
 3. **When no node answers**, the reader shows the cached posts and
    locked envelopes with a status line that says so, including the
    cache's age (`offline — showing N cached post(s) and M locked
@@ -213,7 +220,10 @@ verified the newer signed empty retraction profile.
   without a cache.
 - **Merging**: when fresh posts arrive, they win over cached copies of
   the same CID; cache-only posts survive (a node may have pruned a
-  post the reader already has).
+  post the reader already has). The feed shows the untrimmed union
+  (`unionPosts`); saving trims it to the cache bounds, so an old
+  cache-only post can still be evicted by newer posts — survival
+  is within the bounded cache, not forever.
 
 ### Privacy
 
@@ -235,7 +245,8 @@ the same browser.
 ## Files
 
 - `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
-  `loadCachedPosts`, `mergePosts`, `trimForCache`, `clearCachedPosts`,
+  `loadCachedPosts`, `unionPosts`, `mergePosts`, `trimForCache`,
+  `clearCachedPosts`,
   the envelope twins `saveCachedEncryptedPosts`,
   `loadCachedEncryptedPosts`, `mergeEncryptedPosts`,
   `trimEncryptedForCache`, `clearCachedEncryptedPosts`, and the
@@ -259,7 +270,7 @@ the same browser.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (186 assertions: round-trip,
+  it in Node against a fake storage (190 assertions: round-trip,
   corrupt/stale entries, merge rules, the caps, failing storage,
   the envelope cache's ciphertext-only refusals, the tombstone
   cache's exact-shape refusals and deduplication, the

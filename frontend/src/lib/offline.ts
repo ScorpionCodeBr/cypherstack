@@ -228,12 +228,18 @@ export function trimForCache(
 }
 
 /**
- * Merge freshly fetched posts into the cached ones: same CID means
- * the same post, so the fresh copy wins; anything only in the cache
- * survives (a node may have pruned it, but the reader already has
- * it). Result is newest-first and within cache bounds.
+ * Union of cached and freshly fetched posts, for display: same CID
+ * means the same post, so the fresh copy wins (and a duplicate CID
+ * in either list collapses to one); anything only in the cache
+ * survives (a node may have pruned it, or never held it, but the
+ * reader already has it — an empty or censoring node's listing is
+ * not proof the post is gone, and must not wipe the reader's copy).
+ * Newest-first, deliberately NOT trimmed to cache bounds: the feed
+ * may show more than the cache keeps, and saving trims. Callers
+ * filter the cached side first (tombstones, signature) — this layer
+ * is shape-only, like the cache itself.
  */
-export function mergePosts(
+export function unionPosts(
   cached: Post[],
   fresh: Post[],
   firstSeen?: Record<string, number>,
@@ -241,7 +247,19 @@ export function mergePosts(
   const byCid = new Map<string, Post>()
   for (const post of cached) byCid.set(post.cid, post)
   for (const post of fresh) byCid.set(post.cid, post)
-  return trimForCache([...byCid.values()], firstSeen)
+  return sortNewestFirst([...byCid.values()], firstSeen)
+}
+
+/**
+ * Merge freshly fetched posts into the cached ones: the unionPosts
+ * rule (fresh wins, cache-only survives), trimmed to cache bounds.
+ */
+export function mergePosts(
+  cached: Post[],
+  fresh: Post[],
+  firstSeen?: Record<string, number>,
+): Post[] {
+  return trimForCache(unionPosts(cached, fresh, firstSeen), firstSeen)
 }
 
 /** Save posts to the cache. Returns false (never throws) on failure. */
