@@ -117,6 +117,13 @@ MAX_WS_TIP_SUMMARIES = 2000
 MAX_WS_ENCRYPTED_PER_SESSION = 1000
 MAX_WS_ENCRYPTED_SUMMARIES = 2000
 
+#: Same session/read bounds for author-signed retract tombstones
+#: over WebSocket gossip, for the same reason. A tombstone is
+#: small and there is at most one per retracted CID locally, but a
+#: peer may claim any number.
+MAX_WS_RETRACTS_PER_SESSION = 1000
+MAX_WS_RETRACT_SUMMARIES = 2000
+
 #: Live-push queue per WebSocket subscriber. A subscriber that never
 #: reads is dropped when its queue fills instead of accumulating the
 #: whole publication history in RAM (F3).
@@ -286,6 +293,23 @@ def _parse_encrypted_summaries(value) -> set[str]:
     return set(_validated_unique(
         _str_list(value[:MAX_WS_ENCRYPTED_SUMMARIES]),
         is_valid_encrypted_cid, MAX_WS_ENCRYPTED_SUMMARIES))
+
+
+def _parse_retract_summaries(value) -> set[str]:
+    """Validated retracted CIDs from a peer's summary list.
+
+    A retract summary is the retracted post CID alone (the
+    encrypted-envelope pattern): there is at most one tombstone
+    per CID, so the CID by itself decides whether the peer lacks
+    it. Malformed entries are dropped, never fatal, and the read
+    is capped exactly like the other summaries. A summary is only
+    a hint about what to send — the tombstone itself is verified
+    at the door as always."""
+    if not isinstance(value, list):
+        return set()
+    return set(_validated_unique(
+        _str_list(value[:MAX_WS_RETRACT_SUMMARIES]),
+        is_valid_cid, MAX_WS_RETRACT_SUMMARIES))
 
 
 def _encrypted_ws_payload(post: EncryptedPost) -> str | None:
@@ -915,7 +939,11 @@ class VolunteerNode:
         post and its author differs from the signer (only the author
         key may retract its own post). A tombstone for a post this
         node has never seen is still stored, so the post is refused
-        if gossip offers it later.
+        if gossip offers it later. A tombstone for a post the
+        operator already deleted here is stored too: it is the
+        author's public statement, not the deleted content, and
+        storing it keeps the post refused even if the operator
+        later lifts the local deletion.
         """
         if not statement.verify():
             return False
@@ -924,7 +952,7 @@ class VolunteerNode:
             if held is not None and held.author != statement.author:
                 return False
             if statement.cid in self._retracts:
-                return True
+                return True  # already known: no state advance, no push
             _write_json_atomic(
                 self._retracts_dir / f"{statement.cid}.json",
                 statement.to_json())
@@ -932,7 +960,16 @@ class VolunteerNode:
             if held is not None:
                 self.store.deny(statement.cid)
                 self._forget_stored_author(held.author)
-            return True
+        # A newly stored tombstone is pushed live to WebSocket
+        # subscribers, like a newly stored post: a retract should
+        # not wait for the next gossip round. Only a new tombstone
+        # reaches here, so a replay cannot re-push itself to
+        # everyone (F3). The local denylist does not suppress the
+        # push — the tombstone is not the denied content, and
+        # accepting it above may itself have denied the post CID.
+        self._notify_ws_payload(json.dumps(
+            {"type": "retract", "statement": statement.to_dict()}))
+        return True
 
     def get_retract(self, cid: str) -> RetractStatement | None:
         with self._state_lock:
@@ -941,6 +978,33 @@ class VolunteerNode:
     def retract_cids(self) -> list[str]:
         with self._state_lock:
             return sorted(self._retracts)
+
+    def _retract_summaries(self) -> list[str]:
+        """Retracted CIDs advertised in a hello/have list.
+
+        Every stored tombstone is advertised, including one whose
+        post this node never held and one whose post the operator
+        deleted locally. That is parity with HTTP gossip
+        (``GET /retracts`` already lists every retracted CID), and
+        it leaks no local deletion: a tombstone is the author's
+        signed public statement, not the deleted content, and a
+        locally deleted post with no tombstone advertises nothing.
+        Suppressing tombstones for denied CIDs would also break
+        the common case — accepting a tombstone for a held post
+        denies that CID here, so nearly every tombstone would
+        stop propagating. Denied *content* is still never
+        advertised or sent; the tombstone is not content.
+        """
+        return self.retract_cids()
+
+    def _retracts_peer_lacks(
+            self, peer_cids: set[str]) -> list[RetractStatement]:
+        """Stored tombstones the peer lacks, capped per session."""
+        with self._state_lock:
+            statements = [self._retracts[cid]
+                          for cid in sorted(self._retracts)
+                          if cid not in peer_cids]
+        return statements[:MAX_WS_RETRACTS_PER_SESSION]
 
     def _all_revocation_statements(self) -> list[RevocationStatement]:
         """Every stored statement, sorted by (author, kind)."""
@@ -1449,6 +1513,7 @@ class VolunteerNode:
         # list retracted CIDs, fetch each tombstone, keep it only if
         # it verifies and names that CID. Applied after posts, so a
         # post fetched this round is still tombstoned this round.
+        # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
             with self._open(f"{peer}/retracts", timeout=10) as resp:
                 ret_listing = _json_object(
@@ -1515,12 +1580,13 @@ class VolunteerNode:
                           timeout: int = 10) -> int:
         """Run the hello/have/post exchange over an open connection.
 
-        Sends our CID list and our revocation, tip-profile and
-        encrypted-envelope summaries, stores everything the peer
-        sends that we lack (verified at the door, as always —
-        envelopes through the same admission quota as HTTP), then
-        sends what the peer lacks. Returns new posts stored
-        (statements, profiles and envelopes are not counted).
+        Sends our CID list and our revocation, tip-profile,
+        encrypted-envelope and retract summaries, stores everything
+        the peer sends that we lack (verified at the door, as
+        always — envelopes through the same admission quota as
+        HTTP), then sends what the peer lacks. Returns new posts
+        stored (statements, profiles, envelopes and tombstones are
+        not counted).
         Leaves the connection open for the caller — for a live
         subscription, or to say bye and close. A peer that
         advertises no summaries for a kind (an older version) is
@@ -1534,16 +1600,19 @@ class VolunteerNode:
                 self._all_revocation_statements()),
             "tips": _tip_summaries(self._all_tip_profiles()),
             "encrypted": self._encrypted_summaries(),
+            "retracts": self._retract_summaries(),
         }))
         peer_cids: set[str] | None = None
         peer_revocations: dict[tuple[str, str], int] | None = None
         peer_tips: dict[str, int] | None = None
         peer_encrypted: set[str] | None = None
+        peer_retracts: set[str] | None = None
         new = 0
         received = 0
         received_revocations = 0
         received_tips = 0
         received_encrypted = 0
+        received_retracts = 0
         while True:
             raw = conn.recv_text(timeout=timeout)
             if raw is None:
@@ -1564,6 +1633,9 @@ class VolunteerNode:
                 if isinstance(message.get("encrypted"), list):
                     peer_encrypted = _parse_encrypted_summaries(
                         message["encrypted"])
+                if isinstance(message.get("retracts"), list):
+                    peer_retracts = _parse_retract_summaries(
+                        message["retracts"])
             elif kind == "post":
                 received += 1
                 if received > MAX_WS_POSTS_PER_SESSION:
@@ -1608,6 +1680,18 @@ class VolunteerNode:
                 # denylist and the shared per-author quota all
                 # apply, so WebSocket ingress is no quota bypass.
                 self.publish_encrypted(envelope)
+            elif kind == "retract":
+                received_retracts += 1
+                if received_retracts > MAX_WS_RETRACTS_PER_SESSION:
+                    break  # one session, bounded work (F1)
+                try:
+                    statement = RetractStatement.from_dict(
+                        message["statement"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                # Same door as HTTP: verification, and only the
+                # author key may retract a post held here.
+                self.publish_retract(statement)
             elif kind == "done":
                 break
             # Any other message type is ignored: a peer may send
@@ -1644,6 +1728,11 @@ class VolunteerNode:
                 if payload is not None \
                         and not self.store.is_denied(envelope.cid):
                     conn.send_text(payload)
+        if peer_retracts is not None:
+            for statement in self._retracts_peer_lacks(peer_retracts):
+                conn.send_text(json.dumps({
+                    "type": "retract",
+                    "statement": statement.to_dict()}))
         return new
 
     def subscribe_to_peer(self, peer_url: str, on_post,
@@ -1708,6 +1797,17 @@ class VolunteerNode:
                     try:
                         self.publish_encrypted(EncryptedPost.from_dict(
                             message["envelope"]))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                    continue
+                if message.get("type") == "retract":
+                    # A tombstone pushed live is stored through the
+                    # same door as HTTP (verification, author-only
+                    # for a held post), so this node stops serving
+                    # the post at once; on_post is for posts only.
+                    try:
+                        self.publish_retract(RetractStatement.from_dict(
+                            message["statement"]))
                     except (KeyError, TypeError, ValueError):
                         pass
                     continue
@@ -1785,14 +1885,15 @@ class VolunteerNode:
         """Run one server-side WebSocket gossip session (``GET /gossip``).
 
         The peer sends ``hello`` with its CIDs (and, in current
-        versions, revocation, tip-profile and encrypted-envelope
-        summaries); this node replies with its own have-list, what
-        the peer lacks of each kind it advertised summaries for,
-        and ``done``; then it reads what the peer sends (each item
-        verified at the store door) until the peer says ``bye`` or
-        closes. When the peer sends ``subscribe`` instead, the
-        session stays open and every post, statement, profile and
-        envelope stored here afterwards is pushed to it live. A
+        versions, revocation, tip-profile, encrypted-envelope and
+        retract summaries); this node replies with its own
+        have-list, what the peer lacks of each kind it advertised
+        summaries for, and ``done``; then it reads what the peer
+        sends (each item verified at the store door) until the
+        peer says ``bye`` or closes. When the peer sends
+        ``subscribe`` instead, the session stays open and every
+        post, statement, profile, envelope and tombstone stored
+        here afterwards is pushed to it live. A
         peer that sends nothing for 30 seconds without subscribing
         is dropped — the thread is not held forever by a quiet
         socket.
@@ -1809,6 +1910,7 @@ class VolunteerNode:
         received_revocations = 0
         received_tips = 0
         received_encrypted = 0
+        received_retracts = 0
         received_messages = 0
         try:
             raw = ws.recv_text(timeout=30)
@@ -1834,6 +1936,9 @@ class VolunteerNode:
             peer_encrypted = (
                 _parse_encrypted_summaries(hello["encrypted"])
                 if isinstance(hello.get("encrypted"), list) else None)
+            peer_retracts = (
+                _parse_retract_summaries(hello["retracts"])
+                if isinstance(hello.get("retracts"), list) else None)
             ws.send_text(json.dumps({
                 "type": "have",
                 "cids": sorted(self.store.cids()),
@@ -1841,6 +1946,7 @@ class VolunteerNode:
                     self._all_revocation_statements()),
                 "tips": _tip_summaries(self._all_tip_profiles()),
                 "encrypted": self._encrypted_summaries(),
+                "retracts": self._retract_summaries(),
             }))
             sent = 0
             for cid in sorted(self.store.cids()):
@@ -1873,6 +1979,12 @@ class VolunteerNode:
                     if payload is not None \
                             and not self.store.is_denied(envelope.cid):
                         ws.send_text(payload)
+            if peer_retracts is not None:
+                for statement in self._retracts_peer_lacks(
+                        peer_retracts):
+                    ws.send_text(json.dumps({
+                        "type": "retract",
+                        "statement": statement.to_dict()}))
             ws.send_text(json.dumps({"type": "done"}))
             while True:
                 try:
@@ -1957,6 +2069,21 @@ class VolunteerNode:
                         # which counts posts; a newly stored
                         # envelope is pushed to subscribers.
                         self.publish_encrypted(envelope)
+                    elif kind == "retract":
+                        received_retracts += 1
+                        if received_retracts > \
+                                MAX_WS_RETRACTS_PER_SESSION:
+                            break
+                        try:
+                            statement = RetractStatement.from_dict(
+                                message["statement"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        # Verified at the door, as over HTTP; not
+                        # counted in the "stored" ack, which counts
+                        # posts. A newly stored tombstone is pushed
+                        # to subscribers.
+                        self.publish_retract(statement)
                     elif kind == "subscribe":
                         if subscriber is None:
                             subscriber = self._subscribe_ws()
@@ -2471,9 +2598,9 @@ class VolunteerNode:
 
     # -- local push (used by the demo and tests, no HTTP needed) -------------
     def push_to(self, other: "VolunteerNode") -> int:
-        """Copy every post, tip profile, revocation statement, and
-        encrypted envelope we hold
-        into another node object. Returns new items copied."""
+        """Copy every post, tip profile, revocation statement,
+        encrypted envelope, and retract tombstone we hold into
+        another node object. Returns new items copied."""
         new = 0
         for post in self.store.all():
             if not other.store.has(post.cid) and other.publish(post):

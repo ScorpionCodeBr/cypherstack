@@ -270,7 +270,13 @@
   content ID — a different profile from the same author may still
   be stored. 18 tests in `tests/test_deletion.py`. The
   author-signed retract tombstone froze into spec v1 2026-12-15
-  (see `docs/DELETION.md`). Of the other
+  (see `docs/DELETION.md`); WebSocket gossip carries tombstones
+  too since 2026-12-15 (retracted-CID summaries in hello/have,
+  each side sends what the peer lacks, live push to subscribers,
+  1,000-tombstone session cap, older peers without summaries sent
+  none; the local denylist does not suppress a tombstone, which
+  is the author's public statement, not the deleted content),
+  7 tests in `tests/test_websocket_retract.py`. Of the other
   three blockers, key revocation/rotation is implemented below
   (2026-12-15), and anti-spam/reliable time froze hybrid into
   spec v1 the same day (protocol floor + local policy; local rule

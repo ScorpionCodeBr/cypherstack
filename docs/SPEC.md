@@ -263,6 +263,21 @@ freeze: the summaries are optional, a peer that advertises none is
 sent none, unknown fields and message types are ignored as the
 WebSocket exchange already requires, and no v1 format changed. See `docs/REVOCATION.md`.
 
+Author-signed retract tombstones replicate over HTTP gossip the
+same way (list `/retracts`, fetch each tombstone, keep only what
+verifies and names that CID), and over WebSocket gossip:
+`hello`/`have` carry the retracted CIDs each side holds a
+tombstone for, each side sends what the other lacks, and a newly
+stored tombstone is pushed live to subscribers. Like the
+carriages above, this is a backward-compatible extension added
+after the v1 freeze: the summaries are optional, a peer that
+advertises none is sent none, and no v1 format changed. The local
+denylist does not suppress a tombstone — it is the author's
+signed public statement, not the deleted content, and
+`GET /retracts` already lists every retracted CID — while a
+locally deleted post with no tombstone advertises nothing. See
+`docs/DELETION.md` and `docs/WEBSOCKET_GOSSIP.md`.
+
 ## 8. Paid subscriptions (tips and encrypted posts implemented in v0.4; no paywall enforcement)
 
 **Voluntary tips are implemented (v0.4).** A post is always

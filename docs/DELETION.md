@@ -101,8 +101,22 @@ served.
   decision 2026-12-15): the author signs a tombstone for exactly
   one of their post CIDs (`cs1-ret-<sha256>`); a verifying node
   stops serving the post, refuses re-admission, and propagates the
-  tombstone over gossip (`GET /retracts`, `GET /retract/<cid>`,
-  `POST /retract`). Limits: copies already downloaded are not
+  tombstone over gossip — HTTP (`GET /retracts`,
+  `GET /retract/<cid>`, `POST /retract`) and, since 2026-12-15,
+  WebSocket gossip (retracted-CID summaries in `hello`/`have`,
+  each side sends the tombstones the peer lacks, a newly stored
+  tombstone pushes live to subscribers, older peers without the
+  summaries are sent none; see `docs/WEBSOCKET_GOSSIP.md`).
+  A tombstone for a post this node never held is stored and
+  gossiped anyway, so the post is refused if it arrives later.
+  The local denylist does not suppress a tombstone: it is the
+  author's signed public statement, not the deleted content,
+  `GET /retracts` already lists every retracted CID, and
+  accepting a tombstone for a held post denies that CID here —
+  suppressing denied CIDs would stop nearly every tombstone
+  from propagating, while a locally deleted post with no
+  tombstone still advertises nothing, so no local deletion
+  leaks. Limits: copies already downloaded are not
   erased, nodes may refuse tombstones, and whoever holds the
   author key can sign one. There is no retract-everything message.
 - **Revocation statements are deliberately not deletable.** The
@@ -123,4 +137,12 @@ closed; archive restore lifts pruned memory but never a denial;
 `/info` shows counts without IDs; the search index forgets deleted
 posts; deleted envelopes and tip profiles do not resurrect via
 gossip, direct publication, or restart, and their HTTP doors do
-not leak the deletion.
+not leak the deletion. `tests/test_websocket_retract.py`
+(7 tests) pins tombstone carriage over WebSocket gossip:
+two-node sync in both directions (the receiver stops serving
+and refuses re-admission), live push to a subscriber, replay
+without re-push, malformed summaries dropped, forged and
+stranger-signed tombstones refused at the door, an older peer
+without summaries sent none, a tombstone for a locally deleted
+post still replicating, and the summary-read and session-send
+caps.
