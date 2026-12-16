@@ -87,7 +87,7 @@ an address on that network.
 | ------ | ---- | ----------- |
 | `POST` | `/tips` | Submit a signed tip profile. Stored only if it verifies and is newer than the stored one; otherwise 400. |
 | `GET` | `/author/<hex>/tips` | The author's signed tip profile as JSON, or 404. |
-| `GET` | `/tips` | `{"authors": [...]}` — author keys with a profile on this node. |
+| `GET` | `/tips` | `{"authors": [...], "profiles": [{author, updated_at, tid}, ...]}` — author keys with a profile on this node, plus the public per-profile summaries (the same shape WebSocket gossip exchanges; never a payment address, label, or signature) so the status page can count copies per profile. Older nodes return only `authors`. |
 
 Profiles are stored on disk under `<data_dir>/tips/<author>.json`
 and reloaded at startup (a damaged or unverified file is skipped,

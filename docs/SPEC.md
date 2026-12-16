@@ -156,7 +156,7 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | POST   | `/post`       | Submit a signed post. Stored only if it verifies; otherwise 400. |
 | POST   | `/tips`       | Submit a signed tip profile (v0.4). Stored only if it verifies and is newer than the stored one; otherwise 400. See `docs/TIPS.md`. |
 | GET    | `/author/<hex>/tips` | The author's signed tip profile, or 404. See `docs/TIPS.md`. |
-| GET    | `/tips`       | `{"authors": [...]}` — author keys with a tip profile on this node. |
+| GET    | `/tips`       | `{"authors": [...], "profiles": [{author, updated_at, tid}, ...]}` — author keys with a tip profile on this node, plus the public per-profile summaries (the same shape WebSocket gossip exchanges; never a payment address, label, or signature). Older nodes return only `authors`. |
 | POST   | `/encrypted-post` | Submit a signed encrypted envelope (v0.4). Stored only if it verifies; otherwise 400. See `docs/ENCRYPTED_POSTS.md`. |
 | GET    | `/encrypted/<cid>` | The signed envelope, or 404. |
 | GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |

@@ -390,7 +390,12 @@ def test_node_http_publish_and_fetch_tips(live_node, author):
     assert fetched.verify() and fetched.tid == profile.tid
     status, body = _get(live_node, "/tips")
     assert status == 200
-    assert json.loads(body) == {"authors": [author.public_key_hex]}
+    # "authors" (what HTTP gossip syncs from) plus the public
+    # per-profile summaries (never an address, label, or signature).
+    assert json.loads(body) == {
+        "authors": [author.public_key_hex],
+        "profiles": [{"author": author.public_key_hex,
+                      "updated_at": 1000, "tid": profile.tid}]}
 
 
 def test_node_http_rejects_bad_profiles_and_unknown_authors(live_node, author):
@@ -408,7 +413,7 @@ def test_node_http_rejects_bad_profiles_and_unknown_authors(live_node, author):
     assert _get_status(live_node, "/author/not-a-key/tips") == 404
     assert _get_status(live_node, f"/author/{'00' * 32}/tips") == 404
     status, body = _get(live_node, "/tips")
-    assert json.loads(body) == {"authors": []}
+    assert json.loads(body) == {"authors": [], "profiles": []}
 
 
 def test_node_http_gossip_replicates_tips(tmp_path, author):

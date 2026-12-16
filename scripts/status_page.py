@@ -7,12 +7,13 @@ publish the resulting static HTML wherever they like — that is the
 each given peer's public ``GET /posts`` listing (the same listing
 gossip sync uses), then best-effort its ``GET /encrypted``
 envelope-CID listing, its ``GET /retracts`` retracted-CID listing,
-and its ``GET /revocations`` statement-summary listing
-(a failure — or an older peer whose revocation listing carries no
-summaries — leaves that node's coverage of that kind unknown, never
-zero), counts copies per post, per encrypted post, per retract
-tombstone, and per revocation statement among reachable sampled
-nodes, and writes a page
+its ``GET /revocations`` statement-summary listing, and its
+``GET /tips`` profile-summary listing
+(a failure — or an older peer whose revocation or tip listing
+carries no summaries — leaves that node's coverage of that kind
+unknown, never zero), counts copies per post, per encrypted post,
+per retract tombstone, per revocation statement, and per tip
+profile among reachable sampled nodes, and writes a page
 with no JavaScript and no external resources. No reader data is collected: readers never touch this
 script, and the page it writes tracks nobody.
 
@@ -58,11 +59,12 @@ def fetch_listing(peer_url: str):
     if listing is None:
         raise ValueError("peer listing is not a JSON object")
     # Never trust encrypted_cids / retracted_cids /
-    # revocation_statements keys smuggled into the posts listing
-    # itself.
+    # revocation_statements / tip_profiles keys smuggled into the
+    # posts listing itself.
     listing = {key: value for key, value in listing.items()
                if key not in ("encrypted_cids", "retracted_cids",
-                              "revocation_statements")}
+                              "revocation_statements",
+                              "tip_profiles")}
     # Best-effort second listing: envelope CIDs only. Any failure
     # leaves encrypted coverage unknown for this node; it stays
     # reachable for posts.
@@ -105,6 +107,21 @@ def fetch_listing(peer_url: str):
             listing = {**listing,
                        "revocation_statements":
                            revocations["statements"]}
+    except Exception:
+        pass
+    # Best-effort fifth listing: tip profile summaries (author,
+    # updated_at, tid) this node claims to hold. An older peer's
+    # listing names authors but has no "profiles" summaries; that
+    # is unknown coverage, never zero, exactly like a failed
+    # fetch. The node stays reachable for posts either way.
+    try:
+        request = Request(f"{base}/tips")
+        with urlopen(request, timeout=10) as resp:
+            tips = _json_object(
+                _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
+        if tips is not None and isinstance(
+                tips.get("profiles"), list):
+            listing = {**listing, "tip_profiles": tips["profiles"]}
     except Exception:
         pass
     return listing

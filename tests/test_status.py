@@ -576,3 +576,248 @@ def test_node_status_counts_revocation_statement_copies(two_nodes):
     # Summary only: the successor key and signature never appear.
     assert successor.public_key_hex not in page
     assert statement.signature not in page
+
+
+TID_A = "cs1-tip-" + "a" * 64
+TID_B = "cs1-tip-" + "b" * 64
+TIP_A = {"author": AUTHOR_A, "updated_at": 1700000000, "tid": TID_A}
+TIP_B = {"author": AUTHOR_B, "updated_at": 1700000001, "tid": TID_B}
+TIP_ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
+
+
+def test_tip_profile_copies_counted_once_per_node():
+    status = collect_status(
+        ["http://one", "http://two"],
+        _fetch({
+            "http://one": {"cids": [CID_A],
+                           "tip_profiles": [TIP_A, TIP_A, TIP_B]},
+            # Malformed summaries are dropped, never counted: bad
+            # author form, malformed TID, bool/float/string/
+            # negative/far-future updated_at, non-object entries.
+            # An entry carrying extra fields counts by its public
+            # summary only; the smuggled payment address, label,
+            # and signature are never shown.
+            "http://two": {"cids": [],
+                           "tip_profiles": [
+                               {**TIP_A,
+                                "addresses": [{
+                                    "network": "bitcoin",
+                                    "address": TIP_ADDRESS,
+                                    "label": "support-me-xyz"}],
+                                "signature": "d" * 128},
+                               {**TIP_B, "author": AUTHOR_B.upper()},
+                               {**TIP_B, "tid": "cs1-tip-XYZ"},
+                               {**TIP_B, "updated_at": True},
+                               {**TIP_B, "updated_at": 1700000001.0},
+                               {**TIP_B, "updated_at": "1700000001"},
+                               {**TIP_B, "updated_at": -1},
+                               {**TIP_B, "updated_at": 9999999999},
+                               "nonsense", 123, None]},
+        }),
+        now=1)
+    key_a = (TID_A, AUTHOR_A, 1700000000)
+    key_b = (TID_B, AUTHOR_B, 1700000001)
+    assert status.copies_per_tip_profile() == {key_a: 2, key_b: 1}
+    data = status.to_dict()
+    assert data["distinct_tip_profiles"] == 2
+    assert data["tip_profile_copies_histogram"] == {"1": 1, "2": 1}
+    # Least-copied first: the single-copy profile leads, visible
+    # instead of invisible.
+    assert data["tip_profiles"][0] == {
+        "tid": TID_B, "author": AUTHOR_B, "updated_at": 1700000001,
+        "copies": 1}
+    assert data["tip_profiles_truncated"] is False
+    assert [node["tip_profiles"] for node in data["nodes"]] == [2, 1]
+    assert "GET /tips" in data["basis"]
+    page = render_status_page(status)
+    assert "Copies per tip profile (least-copied first)" in page
+    assert TID_B in page and "2 distinct tip profiles" in page
+    # Nothing beyond the public summary: no address, label, or
+    # signature in the HTML or the JSON.
+    for secret in (TIP_ADDRESS, "support-me-xyz", "d" * 128):
+        assert secret not in page
+        assert secret not in json.dumps(data)
+
+
+def test_forged_tip_summary_does_not_inflate_real_profile():
+    # A summary whose fields do not belong together (the TID is a
+    # hash over author/addresses/updated_at) is its own claimed
+    # profile: it never inflates the real one's copy count, and an
+    # older version of the same author's profile is a different
+    # profile from the newer one a reader needs.
+    forged = {"author": AUTHOR_A, "updated_at": 1700000000,
+              "tid": TID_B}
+    older = {"author": AUTHOR_A, "updated_at": 1699999999,
+             "tid": "cs1-tip-" + "c" * 64}
+    status = collect_status(
+        ["http://one", "http://two"],
+        _fetch({
+            "http://one": {"cids": [], "tip_profiles": [TIP_A]},
+            "http://two": {"cids": [],
+                           "tip_profiles": [forged, older]},
+        }),
+        now=1)
+    assert status.copies_per_tip_profile() == {
+        (TID_A, AUTHOR_A, 1700000000): 1,
+        (TID_B, AUTHOR_A, 1700000000): 1,
+        ("cs1-tip-" + "c" * 64, AUTHOR_A, 1699999999): 1,
+    }
+    assert status.to_dict()["distinct_tip_profiles"] == 3
+
+
+def test_tip_profile_unknown_is_not_zero_and_node_stays_reachable():
+    # Absent key (older peer/fetcher, or a /tips listing without
+    # summaries) and malformed value both mean unknown, never
+    # zero; the posts listing still counts.
+    for listing in ({"cids": [CID_A]},
+                    {"cids": [CID_A], "tip_profiles": "nope"},
+                    {"cids": [CID_A], "tip_profiles": None}):
+        sample = sample_from_listing("http://x", listing)
+        assert sample.reachable and sample.cids == frozenset({CID_A})
+        assert sample.tip_profiles is None
+    status = collect_status(
+        ["http://old", "http://empty"],
+        _fetch({
+            "http://old": {"cids": [CID_A]},
+            "http://empty": {"cids": [], "tip_profiles": []},
+        }),
+        now=1)
+    data = status.to_dict()
+    assert data["nodes_reachable"] == 2
+    assert data["distinct_tip_profiles"] == 0
+    by_url = {node["url"]: node for node in data["nodes"]}
+    assert by_url["http://old"]["tip_profiles"] is None
+    # Known-empty is a real zero claimed, distinct from unknown.
+    assert by_url["http://empty"]["tip_profiles"] == 0
+    page = render_status_page(status)
+    assert "unknown is not the same as holding none" in page
+    assert "No tip profiles seen in this sample." in page
+
+
+def test_tip_profile_listing_truncation_reported_separately():
+    many = [{"author": f"{i:064x}", "updated_at": 1700000000,
+             "tid": f"cs1-tip-{i:064x}"}
+            for i in range(MAX_STATUS_CIDS_PER_PEER + 5)]
+    sample = sample_from_listing(
+        "http://big", {"cids": [CID_A], "tip_profiles": many})
+    assert sample.reachable and not sample.truncated
+    assert sample.tip_truncated
+    assert len(sample.tip_profiles) == MAX_STATUS_CIDS_PER_PEER
+    status = collect_status(
+        ["http://big"],
+        _fetch({"http://big": {"cids": [], "tip_profiles": many}}),
+        now=1)
+    node = status.to_dict()["nodes"][0]
+    assert node["tip_listing_truncated"] is True
+    assert node["listing_truncated"] is False
+    assert "(tip listing truncated)" in render_status_page(status)
+
+
+def test_status_script_fetcher_strips_smuggled_tips_and_unknown(
+        monkeypatch):
+    # The standalone script's fetcher: a tip_profiles key smuggled
+    # into /posts is stripped (only the real /tips listing sets
+    # it), an older peer whose /tips names authors without
+    # summaries is unknown coverage, and a failed /tips fetch is
+    # unknown too — never zero, and the node stays reachable for
+    # posts in every case.
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "status_page_script",
+        Path(__file__).resolve().parent.parent
+        / "scripts" / "status_page.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    class _Resp:
+        def __init__(self, payload):
+            self._body = json.dumps(payload).encode("utf-8")
+
+        def read(self, limit=-1):
+            return self._body[:limit] if limit >= 0 else self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def serve(routes):
+        def fake_urlopen(request, timeout=None):
+            for suffix, payload in routes.items():
+                if request.full_url.endswith(suffix):
+                    if isinstance(payload, Exception):
+                        raise payload
+                    return _Resp(payload)
+            raise OSError("no route")
+        return fake_urlopen
+
+    smuggled = {"cids": [CID_A], "tip_profiles": [TIP_B]}
+    monkeypatch.setattr(script, "urlopen", serve({
+        "/posts": smuggled,
+        "/tips": {"authors": [AUTHOR_A], "profiles": [TIP_A]},
+    }))
+    sample = sample_from_listing(
+        "http://peer", script.fetch_listing("http://peer"))
+    assert sample.reachable
+    assert sample.tip_profiles == frozenset(
+        {(TID_A, AUTHOR_A, 1700000000)})
+
+    for tips_route in ({"authors": [AUTHOR_A]},
+                       OSError("refused")):
+        monkeypatch.setattr(script, "urlopen", serve({
+            "/posts": smuggled,
+            "/tips": tips_route,
+        }))
+        sample = sample_from_listing(
+            "http://peer", script.fetch_listing("http://peer"))
+        assert sample.reachable and sample.cids == frozenset({CID_A})
+        assert sample.tip_profiles is None
+
+
+def test_node_status_counts_tip_profile_copies(two_nodes):
+    from cypherstack.tips import TipProfile
+    node, shared, only_one = two_nodes
+    author = Identity.generate()
+    profile = TipProfile.create(
+        author,
+        [{"network": "bitcoin", "address": TIP_ADDRESS,
+          "label": "support-me-xyz"}],
+        updated_at=1700000000)
+    assert node.publish_tips(profile)
+    # The public listing carries the summary beside the authors —
+    # never an address, label, or signature.
+    with urlopen(f"{node.base_url}/tips") as resp:
+        raw = resp.read().decode("utf-8")
+    listing = json.loads(raw)
+    assert listing["authors"] == [author.public_key_hex]
+    assert listing["profiles"] == [{
+        "author": author.public_key_hex, "updated_at": 1700000000,
+        "tid": profile.tid}]
+    assert TIP_ADDRESS not in raw
+    assert "support-me-xyz" not in raw
+    assert profile.signature not in raw
+    with urlopen(f"{node.base_url}/status.json") as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    # Only this node holds the profile; the peer was sampled over
+    # GET /tips and honestly claims none, the dead peer is
+    # unknown/unreachable. A single-copy tip profile is visible.
+    assert data["distinct_tip_profiles"] == 1
+    assert data["tip_profiles"] == [{
+        "tid": profile.tid, "author": author.public_key_hex,
+        "updated_at": 1700000000, "copies": 1}]
+    assert data["tip_profile_copies_histogram"] == {"1": 1}
+    claimed = sorted(
+        (node_row["tip_profiles"] for node_row in data["nodes"]),
+        key=lambda value: (value is None, value))
+    assert claimed == [0, 1, None]
+    with urlopen(f"{node.base_url}/status") as resp:
+        page = resp.read().decode("utf-8")
+    assert "Copies per tip profile (least-copied first)" in page
+    assert profile.tid in page
+    # Summary only: the payment address, label, and signature
+    # never appear.
+    assert TIP_ADDRESS not in page
+    assert "support-me-xyz" not in page
+    assert profile.signature not in page
