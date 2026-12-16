@@ -148,13 +148,14 @@ banner on posts from a retired key, and revocation is a warning,
 never a takedown (see [`docs/REVOCATION.md`](docs/REVOCATION.md)).
 A public network-status page is implemented too: any node serves
 `GET /status` (copies per post, per encrypted envelope — envelope
-CIDs only — and per author retract tombstone, unknown coverage shown
-as unknown, never zero, and
-sampled node count, computed from public gossip listings, never
-from tracking readers), and any
+CIDs only — per author retract tombstone, and per key
+revocation/rotation statement — public author/kind/seq/RID summary
+only — unknown coverage shown as unknown, never zero, and sampled
+node count, computed from public gossip listings, never from
+tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-548 Python tests passing; the frontend production build passes. The
+553 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

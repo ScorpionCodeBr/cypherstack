@@ -121,7 +121,11 @@ holds the key says so".
   `GET /author/<hex>/revocation` returns the resolved status plus
   the stored statements (404 when the node knows none for that key —
   which is not proof none exists elsewhere), and `GET /revocations`
-  lists author keys with a statement on the node. `/info` reports
+  lists author keys with a statement on the node plus the public
+  per-statement summaries (`author`, `kind`, `seq`, `rid` — the same
+  shape WebSocket gossip exchanges, never a successor, commitment,
+  or signature), which the status page counts copies from (see
+  `docs/STATUS_PAGE.md`). `/info` reports
   `"revocations": true`.
 - HTTP gossip replicates statements the same way it replicates tip
   profiles: list `/revocations`, fetch each author's statements,

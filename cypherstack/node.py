@@ -2007,12 +2007,14 @@ class VolunteerNode:
         Polls each operator-configured peer's public ``GET /posts``
         listing (the same listing gossip uses; ws/wss peers are
         sampled over their http/https equivalent), then best-effort
-        its ``GET /encrypted`` envelope-CID listing and its
-        ``GET /retracts`` retracted-CID listing, and counts
-        copies per post, per encrypted post, and per retract
-        tombstone among reachable
-        sampled nodes, this node included. A failed encrypted or
-        retract fetch
+        its ``GET /encrypted`` envelope-CID listing, its
+        ``GET /retracts`` retracted-CID listing, and its
+        ``GET /revocations`` statement-summary listing, and counts
+        copies per post, per encrypted post, per retract
+        tombstone, and per revocation statement among reachable
+        sampled nodes, this node included. A failed encrypted,
+        retract, or revocation fetch (or an older peer whose
+        revocation listing carries no summaries)
         leaves that node's coverage of that kind unknown (never zero)
         without marking it unreachable for posts.
         The peer list is never requester-supplied, polling is bounded
@@ -2042,11 +2044,13 @@ class VolunteerNode:
                         .decode("utf-8"))
                 if listing is None:
                     raise ValueError("peer listing is not a JSON object")
-                # Never trust encrypted_cids / retracted_cids keys
-                # smuggled into the posts listing itself.
+                # Never trust encrypted_cids / retracted_cids /
+                # revocation_statements keys smuggled into the
+                # posts listing itself.
                 listing = {key: value for key, value in listing.items()
                            if key not in ("encrypted_cids",
-                                          "retracted_cids")}
+                                          "retracted_cids",
+                                          "revocation_statements")}
                 # Best-effort second listing: envelope CIDs only.
                 # Any failure (older peer without the route, bad
                 # JSON, timeout) leaves encrypted coverage unknown
@@ -2079,13 +2083,37 @@ class VolunteerNode:
                                    "retracted_cids": retracts["cids"]}
                 except Exception:
                     pass
+                # Best-effort fourth listing: revocation statement
+                # summaries (author, kind, seq, rid) this node
+                # claims to hold. An older peer's listing names
+                # authors but has no "statements" summaries; that
+                # is unknown coverage, never zero, exactly like a
+                # failed fetch. The node stays reachable for posts
+                # either way.
+                try:
+                    with self._open(f"{base}/revocations",
+                                    timeout=5) as resp:
+                        revocations = _json_object(
+                            _read_limited(resp, MAX_LISTING_BYTES)
+                            .decode("utf-8"))
+                    if revocations is not None and isinstance(
+                            revocations.get("statements"), list):
+                        listing = {
+                            **listing,
+                            "revocation_statements":
+                                revocations["statements"]}
+                except Exception:
+                    pass
                 return listing
 
             local = NodeSample(
                 url=self.base_url, reachable=True,
                 cids=frozenset(self.store.cids()),
                 encrypted_cids=frozenset(self.encrypted_cids()),
-                retracted_cids=frozenset(self.retract_cids()))
+                retracted_cids=frozenset(self.retract_cids()),
+                revocations=frozenset(
+                    (st.rid, st.author, st.kind, st.seq)
+                    for st in self._all_revocation_statements()))
             status = collect_status(list(self.peers), fetch_listing,
                                     local=local)
             self._status_cache = (time.monotonic(), status)
@@ -2542,7 +2570,17 @@ class VolunteerNode:
                 elif path == "/tips":
                     self._send_json({"authors": node.tip_authors()})
                 elif path == "/revocations":
-                    self._send_json({"authors": node.revocation_authors()})
+                    # "authors" is the original listing HTTP gossip
+                    # syncs from; "statements" adds the same public
+                    # per-statement summaries WebSocket gossip
+                    # exchanges (author, kind, seq, rid — never a
+                    # successor, commitment, or signature) so the
+                    # status page can count copies per statement.
+                    self._send_json({
+                        "authors": node.revocation_authors(),
+                        "statements": _revocation_summaries(
+                            node._all_revocation_statements()),
+                    })
                 elif path == "/retracts":
                     self._send_json({"cids": node.retract_cids()})
                 elif path.startswith("/retract/"):

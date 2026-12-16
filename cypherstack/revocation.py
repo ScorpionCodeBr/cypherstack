@@ -93,6 +93,16 @@ REVOKE_FIELDS = frozenset({
 MAX_SEQ = 2**63 - 1
 
 
+def is_valid_rid(value: object) -> bool:
+    """True for a statement RID: ``cs1-rev-`` + 64 lowercase hex.
+
+    Listing consumers (the status page) validate summary entries
+    with this before counting them, so a hostile peer cannot put
+    arbitrary strings on the page through a forged summary.
+    """
+    return isinstance(value, str) and _RID_RE.match(value) is not None
+
+
 def successor_commitment(successor_pubkey_hex: str) -> str:
     """The pre-commitment hash for a successor key.
 

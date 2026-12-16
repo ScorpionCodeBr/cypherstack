@@ -6,10 +6,13 @@ publish the resulting static HTML wherever they like — that is the
 "public, volunteer-run status page" of the v1.0 roadmap. It polls
 each given peer's public ``GET /posts`` listing (the same listing
 gossip sync uses), then best-effort its ``GET /encrypted``
-envelope-CID listing and its ``GET /retracts`` retracted-CID listing
-(a failure leaves that node's coverage of that kind unknown, never
-zero), counts copies per post, per encrypted post, and per retract
-tombstone among reachable sampled nodes, and writes a page
+envelope-CID listing, its ``GET /retracts`` retracted-CID listing,
+and its ``GET /revocations`` statement-summary listing
+(a failure — or an older peer whose revocation listing carries no
+summaries — leaves that node's coverage of that kind unknown, never
+zero), counts copies per post, per encrypted post, per retract
+tombstone, and per revocation statement among reachable sampled
+nodes, and writes a page
 with no JavaScript and no external resources. No reader data is collected: readers never touch this
 script, and the page it writes tracks nobody.
 
@@ -54,10 +57,12 @@ def fetch_listing(peer_url: str):
             _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
     if listing is None:
         raise ValueError("peer listing is not a JSON object")
-    # Never trust encrypted_cids / retracted_cids keys smuggled
-    # into the posts listing itself.
+    # Never trust encrypted_cids / retracted_cids /
+    # revocation_statements keys smuggled into the posts listing
+    # itself.
     listing = {key: value for key, value in listing.items()
-               if key not in ("encrypted_cids", "retracted_cids")}
+               if key not in ("encrypted_cids", "retracted_cids",
+                              "revocation_statements")}
     # Best-effort second listing: envelope CIDs only. Any failure
     # leaves encrypted coverage unknown for this node; it stays
     # reachable for posts.
@@ -82,6 +87,24 @@ def fetch_listing(peer_url: str):
         if retracts is not None and isinstance(
                 retracts.get("cids"), list):
             listing = {**listing, "retracted_cids": retracts["cids"]}
+    except Exception:
+        pass
+    # Best-effort fourth listing: revocation statement summaries
+    # (author, kind, seq, rid) this node claims to hold. An older
+    # peer's listing names authors but has no "statements"
+    # summaries; that is unknown coverage, never zero, exactly
+    # like a failed fetch. The node stays reachable for posts
+    # either way.
+    try:
+        request = Request(f"{base}/revocations")
+        with urlopen(request, timeout=10) as resp:
+            revocations = _json_object(
+                _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
+        if revocations is not None and isinstance(
+                revocations.get("statements"), list):
+            listing = {**listing,
+                       "revocation_statements":
+                           revocations["statements"]}
     except Exception:
         pass
     return listing

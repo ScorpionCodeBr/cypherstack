@@ -292,7 +292,18 @@
   as fragile as a single-copy post, since the retracted post can
   resurrect from peers that never saw it — is no longer invisible; a
   failed or absent retract listing is unknown coverage, never zero,
-  and never marks the node unreachable for posts; 16 tests in
+  and never marks the node unreachable for posts. Extended again
+  2026-12-16 (post-v1.0 hardening): the page also polls each peer's
+  public `GET /revocations` listing best-effort — now carrying the
+  same per-statement summaries (author, kind, seq, RID) WebSocket
+  gossip exchanges, beside the original author list — and counts
+  copies per key revocation/rotation statement, least-copied first,
+  so a statement held by a single sampled node — as fragile as a
+  single-copy post, since a stolen or rotated key looks active again
+  to everyone who never saw it if that node disappears — is no
+  longer invisible; a failed listing, or an older peer whose listing
+  carries no summaries, is unknown coverage, never zero, and never
+  marks the node unreachable for posts; 21 tests in
   `tests/test_status.py`. Honest limits stated on the page itself:
   a sample of configured peers, not a network census; listings are
   self-reported, so a lying or Sybil peer can inflate copy counts;

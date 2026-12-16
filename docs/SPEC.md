@@ -162,7 +162,7 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |
 | POST   | `/revocation` | Submit a signed key revocation/rotation statement. Stored only if it verifies and advances the author's state; otherwise 400. See `docs/REVOCATION.md`. |
 | GET    | `/author/<hex>/revocation` | The author's resolved key status plus stored statements, or 404. See `docs/REVOCATION.md`. |
-| GET    | `/revocations` | `{"authors": [...]}` — author keys with a revocation statement on this node. |
+| GET    | `/revocations` | `{"authors": [...], "statements": [{author, kind, seq, rid}, ...]}` — author keys with a revocation statement on this node, plus the public per-statement summaries (the same shape WebSocket gossip exchanges; never a successor, commitment, or signature). Older nodes return only `authors`. |
 | POST   | `/sync`       | Trigger a gossip round with known peers. Rate-limited (cooldown; 429 inside it). |
 
 A node may run as a Tor onion service and gossip with `.onion` peers

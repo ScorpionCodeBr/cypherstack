@@ -4,14 +4,22 @@ Any volunteer can publish a status page showing how healthy the
 network looks *from where they stand*: how many sampled nodes answered,
 and how many copies of each post those nodes report holding. The page
 is computed exclusively from the public node API every peer already
-exposes to gossip (``GET /posts``, ``GET /encrypted``, and
-``GET /retracts`` — the same CID listings sync uses). Encrypted posts
+exposes to gossip (``GET /posts``, ``GET /encrypted``,
+``GET /retracts``, and ``GET /revocations`` — the same listings sync
+uses). Encrypted posts
 are counted by envelope CID only: never ciphertext, title, or key,
 none of which the listing carries. Author retract tombstones are
 counted by the retracted post CID they name: a tombstone held by one
 sampled node is as fragile as a single-copy post, because if that
 node dies the retracted post can resurrect from peers that never saw
-the tombstone, so tombstone copies belong on the page too. Nothing about readers is collected, requested, or shown:
+the tombstone, so tombstone copies belong on the page too. Key
+revocation/rotation statements are counted the same way, by the
+public summary each node already gossips (author key, kind, seq, and
+the statement RID — never a successor key, commitment, or signature,
+none of which the summary carries): a revocation held by one sampled
+node is as fragile as a single-copy post, because if that node dies
+a stolen or rotated key looks active again to everyone who never saw
+the statement. Nothing about readers is collected, requested, or shown:
 there is no reader input to this module at all, and the rendered
 page carries no JavaScript, no external resources, and no analytics.
 
@@ -31,7 +39,10 @@ Honest limits, stated on the page itself:
   failed ``GET /encrypted`` fetch): unknown is reported as unknown,
   never as zero envelopes claimed. The same holds for retract
   coverage (a failed ``GET /retracts`` fetch): unknown, never zero
-  tombstones claimed.
+  tombstones claimed. The same holds for revocation coverage (a
+  failed ``GET /revocations`` fetch, or an older peer whose listing
+  names authors but carries no per-statement summaries): unknown,
+  never zero statements claimed.
 """
 
 from __future__ import annotations
@@ -42,6 +53,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .encrypted import is_valid_encrypted_cid
+from .post import is_canonical_author
+from .revocation import KINDS as REVOCATION_KINDS, MAX_SEQ, is_valid_rid
 from .store import is_valid_cid
 
 #: Most sampled peers one status computation will poll. A status page
@@ -79,6 +92,13 @@ class NodeSample:
     #: known-empty ``frozenset()``.
     retracted_cids: frozenset | None = None
     retracted_truncated: bool = False
+    #: Revocation statements claimed, as ``(rid, author, kind, seq)``
+    #: tuples from the public summary, or ``None`` when unknown (not
+    #: sampled: an older peer/fetcher, a listing without summaries,
+    #: or the revocation listing failed). ``None`` is distinct from
+    #: a known-empty ``frozenset()``.
+    revocations: frozenset | None = None
+    revocation_truncated: bool = False
 
 
 @dataclass
@@ -140,6 +160,24 @@ class NetworkStatus:
                 counts.update(sample.retracted_cids)
         return dict(counts)
 
+    def copies_per_revocation(self) -> dict[tuple, int]:
+        """Statement key -> sampled nodes claiming to hold it.
+
+        The key is the public summary tuple ``(rid, author, kind,
+        seq)``. Only samples whose revocation coverage is known
+        (``revocations is not None``) count; unknown coverage is
+        never treated as zero. Each node counts at most once per
+        statement. A claimed summary whose fields do not belong
+        together (the RID is a hash over author/kind/seq and more)
+        counts as its own claimed statement, never inflating the
+        real one's copy count.
+        """
+        counts: Counter = Counter()
+        for sample in self.samples:
+            if sample.reachable and sample.revocations is not None:
+                counts.update(sample.revocations)
+        return dict(counts)
+
     def to_dict(self) -> dict:
         copies = self.copies_per_post()
         # Least-copied first (most at risk), CID as a stable tiebreak.
@@ -153,6 +191,12 @@ class NetworkStatus:
         retract_rows = sorted(
             retract_copies.items(), key=lambda item: (item[1], item[0]))
         retract_histogram: Counter = Counter(retract_copies.values())
+        revocation_copies = self.copies_per_revocation()
+        revocation_rows = sorted(
+            revocation_copies.items(),
+            key=lambda item: (item[1], item[0]))
+        revocation_histogram: Counter = Counter(
+            revocation_copies.values())
         return {
             "generated_at": self.generated_at,
             "nodes_sampled": self.nodes_sampled,
@@ -189,6 +233,19 @@ class NetworkStatus:
                 for cid, count in retract_rows[:MAX_STATUS_ROWS]
             ],
             "retracts_truncated": len(retract_rows) > MAX_STATUS_ROWS,
+            "distinct_revocations": len(revocation_copies),
+            "revocation_copies_histogram": {
+                str(copies_count): revocation_histogram[copies_count]
+                for copies_count in sorted(revocation_histogram)
+            },
+            "revocations": [
+                {"rid": rid, "author": author, "kind": kind,
+                 "seq": seq, "copies": count}
+                for (rid, author, kind, seq), count
+                in revocation_rows[:MAX_STATUS_ROWS]
+            ],
+            "revocations_truncated":
+                len(revocation_rows) > MAX_STATUS_ROWS,
             "nodes": [
                 {
                     "url": sample.url,
@@ -207,18 +264,26 @@ class NetworkStatus:
                         and sample.retracted_cids is not None else None),
                     "retract_listing_truncated":
                         sample.retracted_truncated,
+                    "revocations": (
+                        len(sample.revocations)
+                        if sample.reachable
+                        and sample.revocations is not None else None),
+                    "revocation_listing_truncated":
+                        sample.revocation_truncated,
                 }
                 for sample in self.samples
             ],
             "basis": (
                 "sample of operator-configured peers, from the public "
-                "GET /posts, GET /encrypted, and GET /retracts gossip "
-                "listings "
+                "GET /posts, GET /encrypted, GET /retracts, and "
+                "GET /revocations gossip listings "
                 "(envelope CIDs only, never ciphertext, title, or "
                 "key; retracts counted by the retracted post CID "
-                "each tombstone names; encrypted or retract coverage "
-                "unknown for a node is "
-                "reported as unknown, not zero); copies are "
+                "each tombstone names; revocations counted by the "
+                "public author/kind/seq/RID summary only, never a "
+                "successor key, commitment, or signature; encrypted, "
+                "retract, or revocation coverage unknown for a node "
+                "is reported as unknown, not zero); copies are "
                 "self-reported claims among reachable sampled nodes, "
                 "not a network-wide census; no reader data is "
                 "collected"),
@@ -229,9 +294,10 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     """Build a sample from one peer's listings (untrusted input).
 
     ``listing`` is the peer's ``/posts`` JSON, optionally carrying an
-    ``encrypted_cids`` list merged in from its ``/encrypted`` JSON and
-    a ``retracted_cids`` list merged in from its ``/retracts`` JSON by
-    the fetcher. Anything that is not an object with a ``cids`` list
+    ``encrypted_cids`` list merged in from its ``/encrypted`` JSON, a
+    ``retracted_cids`` list merged in from its ``/retracts`` JSON, and
+    a ``revocation_statements`` list merged in from its
+    ``/revocations`` JSON by the fetcher. Anything that is not an object with a ``cids`` list
     counts as unreachable rather than crashing the page or inventing
     copies: a malformed answer proves nothing about that node.
     Duplicate and invalid entries are dropped; a node never counts
@@ -241,7 +307,15 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     the node unreachable when its posts listing is valid. The same
     holds for an absent or non-list ``retracted_cids``: retract
     coverage is unknown (``None``), never zero. A retract names a
-    plain post CID, so entries are validated as plain CIDs.
+    plain post CID, so entries are validated as plain CIDs. The same
+    holds for an absent or non-list ``revocation_statements`` (an
+    older peer's ``/revocations`` listing names authors but carries
+    no per-statement summaries): revocation coverage is unknown
+    (``None``), never zero. A revocation summary entry survives only
+    with a canonical author key, a known kind, an in-range integer
+    seq, and a well-formed RID; any other field an entry carries
+    (a smuggled successor, commitment, or signature) is dropped, so
+    nothing beyond the public summary is ever counted or shown.
     """
     if not isinstance(listing, dict):
         return NodeSample(url=url, reachable=False)
@@ -277,12 +351,39 @@ def sample_from_listing(url: str, listing) -> NodeSample:
             valid_retracted = set(
                 sorted(valid_retracted)[:MAX_STATUS_CIDS_PER_PEER])
         retracted_cids = frozenset(valid_retracted)
+    revocations: frozenset | None = None
+    revocation_truncated = False
+    raw_revocations = listing.get("revocation_statements")
+    if isinstance(raw_revocations, list):
+        valid_revocations = set()
+        for entry in raw_revocations:
+            if not isinstance(entry, dict):
+                continue
+            author = entry.get("author")
+            kind = entry.get("kind")
+            seq = entry.get("seq")
+            rid = entry.get("rid")
+            if (is_canonical_author(author)
+                    and kind in REVOCATION_KINDS
+                    and isinstance(seq, int)
+                    and not isinstance(seq, bool)
+                    and 1 <= seq <= MAX_SEQ
+                    and is_valid_rid(rid)):
+                valid_revocations.add((rid, author, kind, seq))
+        revocation_truncated = (
+            len(valid_revocations) > MAX_STATUS_CIDS_PER_PEER)
+        if revocation_truncated:
+            valid_revocations = set(
+                sorted(valid_revocations)[:MAX_STATUS_CIDS_PER_PEER])
+        revocations = frozenset(valid_revocations)
     return NodeSample(url=url, reachable=True,
                       cids=frozenset(valid), truncated=truncated,
                       encrypted_cids=encrypted_cids,
                       encrypted_truncated=encrypted_truncated,
                       retracted_cids=retracted_cids,
-                      retracted_truncated=retracted_truncated)
+                      retracted_truncated=retracted_truncated,
+                      revocations=revocations,
+                      revocation_truncated=revocation_truncated)
 
 
 def collect_status(peer_urls, fetch_listing, *,
@@ -324,7 +425,8 @@ def render_status_page(status: NetworkStatus) -> str:
     esc = html.escape
     node_rows = "\n".join(
         "<tr><td>{url}</td><td>{state}</td><td>{posts}</td>"
-        "<td>{encrypted}</td><td>{retracts}</td></tr>".format(
+        "<td>{encrypted}</td><td>{retracts}</td>"
+        "<td>{revocations}</td></tr>".format(
             url=esc(node["url"]),
             state="reachable" if node["reachable"] else "unreachable",
             posts=("—" if node["posts"] is None else
@@ -340,9 +442,14 @@ def render_status_page(status: NetworkStatus) -> str:
                 "—" if node["retracts"] is None else
                 str(node["retracts"]) +
                 (" (retract listing truncated)"
-                 if node["retract_listing_truncated"] else "")))
+                 if node["retract_listing_truncated"] else "")),
+            revocations=(
+                "—" if node["revocations"] is None else
+                str(node["revocations"]) +
+                (" (revocation listing truncated)"
+                 if node["revocation_listing_truncated"] else "")))
         for node in data["nodes"]) or \
-        '<tr><td colspan="5">No peers sampled yet.</td></tr>'
+        '<tr><td colspan="6">No peers sampled yet.</td></tr>'
     post_rows = "\n".join(
         f"<tr><td><code>{esc(row['cid'])}</code></td>"
         f"<td>{row['copies']}</td></tr>"
@@ -374,6 +481,19 @@ def render_status_page(status: NetworkStatus) -> str:
         f"{data['distinct_retracts']} distinct retract "
         f"tombstones.</p>"
         if data["retracts_truncated"] else "")
+    revocation_rows = "\n".join(
+        f"<tr><td><code>{esc(row['rid'])}</code></td>"
+        f"<td><code>{esc(row['author'])}</code></td>"
+        f"<td>{esc(row['kind'])}</td><td>{row['seq']}</td>"
+        f"<td>{row['copies']}</td></tr>"
+        for row in data["revocations"]) or \
+        ('<tr><td colspan="5">No revocation statements seen in '
+         'this sample.</td></tr>')
+    revocation_truncated_note = (
+        f"<p>Showing the {MAX_STATUS_ROWS} least-copied of "
+        f"{data['distinct_revocations']} distinct revocation "
+        f"statements.</p>"
+        if data["revocations_truncated"] else "")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8">
@@ -381,32 +501,41 @@ def render_status_page(status: NetworkStatus) -> str:
 <body>
 <h1>CypherStack network status</h1>
 <p>Computed from public gossip only (each sampled node's public
-<code>GET /posts</code>, <code>GET /encrypted</code>, and
-<code>GET /retracts</code> listings).
+<code>GET /posts</code>, <code>GET /encrypted</code>,
+<code>GET /retracts</code>, and <code>GET /revocations</code>
+listings).
 Encrypted posts are counted by envelope CID only — never ciphertext,
 title, or key. Retract tombstones are counted by the retracted post
 CID each one names: a tombstone held by a single sampled node is as
 fragile as a single-copy post, because the retracted post can
-resurrect from peers that never saw it. No reader data is collected
+resurrect from peers that never saw it. Key revocation/rotation
+statements are counted by their public summary only (author key,
+kind, seq, statement RID — never a successor key, commitment, or
+signature): a revocation held by a single sampled node is as fragile
+as a single-copy post, because if that node disappears a stolen or
+rotated key looks active again to everyone who never saw the
+statement. No reader data is collected
 or shown; this page has
 no JavaScript and loads nothing external.</p>
 <p><strong>{data['nodes_reachable']} of {data['nodes_sampled']}</strong>
 sampled nodes reachable; {data['distinct_posts']} distinct posts,
-{data['distinct_encrypted_posts']} distinct encrypted posts, and
-{data['distinct_retracts']} distinct retract tombstones seen in
-the sample. Generated at Unix time {data['generated_at']}.</p>
+{data['distinct_encrypted_posts']} distinct encrypted posts,
+{data['distinct_retracts']} distinct retract tombstones, and
+{data['distinct_revocations']} distinct revocation statements seen
+in the sample. Generated at Unix time {data['generated_at']}.</p>
 <p><em>This is a sample of operator-configured peers, not a census of
 the network. Copy counts are what reachable sampled nodes claim to
 hold; a lying or Sybil peer can inflate them. Unreachable nodes are
-counted above, not hidden. A node whose encrypted or retract coverage
-is unknown
-(an older peer, or a failed encrypted or retract listing) shows — for
-encrypted posts or retracts claimed, not zero:
+counted above, not hidden. A node whose encrypted, retract, or
+revocation coverage is unknown
+(an older peer, or a failed listing of that kind) shows — for that
+kind claimed, not zero:
 unknown is not the same as holding none.</em></p>
 <h2>Sampled nodes</h2>
 <table>
 <tr><th>Node</th><th>State</th><th>Posts claimed</th>
-<th>Encrypted posts claimed</th><th>Retracts claimed</th></tr>
+<th>Encrypted posts claimed</th><th>Retracts claimed</th>
+<th>Revocations claimed</th></tr>
 {node_rows}
 </table>
 <h2>Copies per post (least-copied first)</h2>
@@ -426,6 +555,13 @@ unknown is not the same as holding none.</em></p>
 <table>
 <tr><th>Retracted post CID</th><th>Copies in sample</th></tr>
 {retract_rows}
+</table>
+<h2>Copies per revocation statement (least-copied first)</h2>
+{revocation_truncated_note}
+<table>
+<tr><th>Statement RID</th><th>Author key</th><th>Kind</th>
+<th>Seq</th><th>Copies in sample</th></tr>
+{revocation_rows}
 </table>
 </body>
 </html>
