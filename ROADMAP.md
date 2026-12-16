@@ -210,11 +210,12 @@
   blind spots — and that limit is recorded, not hidden; an external
   review remains welcome (package: `docs/EXTERNAL_REVIEW.md`) but is
   not a v1.0 gate. Emulation implemented 2026-12-15:
-  `cypherstack/emulation.py` (real nodes gossiping through a
-  modelled network: seeded loss, delay, reordering, duplication,
-  partitions that heal, offline nodes, in-flight tampering; every
-  delivery through the real publish door), `scripts/emulate.py`,
-  11 tests, see `docs/EMULATION.md` for exactly what it proves
+  `cypherstack/emulation.py` (real nodes gossiping posts and
+  encrypted envelopes through a modelled network: seeded loss,
+  delay, reordering, duplication, partitions that heal, offline
+  nodes, in-flight tampering; every delivery through the real
+  publish door), `scripts/emulate.py`, 17 tests, see
+  `docs/EMULATION.md` for exactly what it proves
   (convergence, propagation, partition behaviour under modelled
   conditions) and does not prove (real networks, hardware,
   adversaries, scale, adoption).

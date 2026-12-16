@@ -11,17 +11,27 @@ through a modelled network (`cypherstack/emulation.py`) that can
 - duplicate them,
 - split the network into partitions that later heal,
 - take nodes offline and bring them back,
-- inject a tampered post in flight.
+- inject a tampered post or encrypted envelope in flight.
 
-Every delivery lands through the node's real `publish_status` door,
-so signature verification, the operator denylist, and duplicate
-suppression under test are the production code paths. Runs are
-deterministic: the same seed reproduces the same run, counter for
-counter. Run the scenario yourself:
+Plain posts and encrypted envelopes gossip alike: each round, a
+node offers each neighbour the posts and envelopes (by CID —
+`cs1-…` for a post, `cs1-enc-…` for an envelope) that neighbour
+lacks, through the same loss, delay, duplication, partition, and
+offline modelling. Envelopes travel as envelope objects only —
+ciphertext, title, and tags; the decryption key is never part of
+an envelope and never enters the emulation. Every delivery lands
+through the node's real door (`publish_status` for a post,
+`publish_encrypted_status` for an envelope), so signature
+verification, the operator denylist, pruned-content memory, the
+anti-spam quota, and duplicate suppression under test are the
+production code paths. The run metrics count posts and envelopes
+together — a mixed run reports combined totals, not a per-kind
+breakdown. Runs are deterministic: the same seed reproduces the
+same run, counter for counter. Run the scenario yourself:
 
 ```sh
 python scripts/emulate.py
-python -m pytest tests/test_emulation.py -v   # 11 tests
+python -m pytest tests/test_emulation.py -v   # 17 tests
 ```
 
 ## What this proves
@@ -43,14 +53,25 @@ Under the modelled conditions, reproducibly:
 - an operator-deleted post does not resurrect when a partition
   heals — the deleting node refuses it forever, by design, while
   every other node keeps its copy;
-- a post altered in flight fails verification at the door.
+- a post altered in flight fails verification at the door;
+- encrypted envelopes converge the same way: hop by hop across a
+  ring, blocked by a partition and converging when it heals, and
+  through heavy loss by re-offering — with no key involved, since
+  only the sealed envelope travels;
+- an operator-deleted envelope does not resurrect when a partition
+  heals, and an envelope whose ciphertext is altered in flight
+  fails verification at the door (the node never decrypts, so it
+  needs no key to refuse it);
+- posts and envelopes published together converge together, with
+  one convergence check accounting for both kinds of CID.
 
 ## What this does not prove
 
 - Anything about real networks: NATs, firewalls, ISPs, Tor circuit
   behaviour, TLS handshakes, or internet timing. The transport here
-  is in-process delivery of post objects; the HTTP and WebSocket
-  wire paths have their own tests, also on one machine.
+  is in-process delivery of post and envelope objects; the HTTP
+  and WebSocket wire paths have their own tests, also on one
+  machine.
 - Anything about real hardware, real scale (the tests run 2–6
   nodes), or a real adversary adapting to the protocol.
 - That anyone runs a node. Emulation is evidence about the gossip
