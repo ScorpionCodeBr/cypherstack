@@ -9,7 +9,12 @@ posts, for locked envelopes, which cache ciphertext only (an
 envelope carrying a key or a plaintext body is refused on load and
 dropped on save, so a secret is never written to disk), and for
 retract tombstones, which cache exact six-field shape only
-(signature verification lives in the reader, not this layer).
+(signature verification lives in the reader, not this layer), and
+key-revocation statements, which cache exact eight-field shape per
+kind, deduplicated by author+kind at the highest seq (equal seq
+keeps the first-seen statement; a lower-seq replay never
+downgrades), so a verified revoked/rotated banner survives a
+reload with no node reachable.
 
 It compiles the real module with the project's own ``tsc`` and runs
 ``scripts/offline_harness.mjs`` against it in Node — the same pattern
@@ -88,7 +93,7 @@ def main() -> int:
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    print("PASS: offline cache verified (posts, locked envelopes and retract tombstones: save/load, merge, caps, corrupt and failing storage, ciphertext only, exact-shape tombstones)")
+    print("PASS: offline cache verified (posts, locked envelopes, retract tombstones and revocation statements: save/load, merge, caps, corrupt and failing storage, ciphertext only, exact-shape tombstones and revocations)")
     return 0
 
 

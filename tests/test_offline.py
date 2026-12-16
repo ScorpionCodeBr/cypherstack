@@ -4,9 +4,12 @@ Posts the browser already fetched are cached in localStorage, so the
 reader keeps working when the node — or the connection — is gone.
 Locked posts cache as envelopes only (ciphertext and teaser, never
 a key or a decrypted body), so a key-holder can still unlock
-offline, and verified retract tombstones cache as exact six-field
+offline, verified retract tombstones cache as exact six-field
 shape only, so a retraction this browser verified is not forgotten
-when a later node still serves the post. The
+when a later node still serves the post, and verified
+key-revocation statements cache as exact eight-field shape per
+kind, so a revoked/rotated banner this browser verified survives
+a reload with no node reachable. The
 cache logic lives in TypeScript (``frontend/src/lib/offline.ts``), so
 these tests drive ``scripts/offline_check.py``, which compiles the real
 module and runs it in Node against a fake storage — the same pattern
@@ -58,3 +61,11 @@ def test_offline_cache_check_script():
     assert "[ok] envelope CID passes tombstone validation" in result.stdout
     assert "[ok] tip-profile CID fails tombstone validation" in result.stdout
     assert "[ok] envelope tombstone is remembered in the cache" in result.stdout
+    assert "[ok] revocation round-trip keeps commit and revoke" in result.stdout
+    assert "[ok] revocation carrying an extra field is refused" in result.stdout
+    assert "[ok] equal-seq revocation keeps the first-seen statement" in result.stdout
+    assert "[ok] lower-seq replay never downgrades the remembered revocation" in result.stdout
+    assert "[ok] only verified statements for the author may be remembered" in result.stdout
+    assert "[ok] active status never replaces a remembered revocation" in result.stdout
+    assert "[ok] revocation count cap keeps 500" in result.stdout
+    assert "[ok] corrupt revocation entry is deleted" in result.stdout

@@ -44,7 +44,12 @@ cached. Verified retract tombstones persist under a third key
 already verified is not forgotten when a later load cannot reach a
 node, cannot fetch the retract listing, or reaches an older node
 that still serves the post — without that memory the retracted
-post would reappear and be re-cached.
+post would reappear and be re-cached. Verified key-revocation
+statements persist under a fourth key
+(`cypherstack.revocations.cache`) for the same reason: without
+that memory, a reload with no node reachable would render cached
+posts by a revoked or rotated key with no banner, even though
+this browser had already verified the statement.
 
 ### Behaviour
 
@@ -71,7 +76,20 @@ post would reappear and be re-cached.
 5. **Your own posts join the cache** when published — locked ones
    as envelopes only — so a post you just wrote stays readable (or
    unlockable, with your key) here even if the node never answers.
-6. **Verified tombstones are remembered.** On a successful fetch,
+6. **Verified revocation statements are remembered.** On load,
+   remembered statements seed the key status of the authors on
+   screen — including authors who appear only from the offline
+   caches — re-verified before any banner shows, before or
+   without any node answer. A live answer adds only statements
+   that verify for that author to the cache and resolves status
+   from the remembered+fresh merged set, so a failed or empty
+   fetch erases nothing and a node that has not seen the newest
+   statement cannot downgrade a remembered newer one. Your own
+   commitment/revoke is remembered only through the read-back
+   after a node accepts it, never merely because it was signed
+   locally. Banner behaviour is unchanged: nothing is hidden and
+   nobody is auto-followed.
+7. **Verified tombstones are remembered.** On a successful fetch,
    remembered tombstones are consulted (and re-verified against
    each post and envelope) before the node's listing, so a failed
    listing or a node still serving the content cannot resurrect
@@ -112,6 +130,29 @@ post would reappear and be re-cached.
   actual post (hash, signature, signed by that post's own author
   key) before it hides anything, so a forged or stranger-signed
   entry planted in the cache hides nothing.
+- **Revocation statements are bounded and exact-shape**:
+  most-recently-remembered **500 statements, ~256 KiB** (at most
+  two per author — the newest commit and the newest revoke, the
+  slots a node keeps — so 250 authors' key status; a statement is
+  ~430 bytes of JSON, so the count cap binds first and the byte
+  cap is the backstop, sized at a quarter share of the shared
+  quota). An entry with any field beyond the eight its kind
+  carries — a commit carrying a `successor`, a revoke carrying a
+  `successor_commit`, anything — is refused on load and dropped
+  on save. Duplicates collapse by author+kind at the highest
+  `seq`; an equal `seq` keeps the first-seen statement and a
+  lower-seq replay never downgrades, mirroring node semantics.
+  Recency is when this browser last saw the author's statements
+  verified, not the author-asserted `created_at`. Only statements
+  that verify for their author are remembered — unverified
+  node-supplied junk never enters the cache, so a lying node
+  cannot fill it and evict a real remembered banner.
+- **The revocation cache is shape-only** too. It does not verify
+  signatures; every remembered statement is re-verified
+  (`resolveKeyStatus`) before any banner shows, so a forged or
+  stranger-signed entry planted in the cache shows nothing, and a
+  shown status is never downgraded by a later weaker resolution.
+  No banner still never proves a key is active.
 - **Versioned payload** (`version: 1`): a future format change makes
   old caches load as empty instead of misreading them.
 - **Corrupt entries are deleted** on sight, so one bad write cannot
@@ -126,15 +167,16 @@ post would reappear and be re-cached.
 
 ### Privacy
 
-The caches hold only the signed posts, envelopes and tombstones
-themselves — public by design. No identity, no private key, no
+The caches hold only the signed posts, envelopes, tombstones and
+revocation statements themselves — public by design. No identity, no private key, no
 decryption key, no decrypted body, no follows/blocks (those live
 under their own keys), no read history, no timestamps of what you
 read. (A remembered tombstone does record, locally, that this
 browser saw a post retracted — like the post cache records that it
 saw the post.) Clearing the browser's site data clears the
 caches; so do the `clearCachedPosts()` /
-`clearCachedEncryptedPosts()` / `clearCachedRetracts()` helpers.
+`clearCachedEncryptedPosts()` / `clearCachedRetracts()` /
+`clearCachedRevocations()` helpers.
 Nothing in a cache is ever sent anywhere: it is only read back by
 the same browser.
 
@@ -147,22 +189,38 @@ the same browser.
   `trimEncryptedForCache`, `clearCachedEncryptedPosts`, and the
   tombstone twins `saveCachedRetracts`, `loadCachedRetracts`,
   `mergeRetracts`, `trimRetractsForCache`, `rememberCachedRetracts`,
-  `clearCachedRetracts`. Pure functions over a `Storage`-like
+  `clearCachedRetracts`, and the revocation twins
+  `saveCachedRevocations`, `loadCachedRevocations`,
+  `mergeRevocations`, `trimRevocationsForCache`,
+  `rememberCachedRevocations`, `clearCachedRevocations` (plus
+  `revocationStatementsForAuthor`,
+  `verifiedRevocationsForAuthor` and `preferKeyStatus`, the
+  seed/merge/no-downgrade rules App.tsx applies). Pure functions
+  over a `Storage`-like
   object, so they are testable without a browser.
 - `frontend/src/App.tsx` — starts the feed from the cache, saves on
   fetch and on publish, shows the offline status.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (81 assertions: round-trip,
+  it in Node against a fake storage (133 assertions: round-trip,
   corrupt/stale entries, merge rules, the caps, failing storage,
-  the envelope cache's ciphertext-only refusals, and the tombstone
-  cache's exact-shape refusals and deduplication).
+  the envelope cache's ciphertext-only refusals, the tombstone
+  cache's exact-shape refusals and deduplication, and the
+  revocation cache's exact-shape refusals, author+kind
+  deduplication at the highest `seq` with equal-seq first-seen
+  and no lower-seq downgrade, and the no-downgrade status rule).
 - `tests/test_offline.py` — pytest wrapper (skipped where node or the
   frontend toolchain is unavailable).
 
 ## What is still missing
 
+- The revocation memory is per-browser and bounded: a banner
+  verified on your laptop is not remembered on your phone,
+  clearing site data forgets it, and a statement evicted past
+  the 500-statement cap can lose its banner again if no node
+  answers or the answering node has not seen the statement. No
+  banner never proves a key is active — see `docs/REVOCATION.md`.
 - The tombstone memory is per-browser and bounded: a retraction
   verified on your laptop is not remembered on your phone, clearing
   site data forgets it, and a tombstone evicted past the

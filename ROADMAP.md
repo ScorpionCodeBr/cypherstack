@@ -160,11 +160,26 @@
   remembered, and your own only once a node accepts it. Limits:
   per-browser, bounded (an evicted tombstone can resurrect if a
   node still serves the content and no listing answers), clearing
-  site data forgets it. The offline harness now runs 81
-  assertions. Envelope tombstones joined this memory 2026-12-16
-  (see the deletion item below): remembered envelope tombstones
-  hide and purge cached envelopes on load, in the mount purge,
-  and in the offline fallback.
+  site data forgets it. Envelope tombstones joined this memory
+  2026-12-16 (see the deletion item below): remembered envelope
+  tombstones hide and purge cached envelopes on load, in the
+  mount purge, and in the offline fallback. Extended again
+  2026-12-16 (post-v1.0 hardening): verified key-revocation
+  statements persist in the reader cache
+  (`cypherstack.revocations.cache`, most-recently-remembered 500 /
+  ~256 KiB, exact eight-field shape per kind, deduplicated by
+  author+kind at the highest `seq` with equal-seq first-seen and
+  no lower-seq downgrade), seed on-screen authors' key status on
+  load — including offline-cache-only authors, before or without
+  a node answer — and merge with live answers so a failed/empty
+  fetch or a node that has not seen the newest statement cannot
+  take a verified banner away; shape-only and re-verified before
+  display, only statements verified for their author are
+  remembered, and your own only through the read-back after a
+  node accepts it. Limits: per-browser, bounded (an evicted or
+  cleared memory can lose the banner again if no node answers),
+  no banner never proves a key is active. The offline harness
+  now runs 133 assertions.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation
@@ -478,9 +493,12 @@
   pre-commitment exists), revocation never proves theft,
   `seq`/timestamps are author-asserted with no trusted time or
   transparency log, the reader's check is bounded to the loaded
-  feed's authors against one node (no banner is not proof a key is
-  active), and the frontend refuses non-safe-integer `seq` values
-  Python would accept.
+  feed's authors against one node, seeded from the bounded
+  per-browser memory of statements verified on earlier loads (no
+  banner is not proof a key is active; an evicted or cleared
+  memory can lose the banner again if no node answers — see the
+  offline item above), and the frontend refuses
+  non-safe-integer `seq` values Python would accept.
 - [x] Anti-spam, local half (adversarial review finding C1 — free
   identities plus gossip amplification meant one spammer could fill
   every volunteer's disk). Implemented 2026-12-15, local policy

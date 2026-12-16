@@ -152,6 +152,10 @@ author can pre-commit to a successor key while safe and later
 revoke or rotate, readers see a verified committed/uncommitted
 banner on posts from a retired key, and revocation is a warning,
 never a takedown (see [`docs/REVOCATION.md`](docs/REVOCATION.md)).
+Statements the reader has verified are remembered in a bounded
+local cache, so the banner survives a reload with no node
+reachable; the memory is per-browser, and no banner never proves
+a key is active.
 A public network-status page is implemented too: any node serves
 `GET /status` (copies per post, per encrypted envelope — envelope
 CIDs only — per author retract tombstone, per key

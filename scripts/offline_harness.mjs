@@ -11,9 +11,13 @@
  * merge rules, the count and byte caps, and a storage that throws —
  * for plain posts, for locked envelopes (ciphertext only: an
  * envelope carrying a key or a plaintext body is refused/dropped),
- * and for retract tombstones (exact six-field shape only: signature
+ * for retract tombstones (exact six-field shape only: signature
  * verification lives in App.tsx/lib/retract.ts, not in this cache
- * layer, so the fixtures here are shape-valid, not signed).
+ * layer, so the fixtures here are shape-valid, not signed), and
+ * for key-revocation statements (exact eight-field shape per kind,
+ * deduplicated by author+kind at the highest seq; verification
+ * lives in App.tsx/lib/revocation.ts, so these fixtures are
+ * shape-valid, not signed, too).
  * Prints one JSON summary line to stdout and exits non-zero on any
  * failure.
  */
@@ -31,31 +35,44 @@ const {
   OFFLINE_CACHE_KEY,
   ENCRYPTED_CACHE_KEY,
   RETRACT_CACHE_KEY,
+  REVOCATION_CACHE_KEY,
   CACHE_VERSION,
   MAX_CACHED_POSTS,
   MAX_CACHED_ENCRYPTED,
   MAX_CACHE_BYTES,
   MAX_CACHED_RETRACTS,
   MAX_RETRACT_CACHE_BYTES,
+  MAX_CACHED_REVOCATIONS,
+  MAX_REVOCATION_CACHE_BYTES,
   clearCachedEncryptedPosts,
   clearCachedPosts,
   clearCachedRetracts,
+  clearCachedRevocations,
   isValidEncryptedPost,
   isValidPost,
   isValidRetractStatementShape,
+  isValidRevocationStatementShape,
   loadCachedEncryptedPosts,
   loadCachedPosts,
   loadCachedRetracts,
+  loadCachedRevocations,
   mergeEncryptedPosts,
   mergePosts,
   mergeRetracts,
+  mergeRevocations,
+  preferKeyStatus,
   rememberCachedRetracts,
+  rememberCachedRevocations,
+  revocationStatementsForAuthor,
   saveCachedEncryptedPosts,
   saveCachedPosts,
   saveCachedRetracts,
+  saveCachedRevocations,
   trimEncryptedForCache,
   trimForCache,
   trimRetractsForCache,
+  trimRevocationsForCache,
+  verifiedRevocationsForAuthor,
 } = offline
 
 function fail(message, extra = {}) {
@@ -465,4 +482,356 @@ check(
 clearCachedRetracts(retractStorage)
 check(loadCachedRetracts(retractStorage) === null, 'clear removes the tombstone cache')
 
-console.log(JSON.stringify({ ok: true, checks: 13 }))
+
+// 14. Key-revocation statements: remembered verified commit/revoke
+// statements, exact eight-field shape per kind. The fixture
+// signature is filler — this layer never verifies it; App.tsx
+// re-verifies every cached statement (resolveKeyStatus) before
+// any banner shows, so a forged entry planted here shows nothing.
+function makeCommit(seq, createdAt = 1000, author = 'a'.repeat(64), ridSeed = seq) {
+  return {
+    version: 1,
+    author,
+    kind: 'commit',
+    seq,
+    created_at: createdAt,
+    successor_commit: 'c'.repeat(64),
+    rid: `cs1-rev-${ridSeed.toString(16).padStart(64, '0')}`,
+    signature: 'b'.repeat(128),
+  }
+}
+function makeRevoke(
+  seq,
+  createdAt = 2000,
+  author = 'a'.repeat(64),
+  successor = 'd'.repeat(64),
+  ridSeed = 1000 + seq,
+) {
+  return {
+    version: 1,
+    author,
+    kind: 'revoke',
+    seq,
+    created_at: createdAt,
+    successor,
+    rid: `cs1-rev-${ridSeed.toString(16).padStart(64, '0')}`,
+    signature: 'b'.repeat(128),
+  }
+}
+const revocationStorage = makeStorage()
+check(loadCachedRevocations(revocationStorage) === null, 'empty revocation storage loads null')
+const commit1 = makeCommit(1)
+const revoke2 = makeRevoke(2)
+const beforeRevocation = Date.now()
+check(
+  saveCachedRevocations(revocationStorage, [revoke2, commit1]) === true,
+  'revocation save returns true',
+)
+const loadedRevocations = loadCachedRevocations(revocationStorage)
+check(
+  loadedRevocations !== null && loadedRevocations.statements.length === 2,
+  'revocation round-trip keeps commit and revoke',
+)
+check(
+  loadedRevocations.statements[0].kind === 'revoke' &&
+    loadedRevocations.statements[1].kind === 'commit',
+  'revocation round-trip preserves most-recently-remembered order',
+)
+check(
+  loadedRevocations.savedAt >= beforeRevocation &&
+    loadedRevocations.savedAt <= Date.now(),
+  'revocation savedAt is now',
+)
+check(
+  revocationStorage._raw(OFFLINE_CACHE_KEY) === null &&
+    revocationStorage._raw(RETRACT_CACHE_KEY) === null &&
+    JSON.parse(revocationStorage._raw(REVOCATION_CACHE_KEY)).version ===
+      CACHE_VERSION,
+  'revocations live under their own versioned cache key',
+)
+check(isValidRevocationStatementShape(commit1) === true, 'valid commit shape passes')
+check(
+  isValidRevocationStatementShape(makeRevoke(2, 2000, 'a'.repeat(64), null)) === true,
+  'revoke with no successor passes validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, note: 'extra' }) === false,
+  'revocation carrying an extra field is refused',
+)
+check(
+  isValidRevocationStatementShape({ ...commit1, successor: 'd'.repeat(64) }) === false,
+  'commit carrying a successor is refused',
+)
+check(
+  isValidRevocationStatementShape({
+    ...revoke2,
+    successor_commit: 'c'.repeat(64),
+  }) === false,
+  'revoke carrying a successor_commit is refused',
+)
+const { seq: _droppedSeq, ...missingSeq } = revoke2
+check(
+  isValidRevocationStatementShape(missingSeq) === false,
+  'revocation missing a field is refused',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, seq: '2' }) === false,
+  'mistyped seq fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, seq: 0 }) === false,
+  'seq below 1 fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, seq: 1.5 }) === false,
+  'non-integer seq fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, author: 'A'.repeat(64) }) === false,
+  'non-canonical author fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({
+    ...revoke2,
+    successor: revoke2.author,
+  }) === false,
+  'successor equal to the author fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, successor: 'D'.repeat(64) }) === false,
+  'non-canonical successor fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({ ...commit1, successor_commit: 'xyz' }) === false,
+  'non-canonical successor_commit fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape({
+    ...revoke2,
+    rid: `cs1-ret-${'0'.repeat(64)}`,
+  }) === false,
+  'retract RID fails revocation validation',
+)
+check(
+  isValidRevocationStatementShape(
+    makeRevoke(2, Math.floor(Date.now() / 1000) + 86_401),
+  ) === false,
+  'far-future revocation fails validation',
+)
+check(
+  isValidRevocationStatementShape({ ...revoke2, kind: 'unrevoke' }) === false,
+  'unknown revocation kind is refused',
+)
+// An extra field attached to the object must never reach disk:
+// dropped on save, refused on load — same rule as tombstones.
+const poisonedRevocation = { ...revoke2, note: 'do-not-store-this' }
+saveCachedRevocations(revocationStorage, [poisonedRevocation])
+check(
+  !revocationStorage._raw(REVOCATION_CACHE_KEY).includes('do-not-store'),
+  'revocation save drops extra fields instead of writing them to disk',
+)
+revocationStorage._setRaw(
+  REVOCATION_CACHE_KEY,
+  JSON.stringify({
+    version: CACHE_VERSION,
+    savedAt: Date.now(),
+    statements: [poisonedRevocation],
+  }),
+)
+check(
+  loadCachedRevocations(revocationStorage) === null,
+  'cached extra-field revocation loads null',
+)
+// A hand-edited cache deduplicates by author+kind on load: the
+// highest seq wins, and an equal seq keeps the first entry.
+revocationStorage._setRaw(
+  REVOCATION_CACHE_KEY,
+  JSON.stringify({
+    version: CACHE_VERSION,
+    savedAt: Date.now(),
+    statements: [makeRevoke(1), makeRevoke(3)],
+  }),
+)
+const dedupedLoad = loadCachedRevocations(revocationStorage)
+check(
+  dedupedLoad !== null &&
+    dedupedLoad.statements.length === 1 &&
+    dedupedLoad.statements[0].seq === 3,
+  'hand-edited revocation cache loads deduplicated at the highest seq',
+)
+// Merge: union survives across authors and kinds; within an
+// author+kind slot the highest seq wins, an equal seq keeps the
+// already-remembered statement (first-seen locally), and a
+// lower-seq replay never downgrades — so a stale node cannot
+// take a remembered banner away or swap its successor.
+check(
+  mergeRevocations([commit1], [revoke2]).length === 2,
+  'commit and revoke for one author are both kept',
+)
+check(
+  mergeRevocations([revoke2], [makeRevoke(2, 2000, 'e'.repeat(64))]).length === 2,
+  'revocations for different authors are both kept',
+)
+const upgraded = mergeRevocations([makeRevoke(1)], [makeRevoke(3)])
+check(
+  upgraded.length === 1 && upgraded[0].seq === 3,
+  'higher-seq revocation replaces the remembered one',
+)
+const equalSeq = mergeRevocations(
+  [makeRevoke(2, 2000, 'a'.repeat(64), 'd'.repeat(64), 2001)],
+  [makeRevoke(2, 3000, 'a'.repeat(64), 'e'.repeat(64), 2002)],
+)
+check(
+  equalSeq.length === 1 && equalSeq[0].successor === 'd'.repeat(64),
+  'equal-seq revocation keeps the first-seen statement',
+)
+const replayed = mergeRevocations([makeRevoke(3)], [makeRevoke(1)])
+check(
+  replayed.length === 1 && replayed[0].seq === 3,
+  'lower-seq replay never downgrades the remembered revocation',
+)
+check(
+  mergeRevocations([revoke2], [{ ...makeRevoke(9), note: 'junk' }])[0].seq === 2,
+  'shape-invalid fresh revocation is ignored by the merge',
+)
+// A slot the fresh side touches becomes most-recently-remembered
+// even when the fresh statement does not replace the remembered
+// one: the author is on screen now, so that banner is the one
+// worth keeping past the eviction bound.
+const touched = mergeRevocations(
+  [makeRevoke(2, 2000, 'e'.repeat(64)), revoke2],
+  [makeRevoke(1)],
+)
+check(
+  touched[0].author === revoke2.author && touched[0].seq === 2,
+  'touched revocation slot becomes most-recently-remembered',
+)
+check(
+  revocationStatementsForAuthor([commit1, revoke2, makeRevoke(2, 2000, 'e'.repeat(64))], 'a'.repeat(64))
+    .length === 2,
+  'remembered statements filter to one author',
+)
+// Only statements for this author that pass full verification may
+// be remembered: a stranger's statement and unverified junk from
+// a lying node are dropped before the cache ever sees them. The
+// fake verifier stands in for verifyRevocationStatement.
+const verifiedOnly = await verifiedRevocationsForAuthor(
+  [
+    revoke2,
+    makeRevoke(2, 2000, 'e'.repeat(64)),
+    { ...makeCommit(1), signature: 'f'.repeat(128) },
+    null,
+    { author: 'a'.repeat(64) },
+  ],
+  'a'.repeat(64),
+  async (statement) => statement.signature === 'b'.repeat(128),
+)
+check(
+  verifiedOnly.length === 1 && verifiedOnly[0].rid === revoke2.rid,
+  'only verified statements for the author may be remembered',
+)
+// A shown status is never downgraded by a later weaker
+// resolution; terminal states yield only to a higher-seq revoke
+// or a committed upgrade at the same seq.
+const status = (state, seq, committed = false, successor = 'd'.repeat(64)) => ({
+  author: 'a'.repeat(64),
+  state,
+  successor: state === 'rotated' ? successor : null,
+  committed,
+  seq,
+  successor_commit: null,
+})
+check(
+  preferKeyStatus(status('revoked', 2), status('active', null)).state === 'revoked',
+  'active status never replaces a remembered revocation',
+)
+check(
+  preferKeyStatus(status('rotated', 2), status('committed', 5)).state === 'rotated',
+  'commitment never replaces a remembered rotation',
+)
+check(
+  preferKeyStatus(status('rotated', 2), status('revoked', 3)).state === 'revoked',
+  'higher-seq revoke replaces a remembered rotation',
+)
+check(
+  preferKeyStatus(
+    status('rotated', 2, false, 'd'.repeat(64)),
+    status('rotated', 2, false, 'e'.repeat(64)),
+  ).successor === 'd'.repeat(64),
+  'equal-seq equivocation keeps the first-seen successor',
+)
+check(
+  preferKeyStatus(status('rotated', 2), status('rotated', 2, true)).committed === true,
+  'late pre-commitment upgrades a rotation to committed',
+)
+check(
+  preferKeyStatus(status('committed', 5), status('revoked', 3)).state === 'revoked',
+  'revoke replaces a commitment even at a lower seq',
+)
+check(
+  preferKeyStatus(status('committed', 1), status('committed', 2)).seq === 2 &&
+    preferKeyStatus(status('committed', 2), status('committed', 1)).seq === 2,
+  'newer commitment replaces, older commitment does not',
+)
+// Caps: most-recently-remembered 500 of 600 survive (input order
+// is most-recent first), within the byte budget (the count cap
+// binds first for fixed-size v1 statements; the byte cap is the
+// backstop).
+const manyRevocations = Array.from({ length: 600 }, (_, i) =>
+  makeRevoke(1, 1000, i.toString(16).padStart(64, '0'), null, 5000 + i),
+)
+const trimmedRevocations = trimRevocationsForCache(manyRevocations)
+check(
+  trimmedRevocations.length === MAX_CACHED_REVOCATIONS,
+  'revocation count cap keeps 500',
+)
+check(
+  trimmedRevocations[0].author === manyRevocations[0].author &&
+    trimmedRevocations[trimmedRevocations.length - 1].author ===
+      manyRevocations[MAX_CACHED_REVOCATIONS - 1].author,
+  'revocation count cap evicts the least-recently-remembered',
+)
+check(
+  JSON.stringify(trimmedRevocations).length <= MAX_REVOCATION_CACHE_BYTES,
+  'revocation payload stays within the byte budget',
+)
+revocationStorage._setRaw(REVOCATION_CACHE_KEY, '{not json')
+check(loadCachedRevocations(revocationStorage) === null, 'corrupt revocation cache loads null')
+check(
+  revocationStorage._raw(REVOCATION_CACHE_KEY) === null,
+  'corrupt revocation entry is deleted',
+)
+check(
+  saveCachedRevocations(makeFailingStorage(), [revoke2]) === false,
+  'failing storage: revocation save returns false',
+)
+check(
+  loadCachedRevocations(makeFailingStorage()) === null,
+  'failing storage: revocation load returns null',
+)
+// Remembering merges into what is already cached; remembering
+// nothing, a lower seq, or an equal seq never loses or swaps the
+// remembered statement.
+saveCachedRevocations(revocationStorage, [revoke2])
+check(
+  rememberCachedRevocations(revocationStorage, [commit1]) === true &&
+    loadCachedRevocations(revocationStorage).statements.length === 2,
+  'remembering a revocation merges with the cached ones',
+)
+check(
+  rememberCachedRevocations(revocationStorage, []) === true &&
+    loadCachedRevocations(revocationStorage).statements.length === 2,
+  'remembering nothing keeps the revocation cache',
+)
+check(
+  rememberCachedRevocations(revocationStorage, [makeRevoke(1)]) === true &&
+    revocationStatementsForAuthor(
+      loadCachedRevocations(revocationStorage).statements,
+      'a'.repeat(64),
+    ).find((statement) => statement.kind === 'revoke').seq === 2,
+  'remembering a lower-seq replay does not downgrade the cache',
+)
+clearCachedRevocations(revocationStorage)
+check(loadCachedRevocations(revocationStorage) === null, 'clear removes the revocation cache')
+
+console.log(JSON.stringify({ ok: true, checks: 14 }))

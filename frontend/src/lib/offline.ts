@@ -37,6 +37,17 @@
  * in App.tsx via statementRetractsPost (lib/retract.ts), so a forged
  * or stranger-signed entry planted in this cache hides nothing.
  *
+ * Verified key-revocation/rotation statements persist the same way,
+ * under their own key, so a revoked or rotated key whose banner
+ * this browser already verified keeps its banner after a reload
+ * with no node reachable (cached posts and envelopes still render
+ * from cache), a failed or empty revocation fetch, or a node that
+ * has not seen the newest statement yet. Shape only again: App.tsx
+ * re-verifies every remembered statement (resolveKeyStatus in
+ * lib/revocation.ts) before any banner shows, so a forged or
+ * stranger-signed entry planted here shows nothing — and no banner
+ * still never proves a key is active.
+ *
  * The functions take a Storage-like object instead of touching
  * localStorage directly, so they are unit-testable in Node — see
  * scripts/offline_harness.mjs (run by scripts/offline_check.py).
@@ -48,10 +59,12 @@ import type { EncryptedPost } from './encrypted'
 // Node harness still loads this module with no runtime dependency
 // (retract.ts itself imports ./crypto.js and tweetnacl).
 import type { RetractStatement } from './retract'
+import type { KeyStatus, RevocationStatement } from './revocation'
 
 export const OFFLINE_CACHE_KEY = 'cypherstack.posts.cache'
 export const ENCRYPTED_CACHE_KEY = 'cypherstack.encrypted.cache'
 export const RETRACT_CACHE_KEY = 'cypherstack.retracts.cache'
+export const REVOCATION_CACHE_KEY = 'cypherstack.revocations.cache'
 export const CACHE_VERSION = 1
 /** Newest 200 posts at most — a feed, not an archive. */
 export const MAX_CACHED_POSTS = 200
@@ -72,6 +85,21 @@ export const MAX_CACHED_RETRACTS = 1000
  *  share rather than a third full one. The count cap binds first
  *  for honest statements; this byte cap is the backstop. */
 export const MAX_RETRACT_CACHE_BYTES = 524_288
+/** Newest-remembered 500 revocation statements at most — at most
+ *  two per author (the newest commit and the newest revoke, the
+ *  same slots a node keeps), so this remembers 250 authors' key
+ *  status, far more than the 200-post / 100-envelope caches can
+ *  show at once. A statement is ~430 bytes of JSON, so 500 of them
+ *  is ~215 KiB. */
+export const MAX_CACHED_REVOCATIONS = 500
+/** About 256 KiB of JSON for revocation statements: the post and
+ *  envelope caches already budget ~1 MiB each and the tombstone
+ *  cache ~512 KiB against a typical 5 MiB per-origin quota that
+ *  also holds the identity, follows/blocks and the first-seen
+ *  record, so this cache takes a quarter share. The count cap
+ *  binds first for honest statements; this byte cap is the
+ *  backstop. */
+export const MAX_REVOCATION_CACHE_BYTES = 262_144
 
 /** Minimal storage surface, so tests can pass a fake. */
 export interface StorageLike {
@@ -94,6 +122,13 @@ export interface CachedEncryptedPosts {
 
 export interface CachedRetracts {
   statements: RetractStatement[]
+  /** Unix timestamp in milliseconds, when the cache was saved. */
+  savedAt: number
+}
+
+export interface CachedRevocations {
+  /** Most-recently-remembered first (see mergeRevocations). */
+  statements: RevocationStatement[]
   /** Unix timestamp in milliseconds, when the cache was saved. */
   savedAt: number
 }
@@ -658,6 +693,390 @@ export function rememberCachedRetracts(
 export function clearCachedRetracts(storage: StorageLike): void {
   try {
     storage.removeItem(RETRACT_CACHE_KEY)
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Key revocation/rotation: verified statements this browser remembers
+// ---------------------------------------------------------------------------
+
+const COMMIT_FIELDS = [
+  'version', 'author', 'kind', 'seq', 'created_at',
+  'successor_commit', 'rid', 'signature',
+] as const
+const REVOKE_FIELDS = [
+  'version', 'author', 'kind', 'seq', 'created_at',
+  'successor', 'rid', 'signature',
+] as const
+
+/**
+ * A stored revocation statement must have exactly the eight fields
+ * its kind carries — a commit carrying a `successor`, or a revoke
+ * carrying a `successor_commit`, is a different document — each in
+ * canonical form, mirroring the strict-form rules of
+ * lib/revocation.ts. This is a shape check only, deliberately: it
+ * does not recompute the RID hash, check the signature, or check
+ * that a commitment is not to the author key itself (that needs
+ * the hash). Full verification (verifyRevocationStatement /
+ * resolveKeyStatus in lib/revocation.ts) runs in App.tsx on every
+ * use, so an entry that passes here but is forged or
+ * stranger-signed shows no banner. The timestamp window mirrors
+ * lib/crypto.ts isSaneTimestamp (not imported: this module stays
+ * dependency-free for its Node harness), and `seq` must be a safe
+ * integer, as in lib/revocation.ts.
+ */
+export function isValidRevocationStatementShape(
+  value: unknown,
+): value is RevocationStatement {
+  if (!isRecord(value)) return false
+  if (value.kind !== 'commit' && value.kind !== 'revoke') return false
+  const fields = value.kind === 'commit' ? COMMIT_FIELDS : REVOKE_FIELDS
+  const keys = Object.keys(value)
+  if (
+    keys.length !== fields.length ||
+    !fields.every((field) =>
+      Object.prototype.hasOwnProperty.call(value, field),
+    )
+  ) {
+    return false
+  }
+  if (
+    value.version !== 1 ||
+    typeof value.author !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(value.author) ||
+    typeof value.seq !== 'number' ||
+    !Number.isSafeInteger(value.seq) ||
+    value.seq < 1 ||
+    typeof value.created_at !== 'number' ||
+    !Number.isSafeInteger(value.created_at) ||
+    value.created_at < 0 ||
+    value.created_at > Math.floor(Date.now() / 1000) + 86_400 ||
+    typeof value.rid !== 'string' ||
+    !/^cs1-rev-[0-9a-f]{64}$/.test(value.rid) ||
+    typeof value.signature !== 'string' ||
+    !/^[0-9a-f]{128}$/.test(value.signature)
+  ) {
+    return false
+  }
+  if (value.kind === 'commit') {
+    return (
+      typeof value.successor_commit === 'string' &&
+      /^[0-9a-f]{64}$/.test(value.successor_commit)
+    )
+  }
+  return (
+    value.successor === null ||
+    (typeof value.successor === 'string' &&
+      /^[0-9a-f]{64}$/.test(value.successor) &&
+      // Rotating to yourself revokes nothing (lib/revocation.ts).
+      value.successor !== value.author)
+  )
+}
+
+/** Keep only the signed statement fields, in canonical order. */
+function sanitiseRevocationStatement(
+  statement: RevocationStatement,
+): RevocationStatement {
+  const base = {
+    version: statement.version,
+    author: statement.author,
+    seq: statement.seq,
+    created_at: statement.created_at,
+    rid: statement.rid,
+    signature: statement.signature,
+  }
+  return statement.kind === 'commit'
+    ? {
+        version: base.version,
+        author: base.author,
+        kind: 'commit',
+        seq: base.seq,
+        created_at: base.created_at,
+        successor_commit: statement.successor_commit,
+        rid: base.rid,
+        signature: base.signature,
+      }
+    : {
+        version: base.version,
+        author: base.author,
+        kind: 'revoke',
+        seq: base.seq,
+        created_at: base.created_at,
+        successor: statement.successor,
+        rid: base.rid,
+        signature: base.signature,
+      }
+}
+
+/** The cache slot a statement occupies: one commit and one revoke
+ *  per author, the same slots a node keeps. */
+function revocationSlot(statement: RevocationStatement): string {
+  return `${statement.author}\n${statement.kind}`
+}
+
+/**
+ * Keep statements within the count and byte budgets, evicting the
+ * least-recently-remembered first. The input is in
+ * most-recently-remembered-first order (the order mergeRevocations
+ * produces and the cache stores) and that order is preserved:
+ * recency here is when this browser last saw the author's
+ * statements verified, not the author-asserted `created_at`, so a
+ * statement signed long ago but verified on screen today is not
+ * evicted ahead of one nobody has looked at since. Entries that
+ * fail the shape check are dropped outright and survivors are
+ * rebuilt from the eight signed fields only, so a save can never
+ * write an extra field some caller attached. Duplicates collapse
+ * by author+kind keeping the highest `seq`; an equal `seq` never
+ * replaces the statement that came first in the input — first-seen
+ * locally wins, mirroring node semantics, so a replayed or
+ * equivocating equal-seq statement cannot swap the remembered
+ * successor.
+ */
+export function trimRevocationsForCache(
+  statements: RevocationStatement[],
+): RevocationStatement[] {
+  const bySlot = new Map<string, RevocationStatement>()
+  const order: string[] = []
+  for (const statement of statements) {
+    if (!isValidRevocationStatementShape(statement)) continue
+    const clean = sanitiseRevocationStatement(statement)
+    const slot = revocationSlot(clean)
+    const existing = bySlot.get(slot)
+    if (existing === undefined) {
+      bySlot.set(slot, clean)
+      order.push(slot)
+    } else if (clean.seq > existing.seq) {
+      bySlot.set(slot, clean)
+    }
+    // Equal or lower seq: the already-remembered statement stands.
+  }
+  const sorted = order
+    .map((slot) => bySlot.get(slot) as RevocationStatement)
+    .slice(0, MAX_CACHED_REVOCATIONS)
+  while (
+    sorted.length > 0 &&
+    JSON.stringify(sorted).length > MAX_REVOCATION_CACHE_BYTES
+  ) {
+    sorted.pop()
+  }
+  return sorted
+}
+
+/**
+ * Merge freshly verified statements into the cached ones. The
+ * union survives (a node that has not seen the newest statement,
+ * or no longer lists one, does not un-revoke the key here),
+ * deduplicated by author+kind: the highest `seq` wins, an equal
+ * `seq` keeps the already-remembered statement, and a lower-seq
+ * replay never downgrades — so resolving status from this merged
+ * set cannot lose a banner to a stale node. A slot the fresh side
+ * touches becomes most-recently-remembered even when its statement
+ * does not replace the remembered one (the author is on screen
+ * now; that is exactly the banner worth keeping), and untouched
+ * cached slots keep their stored order behind it. Bounded by
+ * trimRevocationsForCache.
+ *
+ * Callers must pass only statements that actually verified for
+ * their author (see verifiedRevocationsForAuthor): this layer is
+ * shape-only and would happily remember well-shaped junk, which
+ * would then show nothing on re-verification but could evict a
+ * real remembered statement.
+ */
+export function mergeRevocations(
+  cached: RevocationStatement[],
+  fresh: RevocationStatement[],
+): RevocationStatement[] {
+  const bySlot = new Map<string, RevocationStatement>()
+  const order: string[] = []
+  for (const statement of trimRevocationsForCache(cached)) {
+    const slot = revocationSlot(statement)
+    bySlot.set(slot, statement)
+    order.push(slot)
+  }
+  for (const statement of fresh) {
+    if (!isValidRevocationStatementShape(statement)) continue
+    const clean = sanitiseRevocationStatement(statement)
+    const slot = revocationSlot(clean)
+    const existing = bySlot.get(slot)
+    if (existing === undefined || clean.seq > existing.seq) {
+      bySlot.set(slot, clean)
+    }
+    // Most-recently-remembered first: move the touched slot to the
+    // front, whether or not its statement replaced the old one.
+    const at = order.indexOf(slot)
+    if (at !== -1) order.splice(at, 1)
+    order.unshift(slot)
+  }
+  return trimRevocationsForCache(
+    order.map((slot) => bySlot.get(slot) as RevocationStatement),
+  )
+}
+
+/** The remembered statements for one author (at most the newest
+ *  commit and the newest revoke), for seeding that author's key
+ *  status before — or without — any node answer. Shape-valid is
+ *  not verified: callers must still resolve via resolveKeyStatus
+ *  before showing a banner. */
+export function revocationStatementsForAuthor(
+  statements: RevocationStatement[],
+  author: string,
+): RevocationStatement[] {
+  return statements.filter((statement) => statement.author === author)
+}
+
+/**
+ * The statements from a node answer that may be remembered and
+ * resolved from: only ones belonging to `author` that pass the
+ * caller's full verification (verifyRevocationStatement in
+ * App.tsx — injected here so this module stays dependency-free
+ * for its Node harness). A statement for a different author is
+ * dropped even if it would verify for that author, and unverified
+ * node-supplied junk is never cached.
+ */
+export async function verifiedRevocationsForAuthor(
+  statements: readonly RevocationStatement[],
+  author: string,
+  verify: (statement: RevocationStatement) => Promise<boolean>,
+): Promise<RevocationStatement[]> {
+  const verified: RevocationStatement[] = []
+  for (const statement of statements) {
+    if (!statement || typeof statement !== 'object') continue
+    if (statement.author !== author) continue
+    if (await verify(statement)) verified.push(statement)
+  }
+  return verified
+}
+
+/**
+ * Which of two resolved statuses for the same author the reader
+ * keeps, so a status already shown can never be downgraded by a
+ * later, weaker resolution (a stale node answer, an emptied or
+ * evicted cache, an overlapping feed load finishing out of
+ * order). A revoked/rotated status is terminal: nothing
+ * non-terminal replaces it, a higher-seq revoke does, and an
+ * equal-seq one only when it upgrades the rotation to committed
+ * (a late-arriving pre-commitment) — an equal-seq equivocation
+ * keeps the first-seen successor. A committed status yields to a
+ * terminal one at any seq (a revoke need not out-seq an earlier
+ * commitment to retire the key) or to a higher-seq commitment.
+ * An active status (no verified statement) replaces nothing that
+ * a statement decided: no banner never proves a key is active.
+ */
+export function preferKeyStatus(
+  previous: KeyStatus | undefined,
+  next: KeyStatus,
+): KeyStatus {
+  if (previous === undefined) return next
+  const terminal = (status: KeyStatus): boolean =>
+    status.state === 'revoked' || status.state === 'rotated'
+  if (terminal(previous)) {
+    if (!terminal(next)) return previous
+    if ((next.seq ?? 0) > (previous.seq ?? 0)) return next
+    if (
+      next.seq === previous.seq &&
+      next.committed &&
+      !previous.committed &&
+      next.successor === previous.successor
+    ) {
+      return next
+    }
+    return previous
+  }
+  if (terminal(next)) return next
+  if (next.state === 'committed') {
+    if (previous.state !== 'committed') return next
+    return (next.seq ?? 0) > (previous.seq ?? 0) ? next : previous
+  }
+  return previous
+}
+
+/** Save revocation statements to the cache. Returns false (never
+ *  throws) on failure. Input is most-recently-remembered first,
+ *  as mergeRevocations produces. */
+export function saveCachedRevocations(
+  storage: StorageLike,
+  statements: RevocationStatement[],
+): boolean {
+  try {
+    const payload = JSON.stringify({
+      version: CACHE_VERSION,
+      savedAt: Date.now(),
+      statements: trimRevocationsForCache(statements),
+    })
+    storage.setItem(REVOCATION_CACHE_KEY, payload)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Load the revocation cache, or null when there is none, it is
+ * corrupt, it was written by an older format, or it holds no
+ * valid-shaped statement. A corrupt entry is deleted, as with the
+ * other caches. Shape-valid is not verified: callers must still
+ * resolve via resolveKeyStatus before showing any banner.
+ */
+export function loadCachedRevocations(
+  storage: StorageLike,
+): CachedRevocations | null {
+  let raw: string | null
+  try {
+    raw = storage.getItem(REVOCATION_CACHE_KEY)
+  } catch {
+    return null
+  }
+  if (raw === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    try {
+      storage.removeItem(REVOCATION_CACHE_KEY)
+    } catch {
+      /* best effort */
+    }
+    return null
+  }
+  if (!isRecord(parsed) || parsed.version !== CACHE_VERSION) return null
+  if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.statements)) {
+    return null
+  }
+  const statements = parsed.statements.filter(
+    isValidRevocationStatementShape,
+  )
+  if (statements.length === 0) return null
+  // Trimming deduplicates by author+kind and re-applies the caps,
+  // so a hand-edited cache cannot exceed the bounds; the stored
+  // most-recently-remembered order is preserved.
+  const bounded = trimRevocationsForCache(statements)
+  if (bounded.length === 0) return null
+  return { statements: bounded, savedAt: parsed.savedAt }
+}
+
+/**
+ * Remember newly verified statements alongside the ones already
+ * cached: load, merge, save. Returns false (never throws) when
+ * the save fails — the reader then simply re-learns the statement
+ * from a node next time one answers, exactly as before this
+ * cache. Only verified statements may be passed (see
+ * mergeRevocations).
+ */
+export function rememberCachedRevocations(
+  storage: StorageLike,
+  fresh: RevocationStatement[],
+): boolean {
+  if (fresh.length === 0) return true
+  const cached = loadCachedRevocations(storage)?.statements ?? []
+  return saveCachedRevocations(storage, mergeRevocations(cached, fresh))
+}
+
+/** Delete the revocation cache. */
+export function clearCachedRevocations(storage: StorageLike): void {
+  try {
+    storage.removeItem(REVOCATION_CACHE_KEY)
   } catch {
     /* best effort */
   }

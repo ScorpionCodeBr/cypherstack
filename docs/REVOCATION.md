@@ -164,7 +164,24 @@ against the Python library):
   (bounded, best-effort, never blocking the feed) and resolves each
   key's status in the browser from the verified statements — the
   node's own resolved `status` is deliberately not trusted; a node
-  is a witness, not an authority. Posts (plain and locked) by a
+  is a witness, not an authority. Statements that verify here are
+  remembered in a bounded local cache
+  (`cypherstack.revocations.cache`, most-recently-remembered 500
+  statements / ~256 KiB, exact eight-field shape per kind,
+  deduplicated by author+kind at the highest `seq` — an equal
+  `seq` keeps the first-seen statement and a lower-seq replay
+  never downgrades, mirroring node semantics; see
+  `docs/MOBILE_AND_OFFLINE.md`). On a later load the remembered
+  statements seed each on-screen author's status — re-verified
+  before any banner shows, so a forged or stranger-signed entry
+  planted in the cache shows nothing — including authors who
+  appear only from the offline post/envelope caches, before or
+  without any node answer. A live answer is resolved from the
+  remembered+fresh merged set, so a failed or empty fetch erases
+  nothing and a node that has not seen the newest statement
+  cannot downgrade a remembered newer one; only statements that
+  verify for that author are ever remembered, never unverified
+  node-supplied junk. Posts (plain and locked) by a
   revoked or rotated key carry a banner: retired vs rotated,
   committed vs uncommitted with the honest wording above, the
   successor pseudonym and full key, and a button to follow the
@@ -176,7 +193,10 @@ against the Python library):
   pre-commitment for a successor public key, or revoke/rotate the
   current key (two-step confirm, since a revoke is terminal), with
   an explicit sequence number and warnings to back up the successor
-  first and to paste only its public key. The successor identity
+  first and to paste only its public key. Your own commitment or
+  revoke is remembered in the local cache only through the
+  read-back after a node accepts it, never merely because it was
+  signed locally. The successor identity
   itself is still generated and backed up by the author — the
   frontend does not generate or store it; after rotating, the
   author imports it in the Identity tab and publishes under it.
@@ -230,10 +250,19 @@ against the Python library):
   backup is then lost rotates readers to a dead identity.
 - **Frontend coverage is feed-bounded.** The reader checks the
   authors whose posts it has loaded (at most 50 distinct keys per
-  load) against the one node it is talking to. No banner therefore
-  means "no statement seen here", never "this key is active": a
-  node that has not received the statement, or an author outside
-  the loaded feed, shows nothing. The writer's sequence number is
+  load, plus your own key) against the one node it is talking to,
+  seeded from the statements this browser verified on earlier
+  loads. That memory is per-browser and bounded: a banner verified
+  on your laptop is not remembered on your phone, clearing site
+  data forgets it, and a statement evicted past the
+  500-statement cap can lose its banner again if no node answers
+  (or the answering node has not seen the statement). The cache
+  is shape-only and every remembered statement is re-verified
+  before display, so it can preserve a banner but never invent
+  one. No banner therefore still means "no statement seen here",
+  never "this key is active": a node that has not received the
+  statement, an author outside the loaded feed, or a forgotten
+  memory shows nothing. The writer's sequence number is
   entered by hand (the current status on the node is shown as a
   hint when known); a reused or lower `seq` is refused by the node
   rather than silently replacing a newer statement.

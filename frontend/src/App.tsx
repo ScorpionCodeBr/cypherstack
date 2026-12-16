@@ -21,10 +21,16 @@ import {
   loadCachedEncryptedPosts,
   loadCachedPosts,
   loadCachedRetracts,
+  loadCachedRevocations,
   mergeEncryptedPosts,
+  mergeRevocations,
+  preferKeyStatus,
   rememberCachedRetracts,
+  rememberCachedRevocations,
+  revocationStatementsForAuthor,
   saveCachedEncryptedPosts,
   saveCachedPosts,
+  verifiedRevocationsForAuthor,
 } from './lib/offline'
 import {
   loadFirstSeen,
@@ -55,7 +61,9 @@ import {
   createCommitStatement,
   createRevokeStatement,
   resolveKeyStatus,
+  verifyRevocationStatement,
   type KeyStatus,
+  type RevocationStatement,
 } from './lib/revocation'
 import {
   createRetractStatement,
@@ -126,6 +134,52 @@ async function withoutRetracted<T extends { cid: string; author: string }>(
   return { visible, hidden }
 }
 
+// Key status from the statements this browser already verified on
+// an earlier load and remembered in the revocation cache. Every
+// remembered statement is re-verified here (resolveKeyStatus
+// verifies each one), so a forged or stranger-signed entry planted
+// in the cache resolves to nothing — and a null result (nothing
+// remembered, or nothing that verifies) is never shown as proof
+// the key is active.
+async function rememberedKeyStatus(
+  author: string,
+  remembered: RevocationStatement[],
+): Promise<KeyStatus | null> {
+  const own = revocationStatementsForAuthor(remembered, author)
+  if (own.length === 0) return null
+  const status = await resolveKeyStatus(own, author)
+  return status.seq === null ? null : status
+}
+
+// Learn from a node's answer for one author: only statements that
+// belong to this author and verify here are remembered in the
+// revocation cache (never unverified node-supplied junk), and the
+// status is resolved from the remembered+fresh merged set — so a
+// node that has not seen the newest statement cannot downgrade a
+// remembered newer one, and an equal-seq replay cannot swap the
+// remembered successor. Null when the answer held nothing that
+// verifies for this author; the caller then keeps whatever status
+// it already had.
+async function learnedKeyStatus(
+  author: string,
+  statements: RevocationStatement[],
+  remembered: RevocationStatement[],
+): Promise<KeyStatus | null> {
+  const verified = await verifiedRevocationsForAuthor(
+    statements,
+    author,
+    verifyRevocationStatement,
+  )
+  if (verified.length === 0) return null
+  rememberCachedRevocations(localStorage, verified)
+  const merged = mergeRevocations(remembered, verified)
+  const status = await resolveKeyStatus(
+    revocationStatementsForAuthor(merged, author),
+    author,
+  )
+  return status.seq === null ? null : status
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('read')
   const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity())
@@ -158,7 +212,11 @@ export default function App() {
   // Revocation status per author key, resolved in this browser from
   // the signed statements themselves (never from the node's own
   // resolved status — a node is a witness, not an authority).
-  // Authors with no statement on the node are simply absent.
+  // Statements verified on earlier loads are remembered in the
+  // revocation cache and seed this map, so a banner survives a
+  // reload with no node reachable; authors with no verified
+  // statement seen here are simply absent, which is not proof
+  // their key is active.
   const [keyStatuses, setKeyStatuses] = useState<Map<string, KeyStatus>>(new Map())
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
   const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
@@ -305,6 +363,27 @@ export default function App() {
     // the initial cache snapshot this purge exists for.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Merge resolved statuses into the map without ever downgrading
+  // one already shown (preferKeyStatus): a stale node answer, an
+  // emptied cache, or an overlapping load finishing out of order
+  // must not take a banner away.
+  const applyKeyStatuses = useCallback(
+    (entries: Iterable<readonly [string, KeyStatus]>) => {
+      setKeyStatuses((prev) => {
+        let next = prev
+        for (const [author, status] of entries) {
+          const chosen = preferKeyStatus(next.get(author), status)
+          if (chosen !== next.get(author)) {
+            if (next === prev) next = new Map(prev)
+            next.set(author, chosen)
+          }
+        }
+        return next
+      })
+    },
+    [],
+  )
 
   const loadPosts = useCallback(async () => {
     const client = new NodeClient(nodeUrl)
@@ -530,13 +609,19 @@ export default function App() {
     }
   }, [encryptedPosts])
 
-  // When the feed loads, ask the node for revocation statements for
-  // the distinct authors on screen (bounded, best-effort) and
-  // resolve each key's status here, from the verified statements.
-  // Failures are ignored — the node may not know, or may not answer
-  // at all — and never block the feed: no banner is shown for a key
-  // whose status could not be checked, which is not proof the key
-  // is active. Keyed on the posts, not the node URL, so typing a
+  // Key status for the distinct authors on screen (plus your own
+  // key, so the Write tab keeps showing its remembered status),
+  // bounded and best-effort, never blocking the feed. First seed
+  // from the revocation cache — statements this browser verified
+  // on earlier loads, re-verified now — so authors who appear only
+  // from the offline post/envelope caches keep their banner
+  // before, and without, any node answer. Then ask the node:
+  // verified statements join the cache and the status resolves
+  // from the remembered+fresh merged set, so a failed or empty
+  // fetch erases nothing and a node that has not seen the newest
+  // statement cannot downgrade a remembered newer one. No banner
+  // means no verified statement seen here, never proof the key is
+  // active. Keyed on the posts, not the node URL, so typing a
   // node address does not refetch per keystroke; a refresh reloads
   // the posts and this runs again against the new node.
   useEffect(() => {
@@ -545,33 +630,53 @@ export default function App() {
       const authors = [
         ...new Set([...posts, ...encryptedPosts].map((p) => p.author)),
       ].slice(0, 50)
+      if (identity && !authors.includes(identity.publicKeyHex)) {
+        authors.push(identity.publicKeyHex)
+      }
       if (authors.length === 0) return
+      const remembered =
+        loadCachedRevocations(localStorage)?.statements ?? []
+      const seeded = await Promise.all(
+        authors.map(async (author) => {
+          const status = await rememberedKeyStatus(author, remembered)
+          return status ? ([author, status] as const) : null
+        }),
+      )
+      if (cancelled) return
+      applyKeyStatuses(
+        seeded.filter(
+          (entry): entry is readonly [string, KeyStatus] => entry !== null,
+        ),
+      )
       const client = new NodeClient(nodeUrl)
       const entries = await Promise.all(
         authors.map(async (author) => {
           try {
             const statements = await client.fetchRevocation(author)
             if (!statements || statements.length === 0) return null
-            return [author, await resolveKeyStatus(statements, author)] as const
+            const status = await learnedKeyStatus(
+              author,
+              statements,
+              remembered,
+            )
+            return status ? ([author, status] as const) : null
           } catch {
             return null
           }
         }),
       )
       if (cancelled) return
-      setKeyStatuses((prev) => {
-        const next = new Map(prev)
-        for (const entry of entries) {
-          if (entry) next.set(entry[0], entry[1])
-        }
-        return next
-      })
+      applyKeyStatuses(
+        entries.filter(
+          (entry): entry is readonly [string, KeyStatus] => entry !== null,
+        ),
+      )
     })()
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [posts, encryptedPosts])
+  }, [posts, encryptedPosts, identity?.publicKeyHex])
 
   const visiblePosts = useMemo(() => {
     return posts.filter((p) => {
@@ -885,14 +990,25 @@ export default function App() {
 
   // After publishing a statement, re-read our own status from the
   // node and resolve it locally, so the banner state shown here is
-  // the verified one. Best-effort: a failure leaves the old state.
+  // the verified one. This read-back is also the only path that
+  // remembers our own commitment/revoke in the revocation cache:
+  // signing locally is never remembered on its own, only what a
+  // node accepted and this browser read back and verified — the
+  // same rule as your own retract tombstone. Best-effort: a
+  // failure or an empty answer leaves the old state standing.
   const refreshOwnKeyStatus = async (author: string) => {
     try {
       const client = new NodeClient(nodeUrl)
       const statements = await client.fetchRevocation(author)
       if (statements && statements.length > 0) {
-        const status = await resolveKeyStatus(statements, author)
-        setKeyStatuses((prev) => new Map(prev).set(author, status))
+        const remembered =
+          loadCachedRevocations(localStorage)?.statements ?? []
+        const status = await learnedKeyStatus(
+          author,
+          statements,
+          remembered,
+        )
+        if (status) applyKeyStatuses([[author, status] as const])
       }
     } catch {
       // The statement may still be replicating; the next feed load
