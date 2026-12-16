@@ -7,7 +7,11 @@ with the Python library (``search_encrypted_posts_scored`` in
 ``cypherstack/search.py``): same ranked CIDs and scores for the same
 envelopes and queries — accent-insensitive terms, quoted phrases,
 prefix terms, AND combinations, and a body-only word that must match
-nothing on either side (the ciphertext is never searched).
+nothing on either side (the ciphertext is never searched). Every
+query also runs with a first-seen receipt record: the fixture's
+future-dated envelope (equal score, latest claim) wins its tie
+without the record and loses it with one, on both sides —
+effective-time tie-breaking (docs/RELIABLE_TIME.md) agrees too.
 
 It compiles the real module with the project's own ``tsc`` and runs
 ``scripts/search_harness.mjs`` against it in Node — the same pattern
@@ -55,6 +59,10 @@ def fixture_envelopes() -> list[EncryptedPost]:
         ("Mesh diary", "notes", [], 2000),
         ("Field notes", "more notes", ["mesh", "cafe"], 3000),
         ("Cooking", "recipes", ["food"], 4000),
+        # Future-dated relative to the rest, equal title score with
+        # "Mesh diary": wins the tie on its claim alone, loses it
+        # once a first-seen record caps it at receipt (1500).
+        ("Mesh bulletin", "announcements", [], 9000),
     ]
     return [
         EncryptedPost.create(author, title, body, tags=tags,
@@ -73,14 +81,34 @@ def main() -> int:
         return 1
 
     envelopes = fixture_envelopes()
+    bulletin = envelopes[-1]
+    diary = envelopes[1]
+    first_seen = {bulletin.cid: 1500}
     expected = {
         query: [[r.post.cid, r.score]
                 for r in search_encrypted_posts_scored(envelopes, query)]
         for query in QUERIES
     }
+    expected_seen = {
+        query: [[r.post.cid, r.score] for r in
+                search_encrypted_posts_scored(
+                    envelopes, query, first_seen=first_seen)]
+        for query in QUERIES
+    }
+    # The fixture must actually prove the flip, not just agreement:
+    # without the record the future-dated bulletin outranks the
+    # diary on its claim; with it, receipt caps it below the diary.
+    plain_order = [cid for cid, _score in expected["mesh"]]
+    seen_order = [cid for cid, _score in expected_seen["mesh"]]
+    if not (plain_order.index(bulletin.cid) < plain_order.index(diary.cid)
+            and seen_order.index(diary.cid) < seen_order.index(bulletin.cid)):
+        print("FAIL: fixture does not flip the future-dated tie "
+              f"(plain {plain_order!r}, with first_seen {seen_order!r})")
+        return 1
     fixture = {
         "envelopes": [env.to_dict() for env in envelopes],
         "queries": QUERIES,
+        "first_seen": first_seen,
     }
 
     tmpdir = Path(tempfile.mkdtemp(prefix="cypherstack-search-", dir=FRONTEND))
@@ -122,12 +150,15 @@ def main() -> int:
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    if summary.get("ok") is not True or summary.get("results") != expected:
-        print(f"FAIL: TypeScript results {summary.get('results')!r} "
-              f"!= Python results {expected!r}")
+    if summary.get("ok") is not True or summary.get("results") != expected \
+            or summary.get("results_with_first_seen") != expected_seen:
+        print(f"FAIL: TypeScript results {summary.get('results')!r} / "
+              f"{summary.get('results_with_first_seen')!r} != Python "
+              f"results {expected!r} / {expected_seen!r}")
         return 1
     print("PASS: encrypted-envelope search agrees Python/TypeScript "
-          "(title/tags only, ciphertext never searched)")
+          "(title/tags only, ciphertext never searched, "
+          "effective-time tie-breaking with a first-seen record)")
     return 0
 
 

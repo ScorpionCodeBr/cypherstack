@@ -42,7 +42,10 @@ Two decisions use it (`cypherstack/timekeeping.py`):
   post to "today". Ties break by CID, so the order is stable and
   total. `ContentStore.all()`, author listings, publication pages
   built from them, and `VolunteerNode.list_posts()` all order this
-  way.
+  way, and search-result score ties break by the same effective
+  time (closed 2026-12-16: `ContentStore.search()` and
+  `VolunteerNode.search_encrypted()` pass the store's record, the
+  reader passes its own — see `docs/SEARCH.md`).
 - **Pruning age** is measured from `first_seen` alone, never from
   `created_at`. A backdated post received today is not age-pruned
   today; it becomes eligible after this node has actually held it
@@ -111,11 +114,17 @@ metadata does not belong inside it.
   `cypherstack.first_seen`, at most 1,000 sightings, oldest dropped
   first; corrupt records reset empty instead of breaking the
   reader), ordering the feed and the offline cache's eviction by
-  effective time. It is the same local policy: two readers who
-  first saw a post on different days order it differently, clearing
-  site data resets the record (posts re-stamp at next sighting),
-  search-result tie-breaking still uses the claim, and the record
-  is never sent anywhere.
+  effective time, and search-result tie-breaking uses the same
+  record on both sides (closed 2026-12-16, the last claim-ordered
+  surface: a future-dated post or envelope no longer wins an
+  equal-score search tie over earlier arrivals on the node or in
+  the reader; a post missing from the record — including one
+  dropped from the reader's bounded record — still ties on its
+  claim until seen again). It is the same local policy: two
+  readers who first saw a post on different days order it
+  differently, clearing site data resets the record (posts
+  re-stamp at next sighting), and the record is never sent
+  anywhere.
 - **Encrypted envelopes joined the rule 2026-12-16** (closing the
   recorded gap): an envelope's first receipt is recorded in the
   same `first_seen.json`, never refreshed, removed on deletion,
@@ -165,4 +174,10 @@ author listings across restarts, record removal on deletion and
 re-stamping on return, load-time stamps for pre-existing
 envelopes, and effective-time ordering on the publication page
 and in both feeds (with claim-order fallback when no record is
-passed and malformed entries ignored).
+passed and malformed entries ignored). The search tests
+(`tests/test_search.py`, 34 tests) pin the same rule for
+equal-score ties — plain and encrypted, future-dated loses with a
+record and wins without one, missing/malformed entries fall back
+to the claim, and the store/node search paths use the recorded
+receipt — and `scripts/search_check.py` proves the TypeScript
+reader flips the same tie the same way.

@@ -585,8 +585,13 @@ export default function App() {
   // server is asked. An empty query shows the feed as usual.
   const searchedPosts = useMemo(() => {
     if (!query.trim()) return visiblePosts
-    return searchPosts(visiblePosts, query).map((r) => r.post)
-  }, [visiblePosts, query])
+    // Score ties break by effective time from the reader's local
+    // first-seen record, so a future-dated post cannot win a
+    // search tie over earlier arrivals (docs/RELIABLE_TIME.md).
+    return searchPosts(visiblePosts, query, undefined, firstSeen).map(
+      (r) => r.post,
+    )
+  }, [visiblePosts, query, firstSeen])
 
   // Locked posts are listed separately, below the feed. Search never
   // touches a ciphertext: it matches the plaintext title and tags
@@ -600,8 +605,10 @@ export default function App() {
       return true
     })
     if (!query.trim()) return eligible
-    return searchEncryptedPosts(eligible, query).map((r) => r.post)
-  }, [encryptedPosts, blocked, follows, showFollowedOnly, query])
+    return searchEncryptedPosts(eligible, query, undefined, firstSeen).map(
+      (r) => r.post,
+    )
+  }, [encryptedPosts, blocked, follows, showFollowedOnly, query, firstSeen])
 
   const toggleFollow = (author: string) => {
     setFollows((prev) => {

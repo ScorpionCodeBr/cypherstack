@@ -274,3 +274,88 @@ def test_node_search_encrypted_finds_held_envelopes(author, tmp_path):
     assert node.publish_encrypted(env)
     assert node.search_encrypted("cafe") == [env]
     assert node.search_encrypted("zebra") == []
+
+
+# ---------------------------------------------------------------------------
+# Reliable time: score ties break by effective time, not the claim
+# ---------------------------------------------------------------------------
+
+def test_search_ties_use_effective_time_when_first_seen_supplied(author):
+    earlier = _post(author, "Mesh", "body", created_at=2000)
+    future = _post(author, "Mesh", "body", created_at=9000)
+    index = SearchIndex([earlier, future])
+    # Equal scores: without a receipt record the author-asserted
+    # claim breaks the tie (pre-policy behaviour, unchanged).
+    assert index.search("mesh") == [future, earlier]
+    # With one, the future-dated post is capped at receipt (1500)
+    # and loses to the post received earlier — it cannot win a
+    # search tie any more than it can pin the feed.
+    seen = {future.cid: 1500, earlier.cid: 2000}
+    assert index.search("mesh", first_seen=seen) == [earlier, future]
+    assert [r.post for r in index.search_scored(
+        "mesh", first_seen=seen)] == [earlier, future]
+    assert search_posts([earlier, future], "mesh",
+                        first_seen=seen) == [earlier, future]
+
+
+def test_search_first_seen_missing_or_malformed_falls_back_to_claim(author):
+    earlier = _post(author, "Mesh", "body", created_at=2000)
+    future = _post(author, "Mesh", "body", created_at=9000)
+    index = SearchIndex([earlier, future])
+    # A CID missing from the record keeps its claim; an empty
+    # record changes nothing.
+    assert index.search("mesh", first_seen={}) == [future, earlier]
+    assert index.search(
+        "mesh", first_seen={earlier.cid: 2000}) == [future, earlier]
+    # Malformed entries are ignored, never trusted (the
+    # publication._order_time rule): boolean, negative, and
+    # non-integer stamps do not cap the claim.
+    for bogus in (True, -5, "1500", 1500.5, None):
+        assert index.search(
+            "mesh", first_seen={future.cid: bogus}) == [future, earlier]
+
+
+def test_encrypted_search_ties_use_effective_time(author):
+    earlier = _envelope(author, "Mesh diary", created_at=2000)
+    future = _envelope(author, "Mesh bulletin", created_at=9000)
+    envelopes = [earlier, future]
+    assert search_encrypted_posts(envelopes, "mesh") == [future, earlier]
+    seen = {future.cid: 1500, earlier.cid: 2000}
+    assert search_encrypted_posts(
+        envelopes, "mesh", first_seen=seen) == [earlier, future]
+    assert [r.post for r in search_encrypted_posts_scored(
+        envelopes, "mesh", first_seen=seen)] == [earlier, future]
+    # Missing from the record: the claim still breaks the tie.
+    assert search_encrypted_posts(
+        envelopes, "mesh",
+        first_seen={earlier.cid: 2000}) == [future, earlier]
+
+
+def test_store_search_ties_use_recorded_first_seen(author):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ContentStore(Path(tmp))
+        earlier = _post(author, "Mesh", "body", created_at=2000)
+        future = _post(author, "Mesh", "body", created_at=9000)
+        assert store.put(earlier, now=2000)
+        assert store.put(future, now=1500)  # received before earlier
+        assert store.first_seen(future.cid) == 1500
+        # The store passes its own receipt record: the future-dated
+        # post orders by receipt, not by its claim.
+        assert store.search("mesh") == [earlier, future]
+
+
+def test_node_search_encrypted_ties_use_recorded_first_seen(
+        author, tmp_path):
+    node = VolunteerNode("search-enc-time", tmp_path / "n", port=0)
+    earlier = _envelope(author, "Mesh diary", created_at=2000)
+    future = _envelope(author, "Mesh bulletin", created_at=9000)
+    assert node.publish_encrypted(earlier)
+    assert node.publish_encrypted(future)
+    # Publishing stamped both at wall-clock receipt; restamp to the
+    # fixture's era (forget + record, the store's own API) so the
+    # future-dated envelope was received before the earlier one.
+    for envelope, stamp in ((earlier, 2000), (future, 1500)):
+        assert node.store.forget_first_seen(envelope.cid)
+        assert node.store.record_first_seen(
+            envelope.cid, now=stamp) == stamp
+    assert node.search_encrypted("mesh") == [earlier, future]

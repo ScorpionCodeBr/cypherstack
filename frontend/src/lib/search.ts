@@ -9,6 +9,13 @@
 // Matching is case-insensitive and accent-insensitive ("cafe" finds
 // "café"). Terms combine with AND. A query may also carry quoted phrases
 // ("exact phrase") and prefix terms ("mesh*" matches "mesh", "meshes").
+//
+// Score ties break newest first by effective time —
+// min(created_at, firstSeen) when the caller passes the reader's
+// local first-seen record (lib/timekeeping.ts) — so a future-dated
+// post cannot win a search tie over posts received earlier, exactly
+// as it cannot pin the feed. Without a record the author-asserted
+// claim breaks ties, the pre-policy behaviour.
 
 import type { Post } from './crypto'
 import type { EncryptedPost } from './encrypted'
@@ -74,6 +81,27 @@ export interface SearchResult {
   score: number
 }
 
+/** Reader-observed receipt time (Unix seconds) per CID — the
+ *  FirstSeenRecord of lib/timekeeping.ts, spelled structurally so
+ *  this module stays dependency-free for its Node harness. */
+export type FirstSeenMap = Record<string, number>
+
+/** Effective time for breaking score ties: the author's claim,
+ *  capped at first sighting. No record, a missing CID, or a
+ *  malformed stamp falls back to the claim. Mirrors
+ *  effectiveTime in lib/timekeeping.ts (kept inline, like
+ *  lib/offline.ts, so the harness compiles this file alone) and
+ *  _tie_break_time in cypherstack/search.py. */
+function tieBreakTime(
+  post: { cid: string; created_at: number },
+  firstSeen?: FirstSeenMap,
+): number {
+  const seen = firstSeen?.[post.cid]
+  return typeof seen === 'number' && Number.isSafeInteger(seen) && seen > 0
+    ? Math.min(post.created_at, seen)
+    : post.created_at
+}
+
 function clauseMatches(post: Post, clause: Clause): number {
   if (clause.kind === 'phrase') {
     let score = 0
@@ -106,7 +134,12 @@ function clauseMatches(post: Post, clause: Clause): number {
 }
 
 /** Search posts held locally, best match first. Empty query → []. */
-export function searchPosts(posts: Post[], query: string, limit?: number): SearchResult[] {
+export function searchPosts(
+  posts: Post[],
+  query: string,
+  limit?: number,
+  firstSeen?: FirstSeenMap,
+): SearchResult[] {
   const clauses = parseQuery(query)
   if (clauses.length === 0) return []
   const results: SearchResult[] = []
@@ -126,7 +159,7 @@ export function searchPosts(posts: Post[], query: string, limit?: number): Searc
   results.sort(
     (a, b) =>
       b.score - a.score ||
-      b.post.created_at - a.post.created_at ||
+      tieBreakTime(b.post, firstSeen) - tieBreakTime(a.post, firstSeen) ||
       (a.post.cid < b.post.cid ? -1 : a.post.cid > b.post.cid ? 1 : 0),
   )
   return limit === undefined ? results : results.slice(0, limit)
@@ -174,6 +207,7 @@ export function searchEncryptedPosts(
   posts: EncryptedPost[],
   query: string,
   limit?: number,
+  firstSeen?: FirstSeenMap,
 ): EncryptedSearchResult[] {
   const clauses = parseQuery(query)
   if (clauses.length === 0) return []
@@ -194,7 +228,7 @@ export function searchEncryptedPosts(
   results.sort(
     (a, b) =>
       b.score - a.score ||
-      b.post.created_at - a.post.created_at ||
+      tieBreakTime(b.post, firstSeen) - tieBreakTime(a.post, firstSeen) ||
       (a.post.cid < b.post.cid ? -1 : a.post.cid > b.post.cid ? 1 : 0),
   )
   return limit === undefined ? results : results.slice(0, limit)

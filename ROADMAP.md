@@ -104,7 +104,13 @@
   a literal asterisk); the ciphertext is never searched — a word
   only inside the locked body matches nothing — and
   Python/TypeScript agreement is proved by
-  `scripts/search_check.py`; 29 tests in `tests/test_search.py`.
+  `scripts/search_check.py`. Extended 2026-12-16 (post-v1.0
+  hardening): equal-score ties break by effective time
+  `min(created_at, first_seen)` — store, node, and reader pass
+  their local receipt record, so a future-dated post or envelope
+  cannot win a search tie over earlier arrivals (no record keeps
+  the claim-order fallback); the parity check runs every query
+  with and without the record. 34 tests in `tests/test_search.py`.
 - [x] Publication pages: a stable, shareable page per author key.
   Implemented 2026-12-09: `cypherstack/publication.py`
   (`render_publication_page()`, `render_post_page()`, escaped HTML,
@@ -539,7 +545,11 @@
   order by effective time (frontend record in localStorage, capped
   at 1,000 sightings; offline-cache eviction uses it too), 3 more
   tests in `tests/test_reliable_time.py` (19 total), see
-  `docs/RELIABLE_TIME.md`.
+  `docs/RELIABLE_TIME.md`. Search closed 2026-12-16: equal-score
+  search ties (plain and encrypted, node and reader) break by
+  effective time from the same record — the last claim-ordered
+  surface — with claim-order fallback when no record is passed,
+  5 more tests in `tests/test_search.py` (34 total).
 
 ## Principles that do not change
 

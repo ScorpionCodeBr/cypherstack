@@ -43,8 +43,19 @@ field it hits in:
 | quoted phrase in tags | 4 |
 | quoted phrase in body | 3 |
 
-Results are ordered by score (highest first), then newest first. The
-library exposes `search_scored()` when the caller wants the scores.
+Results are ordered by score (highest first), then newest first by
+*effective* time — `min(created_at, first_seen)` from the caller's
+local receipt record (reliable time, `docs/RELIABLE_TIME.md`) — then
+by CID. A future-dated post therefore cannot win a search tie over
+posts received earlier, exactly as it cannot pin the feed:
+`ContentStore.search()` passes the store's record,
+`VolunteerNode.search_encrypted()` the same record for envelopes,
+and the reader passes its local first-seen record. A direct caller
+that passes no record (or a post missing from it) gets the
+pre-policy behaviour: ties break on the author-asserted
+`created_at`. Malformed record entries are ignored, never trusted.
+The library exposes `search_scored()` when the caller wants the
+scores.
 
 ## Locked posts are searchable by their teaser
 
@@ -66,7 +77,9 @@ open post with the same title and tags would; it simply has no body
 field to score in. Python/TypeScript agreement for envelope search
 is proved by `scripts/search_check.py` (same ranked CIDs and scores
 for term, accent, phrase, prefix, AND, body-only, and empty
-queries).
+queries, each run with and without a first-seen record — the
+fixture's future-dated envelope wins its tie on its claim and loses
+it once receipt caps it, on both sides).
 
 ## What the index holds
 
@@ -88,7 +101,8 @@ pruned posts are removed from it when they are pruned from the store.
 ## Cross-implementation agreement
 
 `search.py` and `search.ts` share tokenization, weights, AND
-semantics, and tie-breaking. They were verified to return the same
+semantics, and tie-breaking (score, then effective time when a
+first-seen record is passed, then CID). They were verified to return the same
 posts in the same order for the same queries (single term,
 accent-insensitive term, exact phrase, prefix + AND combination) on a
 shared fixture. If either side changes the ranking, the other must
@@ -103,3 +117,9 @@ change with it — the two files carry a comment saying so.
   prefix term (`censor*`) for that.
 - There is no typo tolerance. A misspelled query finds nothing, and
   the reader says so rather than silently guessing.
+- Effective-time tie-breaking is only as good as the local receipt
+  record: a post with no record (never observed by this node or
+  reader, or dropped from the reader's bounded 1,000-sighting
+  record) ties on its author-asserted claim until it is seen
+  again. Different nodes and readers break the same tie
+  differently — local policy, not consensus.

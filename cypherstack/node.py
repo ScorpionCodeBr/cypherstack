@@ -1306,11 +1306,16 @@ class VolunteerNode:
 
         Same query language and ranking as plain-post search; the
         ciphertext is never searched. Only envelopes this node
-        already holds (verified at the door) can match.
+        already holds (verified at the door) can match. Score ties
+        break by effective time, ``min(created_at, first_seen)``,
+        from the store's receipt record — a future-dated envelope
+        cannot win a search tie over earlier arrivals.
         """
         with self._state_lock:
             envelopes = list(self._encrypted.values())
-        return search_encrypted_posts(envelopes, query, limit)
+        return search_encrypted_posts(
+            envelopes, query, limit,
+            first_seen=self.store.first_seen_map())
 
     def encrypted_by_author(self, author_pubkey_hex: str) -> list[EncryptedPost]:
         """This author's encrypted envelopes, newest first by

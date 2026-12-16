@@ -647,11 +647,16 @@ class ContentStore:
         """Full-text search over the posts held locally, best match first.
 
         The index is built from this store only — no server is asked, and
-        a post this node never fetched cannot be found. See
+        a post this node never fetched cannot be found. Score ties
+        break by effective time, ``min(created_at, first_seen)``,
+        from this store's receipt record — a future-dated post
+        cannot win a search tie over earlier arrivals, the same
+        reliable-time rule as ``all()``. See
         ``cypherstack/search.py`` and ``docs/SEARCH.md``.
         """
         with self._lock:
-            return self._index.search(query, limit)
+            return self._index.search(
+                query, limit, first_seen=dict(self._first_seen))
 
     def __len__(self) -> int:
         with self._lock:

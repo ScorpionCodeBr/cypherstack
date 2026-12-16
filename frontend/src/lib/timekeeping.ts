@@ -17,8 +17,9 @@
  * post on different days order it differently, the claimed date is
  * still displayed, and clearing site data resets the record (posts
  * are then stamped at next sighting, conservatively). Encrypted
- * envelopes and tip profiles are not covered yet — the same recorded
- * limit as the node side.
+ * envelopes share the record, and search-result tie-breaking uses
+ * it too (lib/search.ts); tip profiles remain uncovered by design
+ * — the same recorded limit as the node side.
  *
  * The functions take a Storage-like object instead of touching
  * localStorage directly, so they are unit-testable in Node — see

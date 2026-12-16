@@ -20,13 +20,19 @@ also carry quoted phrases (``"exact phrase"``) and prefix terms
 
 Ranking is deliberately simple and explainable: each clause contributes
 a fixed weight per field it hits in, so a reader can tell why a post
-ranked first. Ties break newest first.
+ranked first. Ties break newest first by *effective* time —
+``min(created_at, first_seen)`` when the caller passes its local
+receipt record (reliable time, ``docs/RELIABLE_TIME.md``) — so a
+future-dated post cannot win a search tie over posts received
+earlier, exactly as it cannot pin the feed. Without a record the
+author-asserted claim breaks ties, the pre-policy behaviour.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -120,6 +126,27 @@ class SearchResult:
     score: int
 
 
+def _tie_break_time(post, first_seen: Mapping[str, int] | None) -> int:
+    """Effective time for breaking score ties: ``min(created_at,
+    first_seen)`` when the caller passes its local receipt record,
+    so a future-dated post or envelope cannot win a tie over items
+    received earlier (reliable time, docs/RELIABLE_TIME.md — the
+    same rule feed and publication ordering use). No record, a CID
+    missing from it, or a malformed entry (non-integer, boolean,
+    negative) falls back to the author-asserted claim, the
+    pre-policy behaviour; malformed entries are ignored rather
+    than trusted, mirroring ``publication._order_time``. Kept local
+    instead of importing ``timekeeping.effective_time`` so this
+    module stays free of the identity/NaCl import chain.
+    """
+    if isinstance(first_seen, Mapping):
+        stamp = first_seen.get(post.cid)
+        if isinstance(stamp, int) and not isinstance(stamp, bool) \
+                and stamp >= 0:
+            return min(post.created_at, stamp)
+    return post.created_at
+
+
 class SearchIndex:
     """An inverted index over locally held posts. In-memory only.
 
@@ -211,12 +238,18 @@ class SearchIndex:
             return self._phrase_matches(clause)
         return self._term_matches(clause)
 
-    def search_scored(self, query: str, limit: int | None = None) -> list[SearchResult]:
+    def search_scored(self, query: str, limit: int | None = None,
+                      first_seen: Mapping[str, int] | None = None,
+                      ) -> list[SearchResult]:
         """Search, with scores. All clauses must match (AND).
 
-        Results are ranked by score (highest first), then newest first.
-        An empty query, or a query that parses to nothing, returns [].
-        ``limit`` caps the number of results; None returns all matches.
+        Results are ranked by score (highest first), then newest
+        first by effective time (see ``_tie_break_time``), then CID.
+        ``first_seen`` is the caller's local receipt record
+        (CID -> Unix seconds); omit it and ties break on the
+        author-asserted ``created_at``. An empty query, or a query
+        that parses to nothing, returns []. ``limit`` caps the
+        number of results; None returns all matches.
         """
         clauses = parse_query(query)
         if not clauses:
@@ -230,20 +263,24 @@ class SearchIndex:
                          sum(m[cid] for m in per_clause))
             for cid in common
         ]
-        results.sort(key=lambda r: (-r.score, -r.post.created_at, r.post.cid))
+        results.sort(key=lambda r: (-r.score,
+                                    -_tie_break_time(r.post, first_seen),
+                                    r.post.cid))
         if limit is not None:
             results = results[:limit]
         return results
 
-    def search(self, query: str, limit: int | None = None) -> list[Post]:
+    def search(self, query: str, limit: int | None = None,
+               first_seen: Mapping[str, int] | None = None) -> list[Post]:
         """Search, returning posts ranked best first."""
-        return [r.post for r in self.search_scored(query, limit)]
+        return [r.post for r in self.search_scored(query, limit, first_seen)]
 
 
 def search_posts(posts: list[Post], query: str,
-                 limit: int | None = None) -> list[Post]:
+                 limit: int | None = None,
+                 first_seen: Mapping[str, int] | None = None) -> list[Post]:
     """One-shot search over a list of posts, without keeping an index."""
-    return SearchIndex(posts).search(query, limit)
+    return SearchIndex(posts).search(query, limit, first_seen)
 
 
 # ---------------------------------------------------------------------------
@@ -292,13 +329,16 @@ def _envelope_clause_score(post: "EncryptedPost", clause: Clause) -> int:
 
 def search_encrypted_posts_scored(
         posts: list["EncryptedPost"], query: str,
-        limit: int | None = None) -> list[EncryptedSearchResult]:
+        limit: int | None = None,
+        first_seen: Mapping[str, int] | None = None,
+        ) -> list[EncryptedSearchResult]:
     """Search encrypted envelopes by plaintext title/tags, with scores.
 
     Same query language, AND semantics, weights, and tie-breaking
-    (score, then newest, then CID) as plain-post search — a query
-    means the same thing for locked and open posts. The ciphertext
-    is never searched. An empty query returns [].
+    (score, then newest by effective time, then CID) as plain-post
+    search — a query means the same thing for locked and open
+    posts. The ciphertext is never searched. An empty query
+    returns [].
     """
     clauses = parse_query(query)
     if not clauses:
@@ -313,7 +353,9 @@ def search_encrypted_posts_scored(
             score += hit
         else:
             results.append(EncryptedSearchResult(post, score))
-    results.sort(key=lambda r: (-r.score, -r.post.created_at, r.post.cid))
+    results.sort(key=lambda r: (-r.score,
+                                -_tie_break_time(r.post, first_seen),
+                                r.post.cid))
     if limit is not None:
         results = results[:limit]
     return results
@@ -321,6 +363,9 @@ def search_encrypted_posts_scored(
 
 def search_encrypted_posts(
         posts: list["EncryptedPost"], query: str,
-        limit: int | None = None) -> list["EncryptedPost"]:
+        limit: int | None = None,
+        first_seen: Mapping[str, int] | None = None,
+        ) -> list["EncryptedPost"]:
     """Search encrypted envelopes by title/tags, best match first."""
-    return [r.post for r in search_encrypted_posts_scored(posts, query, limit)]
+    return [r.post for r in search_encrypted_posts_scored(
+        posts, query, limit, first_seen)]
