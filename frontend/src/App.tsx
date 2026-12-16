@@ -13,7 +13,13 @@ import {
 import { defaultNodeUrl, NodeClient } from './lib/api'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
-import { loadCachedPosts, saveCachedPosts } from './lib/offline'
+import {
+  loadCachedEncryptedPosts,
+  loadCachedPosts,
+  mergeEncryptedPosts,
+  saveCachedEncryptedPosts,
+  saveCachedPosts,
+} from './lib/offline'
 import {
   loadFirstSeen,
   observePosts,
@@ -98,10 +104,16 @@ export default function App() {
   )
   const [verified, setVerified] = useState<Map<string, boolean>>(new Map())
   // Encrypted envelopes (v0.4): signed, content-addressed, bodies
-  // readable only by key-holders. They are fetched from the node like
-  // posts, but never enter the offline cache and never carry a
-  // decrypted body — decryption happens in memory, per card.
-  const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>([])
+  // readable only by key-holders. They start from their own offline
+  // cache like posts — the envelope is public ciphertext, so a
+  // key-holder can still unlock with no node reachable. The key and
+  // the decrypted body never enter any cache; decryption happens
+  // in memory, per card.
+  const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>(
+    () =>
+      loadCachedEncryptedPosts(localStorage, loadFirstSeen(localStorage))
+        ?.posts ?? [],
+  )
   const [encryptedVerified, setEncryptedVerified] = useState<Map<string, boolean>>(new Map())
   // Revocation status per author key, resolved in this browser from
   // the signed statements themselves (never from the node's own
@@ -201,21 +213,55 @@ export default function App() {
       }
       const ordered = applyPosts(visible)
       saveCachedPosts(localStorage, ordered, observePosts(firstSeen, visible))
-      // Encrypted envelopes ride along, verified like posts. They are
-      // not cached offline: a locked post needs the node, and a
-      // decrypted body must never be written to disk by the reader.
-      const locked = await client.fetchAllEncrypted().catch(() => [])
-      setEncryptedPosts(locked)
-      setNodeStatus(`connected to node — ${visible.length} post(s), ${locked.length} locked`)
+      // Encrypted envelopes ride along, verified like posts, and
+      // join their offline cache — envelope only: ciphertext and
+      // teaser, never a key, never a decrypted body. Fresh copies
+      // win on the same CID; cache-only envelopes survive a node
+      // that pruned them. A failed listing is unknown coverage, not
+      // proof the node holds none, so the cached envelopes stay.
+      const fetchedLocked = await client
+        .fetchAllEncrypted()
+        .catch(() => null)
+      const cachedLocked =
+        loadCachedEncryptedPosts(localStorage, firstSeen)?.posts ?? []
+      const locked =
+        fetchedLocked === null
+          ? cachedLocked
+          : mergeEncryptedPosts(cachedLocked, fetchedLocked, firstSeen)
+      // One record for both kinds: applyPosts already observed the
+      // open posts into it, so envelopes join that record instead
+      // of overwriting it with a posts-free one.
+      const lockedRecord = observePosts(
+        observePosts(firstSeen, visible),
+        locked,
+      )
+      if (lockedRecord !== firstSeen) {
+        setFirstSeen(lockedRecord)
+        saveFirstSeen(localStorage, lockedRecord)
+      }
+      const orderedLocked = mergeEncryptedPosts([], locked, lockedRecord)
+      setEncryptedPosts(orderedLocked)
+      if (fetchedLocked !== null) {
+        saveCachedEncryptedPosts(localStorage, orderedLocked, lockedRecord)
+      }
+      setNodeStatus(`connected to node — ${visible.length} post(s), ${orderedLocked.length} locked`)
     } catch {
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts are
       // still signature-verified before display, like fresh ones.
       const cached = loadCachedPosts(localStorage, firstSeen)
+      const cachedLocked = loadCachedEncryptedPosts(localStorage, firstSeen)
+      if (cachedLocked) setEncryptedPosts(cachedLocked.posts)
       if (cached) {
         applyPosts(cached.posts)
         setNodeStatus(
-          `offline — showing ${cached.posts.length} cached post(s) from ${formatDate(cached.savedAt / 1000)}`,
+          `offline — showing ${cached.posts.length} cached post(s)${cachedLocked ? ` and ${cachedLocked.posts.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}`,
+        )
+      } else if (cachedLocked) {
+        const demo = await buildDemoPosts()
+        applyPosts(demo)
+        setNodeStatus(
+          `offline — showing ${cachedLocked.posts.length} cached locked post(s) from ${formatDate(cachedLocked.savedAt / 1000)} (open posts: demo, run a volunteer node to go live)`,
         )
       } else {
         const demo = await buildDemoPosts()
@@ -388,7 +434,12 @@ export default function App() {
         const { post, key } = await createEncryptedPost(identity, title, body, tagList)
         const client = new NodeClient(nodeUrl)
         const ok = await client.publishEncrypted(post).catch(() => false)
-        setEncryptedPosts((prev) => [post, ...prev])
+        // Your own envelope joins the offline cache too (ciphertext
+        // only — the key below is still shown once and stored
+        // nowhere), so it stays unlockable here offline.
+        const nextLocked = mergeEncryptedPosts(encryptedPosts, [post], firstSeen)
+        setEncryptedPosts(nextLocked)
+        saveCachedEncryptedPosts(localStorage, nextLocked, firstSeen)
         setEncryptedVerified((prev) => new Map(prev).set(post.cid, true))
         setPublishedKey(keyToHex(key))
         setKeyCopied(false)

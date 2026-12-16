@@ -4,7 +4,10 @@
 Proves the TypeScript offline cache (``frontend/src/lib/offline.ts``)
 behaves: save/load round-trip, corrupt and stale entries rejected,
 invalid posts filtered, merge rules, the 200-post / ~1 MiB caps, and
-a storage that throws (quota) never breaking the caller.
+a storage that throws (quota) never breaking the caller — for plain
+posts and for locked envelopes, which cache ciphertext only (an
+envelope carrying a key or a plaintext body is refused on load and
+dropped on save, so a secret is never written to disk).
 
 It compiles the real module with the project's own ``tsc`` and runs
 ``scripts/offline_harness.mjs`` against it in Node — the same pattern
@@ -83,7 +86,7 @@ def main() -> int:
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    print("PASS: offline cache verified (save/load, merge, caps, corrupt and failing storage)")
+    print("PASS: offline cache verified (posts and locked envelopes: save/load, merge, caps, corrupt and failing storage, ciphertext only)")
     return 0
 
 

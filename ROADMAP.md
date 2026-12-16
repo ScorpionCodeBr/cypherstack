@@ -129,8 +129,18 @@
   `frontend/src/index.css` (44px touch targets, full-width publish
   button, 16px inputs so iOS Safari does not auto-zoom, toolbar
   stacks), 1 test in `tests/test_offline.py` driving
-  `scripts/offline_check.py` + `scripts/offline_harness.mjs` (27
-  assertions), see `docs/MOBILE_AND_OFFLINE.md`.
+  `scripts/offline_check.py` + `scripts/offline_harness.mjs`,
+  see `docs/MOBILE_AND_OFFLINE.md`. Extended 2026-12-16
+  (post-v1.0 hardening) to locked posts: envelopes cache under
+  their own key (`cypherstack.encrypted.cache`, 100 envelopes /
+  ~1 MiB, same merge/corrupt/failing-storage rules, ordered by
+  reader effective time), so a key-holder can unlock offline;
+  ciphertext and teaser only — an envelope carrying a `key` or
+  `body` field is refused on load and dropped on save, and the
+  decrypted body still lives only in memory; a failed envelope
+  listing keeps the cached envelopes (unknown coverage, not
+  zero), and your own envelope joins the cache on publish. The
+  offline harness now runs 52 assertions.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation
@@ -191,7 +201,9 @@
   `scripts/encrypted_check.py` + `scripts/encrypted_harness.mjs`),
   writer encrypt toggle with a one-time key box in
   `frontend/src/App.tsx`, reader locked cards with local unlock
-  (decrypted body lives only in memory, never cached), demo step 9,
+  (decrypted body lives only in memory, never cached; the
+  envelope itself joined the reader's offline cache 2026-12-16 —
+  see the mobile/offline entry above), demo step 9,
   30 tests, see `docs/ENCRYPTED_POSTS.md`. Honest limits stated in
   the doc: the signature proves the author key published the
   ciphertext, not that the body is worth paying for; title and tags

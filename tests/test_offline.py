@@ -1,7 +1,10 @@
 """Offline-cache tests (ROADMAP.md v0.3).
 
 Posts the browser already fetched are cached in localStorage, so the
-reader keeps working when the node — or the connection — is gone. The
+reader keeps working when the node — or the connection — is gone.
+Locked posts cache as envelopes only (ciphertext and teaser, never
+a key or a decrypted body), so a key-holder can still unlock
+offline. The
 cache logic lives in TypeScript (``frontend/src/lib/offline.ts``), so
 these tests drive ``scripts/offline_check.py``, which compiles the real
 module and runs it in Node against a fake storage — the same pattern
@@ -41,3 +44,7 @@ def test_offline_cache_check_script():
     assert "[ok] corrupt cache loads null" in result.stdout
     assert "[ok] merge lets the fresh copy win on the same CID" in result.stdout
     assert "[ok] failing storage: save returns false" in result.stdout
+    assert "[ok] envelope round-trip keeps both" in result.stdout
+    assert "[ok] save drops key/body instead of writing them to disk" in result.stdout
+    assert "[ok] cached key/body entry loads null" in result.stdout
+    assert "[ok] future-dated envelope orders by first sighting" in result.stdout

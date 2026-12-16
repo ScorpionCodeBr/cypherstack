@@ -124,9 +124,18 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
   locked cards with the plaintext title, author, date, and tags. A
   key field unlocks the body **locally, in the browser** — the key is
   never sent to the node. The decrypted body lives only in component
-  memory: locking the card again drops it, and it is never written to
-  the offline cache (a locked post needs the node; a decrypted body
-  must never be written to disk by the reader).
+  memory: locking the card again drops it, and it is never written
+  to disk by the reader. The envelope itself — signed ciphertext
+  plus the public teaser, exactly what a node serves — does join
+  the reader's offline cache (its own key,
+  `cypherstack.encrypted.cache`; see `docs/MOBILE_AND_OFFLINE.md`),
+  so a reader holding the key can still unlock with no node
+  reachable. An envelope object carrying an extra field (a `key`,
+  a `body`, anything) is refused on load and dropped on save, so
+  the cache cannot become the place a secret is stored; cached
+  envelopes are signature-verified before display, like fresh
+  ones, and a failed envelope listing keeps the cached ones —
+  unknown coverage is not proof the node holds none.
 - **Search** never touches a ciphertext: locked posts are matched on
   their plaintext title and tags only, with the same query language,
   weights, and ranking as open posts — a word that exists only inside
@@ -185,6 +194,9 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
   `fetchEncrypted`, `fetchAllEncrypted`, `publishEncrypted`.
 - `frontend/src/App.tsx` — writer encrypt toggle + one-time key box;
   reader locked cards with local unlock.
+- `frontend/src/lib/offline.ts` — the envelope cache
+  (`saveCachedEncryptedPosts`, `loadCachedEncryptedPosts`,
+  `mergeEncryptedPosts`; ciphertext only, extra fields refused).
 - `frontend/src/index.css` — locked-section and unlock-form styles.
 - `scripts/encrypted_check.py` + `scripts/encrypted_harness.mjs` —
   Python↔TypeScript agreement (ciphertext, CID, signature,
@@ -200,8 +212,12 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
 
 - An envelope too large for one 1 MiB WebSocket message (near the
   ciphertext cap, after base64) replicates over HTTP gossip only.
-- Locked envelopes are not cached for offline reading (the envelope
-  is public data and could be; the decrypted body must never be).
+- The offline envelope cache is bounded (100 envelopes, ~1 MiB,
+  oldest dropped first): a large locked back-catalogue is not
+  fully available offline, and an envelope larger than the whole
+  cache budget is not cached at all. The key is still the
+  reader's to keep — a cached envelope without its key unlocks
+  nothing.
 - No key-rotation or re-keying story: a compromised key cannot be
   revoked — the author publishes a new envelope with a new key, and
   old copies keep working for whoever already holds the old key.

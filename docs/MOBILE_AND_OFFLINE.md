@@ -35,26 +35,44 @@ and below.
 A node can go away, and so can the reader's connection. Posts the
 browser already fetched are saved in `localStorage`
 (`cypherstack.posts.cache`), so the reader keeps working offline.
+Locked posts ride along as envelopes under their own key
+(`cypherstack.encrypted.cache`): the signed ciphertext and its
+plaintext teaser are public data, so a reader holding the key can
+still unlock offline — the key and the decrypted body are never
+cached.
 
 ### Behaviour
 
 1. **On load**, the feed starts from the cache immediately — the reader
-   sees posts before the node even answers.
-2. **On a successful fetch**, the fresh posts replace the cache.
-3. **When no node answers**, the reader shows the cached posts with a
-   status line that says so, including the cache's age
-   (`offline — showing N cached post(s) from <date>`). Cached posts
-   are still signature-verified before display, exactly like fresh
-   ones — a stale cache can never smuggle in a forgery.
+   sees posts (and locked envelopes) before the node even answers.
+2. **On a successful fetch**, the fresh posts replace the cache;
+   fresh envelopes merge into theirs (fresh wins on the same CID,
+   cache-only envelopes survive a node that pruned them). A failed
+   envelope listing keeps the cached envelopes: unknown coverage
+   is not proof the node holds none.
+3. **When no node answers**, the reader shows the cached posts and
+   locked envelopes with a status line that says so, including the
+   cache's age (`offline — showing N cached post(s) and M locked
+   from <date>`). Cached items are still signature-verified before
+   display, exactly like fresh ones — a stale cache can never
+   smuggle in a forgery.
 4. **With no cache either** (first visit, cache cleared), the reader
    falls back to the labelled runtime-generated demo posts, as before.
-5. **Your own posts join the cache** when published, so a post you
-   just wrote stays readable here even if the node never answers.
+5. **Your own posts join the cache** when published — locked ones
+   as envelopes only — so a post you just wrote stays readable (or
+   unlockable, with your key) here even if the node never answers.
 
 ### Bounds and safety
 
 - **200 posts, ~1 MiB of JSON** — newest first, oldest dropped first.
   A single post larger than the whole budget is dropped, not kept.
+  Locked envelopes have their own **100 envelopes, ~1 MiB** budget
+  under the same rules; both caches share the browser's per-origin
+  quota, and a save that hits it fails soft (see below).
+- **Envelopes are exact-shape**: an entry with any field beyond the
+  nine a signed envelope carries — a `key`, a decrypted `body`,
+  anything — is refused on load and dropped on save. The cache
+  holds ciphertext and teaser only, never a secret.
 - **Versioned payload** (`version: 1`): a future format change makes
   old caches load as empty instead of misreading them.
 - **Corrupt entries are deleted** on sight, so one bad write cannot
@@ -69,26 +87,32 @@ browser already fetched are saved in `localStorage`
 
 ### Privacy
 
-The cache holds only the signed posts themselves — public by design.
-No identity, no private key, no follows/blocks (those live under
-their own keys), no read history, no timestamps of what you read.
-Clearing the browser's site data clears the cache; so does the
-`clearCachedPosts()` helper. Nothing in the cache is ever sent
-anywhere: it is only read back by the same browser.
+The caches hold only the signed posts and envelopes themselves —
+public by design. No identity, no private key, no decryption key,
+no decrypted body, no follows/blocks (those live under their own
+keys), no read history, no timestamps of what you read. Clearing
+the browser's site data clears the caches; so do the
+`clearCachedPosts()` / `clearCachedEncryptedPosts()` helpers.
+Nothing in a cache is ever sent anywhere: it is only read back by
+the same browser.
 
 ## Files
 
-- `frontend/src/lib/offline.ts` — the cache: `saveCachedPosts`,
-  `loadCachedPosts`, `mergePosts`, `trimForCache`, `clearCachedPosts`.
-  Pure functions over a `Storage`-like object, so they are testable
+- `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
+  `loadCachedPosts`, `mergePosts`, `trimForCache`, `clearCachedPosts`,
+  and the envelope twins `saveCachedEncryptedPosts`,
+  `loadCachedEncryptedPosts`, `mergeEncryptedPosts`,
+  `trimEncryptedForCache`, `clearCachedEncryptedPosts`. Pure
+  functions over a `Storage`-like object, so they are testable
   without a browser.
 - `frontend/src/App.tsx` — starts the feed from the cache, saves on
   fetch and on publish, shows the offline status.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (27 assertions: round-trip,
-  corrupt/stale entries, merge rules, both caps, failing storage).
+  it in Node against a fake storage (52 assertions: round-trip,
+  corrupt/stale entries, merge rules, both caps, failing storage,
+  and the envelope cache's ciphertext-only refusals).
 - `tests/test_offline.py` — pytest wrapper (skipped where node or the
   frontend toolchain is unavailable).
 

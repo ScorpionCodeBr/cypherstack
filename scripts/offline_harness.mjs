@@ -8,7 +8,9 @@
  *
  * It exercises the real TypeScript cache module against a fake
  * in-memory storage: save/load round-trip, corrupt and stale entries,
- * merge rules, the count and byte caps, and a storage that throws.
+ * merge rules, the count and byte caps, and a storage that throws —
+ * for plain posts and for locked envelopes (ciphertext only: an
+ * envelope carrying a key or a plaintext body is refused/dropped).
  * Prints one JSON summary line to stdout and exits non-zero on any
  * failure.
  */
@@ -24,14 +26,22 @@ if (!offlinePath) {
 const offline = await import(pathToFileURL(offlinePath).href)
 const {
   OFFLINE_CACHE_KEY,
+  ENCRYPTED_CACHE_KEY,
   CACHE_VERSION,
   MAX_CACHED_POSTS,
+  MAX_CACHED_ENCRYPTED,
   MAX_CACHE_BYTES,
+  clearCachedEncryptedPosts,
   clearCachedPosts,
+  isValidEncryptedPost,
   isValidPost,
+  loadCachedEncryptedPosts,
   loadCachedPosts,
+  mergeEncryptedPosts,
   mergePosts,
+  saveCachedEncryptedPosts,
   saveCachedPosts,
+  trimEncryptedForCache,
   trimForCache,
 } = offline
 
@@ -177,4 +187,111 @@ saveCachedPosts(storage, posts)
 clearCachedPosts(storage)
 check(loadCachedPosts(storage) === null, 'clear removes the cache')
 
-console.log(JSON.stringify({ ok: true, checks: 11 }))
+// 12. Locked envelopes: ciphertext-only cache under its own key.
+function makeEnvelope(n, createdAt, ciphertextBytes = 64) {
+  return {
+    version: 1,
+    author: 'a'.repeat(64),
+    title: `Locked ${n}`,
+    tags: ['test'],
+    algorithm: 'xsalsa20-poly1305',
+    ciphertext: Buffer.alloc(ciphertextBytes, 7).toString('base64'),
+    created_at: createdAt,
+    cid: `cs1-enc-${n.toString(16).padStart(64, '0')}`,
+    signature: 'b'.repeat(128),
+  }
+}
+const envStorage = makeStorage()
+check(loadCachedEncryptedPosts(envStorage) === null, 'empty envelope storage loads null')
+const envelopes = [makeEnvelope(1, 1000), makeEnvelope(2, 2000)]
+check(saveCachedEncryptedPosts(envStorage, envelopes) === true, 'envelope save returns true')
+const loadedEnv = loadCachedEncryptedPosts(envStorage)
+check(loadedEnv !== null && loadedEnv.posts.length === 2, 'envelope round-trip keeps both')
+check(loadedEnv.posts[0].cid === envelopes[1].cid, 'envelope round-trip sorts newest first')
+check(
+  envStorage._raw(OFFLINE_CACHE_KEY) === null &&
+    envStorage._raw(ENCRYPTED_CACHE_KEY) !== null,
+  'envelopes live under their own cache key',
+)
+check(isValidEncryptedPost(makeEnvelope(3, 3000)) === true, 'valid envelope passes validation')
+check(
+  isValidEncryptedPost({ ...makeEnvelope(3, 3000), cid: 'cs1-plain' }) === false,
+  'plain-post CID fails envelope validation',
+)
+check(
+  isValidEncryptedPost({ ...makeEnvelope(3, 3000), algorithm: 'rot13' }) === false,
+  'wrong algorithm fails envelope validation',
+)
+check(
+  isValidEncryptedPost(makeEnvelope(3, 3000, 40)) === false,
+  'ciphertext too short to hold a body fails validation',
+)
+check(
+  isValidEncryptedPost({ ...makeEnvelope(3, 3000), tags: ['x', 'x'] }) === false,
+  'duplicate tags fail envelope validation',
+)
+// A key or plaintext body attached to the object must never reach
+// disk: refused on load, dropped on save.
+const poisoned = { ...makeEnvelope(4, 4000), key: 'do-not-store-this-key', body: 'do-not-store-this-body' }
+check(isValidEncryptedPost(poisoned) === false, 'envelope carrying a key/body is refused')
+saveCachedEncryptedPosts(envStorage, [poisoned])
+check(
+  !envStorage._raw(ENCRYPTED_CACHE_KEY).includes('do-not-store'),
+  'save drops key/body instead of writing them to disk',
+)
+envStorage._setRaw(
+  ENCRYPTED_CACHE_KEY,
+  JSON.stringify({ version: CACHE_VERSION, savedAt: Date.now(), posts: [poisoned] }),
+)
+check(loadCachedEncryptedPosts(envStorage) === null, 'cached key/body entry loads null')
+// Merge, caps, corruption, failing storage, clear — same rules as posts.
+const mergedEnv = mergeEncryptedPosts(
+  [makeEnvelope(1, 1000), makeEnvelope(9, 500)],
+  [{ ...makeEnvelope(1, 1000), title: 'Fresh teaser' }, makeEnvelope(2, 2000)],
+)
+check(mergedEnv.length === 3, 'envelope merge keeps the union of both sides')
+check(
+  mergedEnv.find((e) => e.cid === makeEnvelope(1, 0).cid).title === 'Fresh teaser',
+  'envelope merge lets the fresh copy win on the same CID',
+)
+const manyEnv = Array.from({ length: 150 }, (_, i) => makeEnvelope(i + 1, i))
+const trimmedEnv = trimEncryptedForCache(manyEnv)
+check(trimmedEnv.length === MAX_CACHED_ENCRYPTED, 'envelope count cap keeps 100')
+check(trimmedEnv[0].created_at === 149, 'envelope count cap keeps the newest')
+const bigEnv = Array.from({ length: 10 }, (_, i) =>
+  makeEnvelope(i + 1, i, 200_000),
+)
+const byteEnv = trimEncryptedForCache(bigEnv)
+check(
+  byteEnv.length > 0 && JSON.stringify(byteEnv).length <= MAX_CACHE_BYTES,
+  'envelope byte cap keeps the payload within budget',
+)
+check(
+  trimEncryptedForCache([makeEnvelope(1, 1, 900_000)]).length === 0,
+  'oversized single envelope is dropped',
+)
+envStorage._setRaw(ENCRYPTED_CACHE_KEY, '{not json')
+check(loadCachedEncryptedPosts(envStorage) === null, 'corrupt envelope cache loads null')
+check(envStorage._raw(ENCRYPTED_CACHE_KEY) === null, 'corrupt envelope entry is deleted')
+check(
+  saveCachedEncryptedPosts(makeFailingStorage(), envelopes) === false,
+  'failing storage: envelope save returns false',
+)
+check(
+  loadCachedEncryptedPosts(makeFailingStorage()) === null,
+  'failing storage: envelope load returns null',
+)
+// Effective time: a future-dated envelope first seen earlier does
+// not pin itself above an envelope received after it.
+const futureEnv = makeEnvelope(20, 9_999_999)
+const honestEnv = makeEnvelope(21, 5000)
+const orderedEnv = mergeEncryptedPosts([], [futureEnv, honestEnv], {
+  [futureEnv.cid]: 4000,
+  [honestEnv.cid]: 5000,
+})
+check(orderedEnv[0].cid === honestEnv.cid, 'future-dated envelope orders by first sighting')
+saveCachedEncryptedPosts(envStorage, envelopes)
+clearCachedEncryptedPosts(envStorage)
+check(loadCachedEncryptedPosts(envStorage) === null, 'clear removes the envelope cache')
+
+console.log(JSON.stringify({ ok: true, checks: 12 }))
