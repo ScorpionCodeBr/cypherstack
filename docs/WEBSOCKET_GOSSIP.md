@@ -106,26 +106,29 @@ skipped over WebSocket and still replicates over HTTP gossip, whose
 body bound is larger.
 
 Author-signed retract tombstones ride the same session the same
-way (2026-12-15): `hello`/`have` carry the retracted post CIDs
+way (2026-12-15): `hello`/`have` carry the retracted CIDs — plain
+post CIDs and, since 2026-12-16, encrypted-envelope CIDs —
 each side holds a tombstone for, each side sends the tombstones
 the other did not list, every tombstone is verified at the same
 door as over HTTP (`publish_retract` — only the author key may
-retract a post the node holds), and a newly stored tombstone is
-pushed live to subscribers, so a retract does not wait for the
-next polling round; a replayed, already-known tombstone does not
-re-push. Summaries are validated (well-formed post CIDs only;
-malformed entries dropped, at most 2,000 read) and are only
+retract a post or envelope the node holds), and a newly stored
+tombstone is pushed live to subscribers, so a retract does not
+wait for the next polling round; a replayed, already-known
+tombstone does not re-push. Summaries are validated (well-formed
+post or envelope CIDs only; malformed entries dropped, at most
+2,000 read) and are only
 hints. One session carries at most 1,000 tombstones each way. A
 peer that advertises no `retracts` summaries (an older version)
-is sent none. A tombstone for a post the node never held is
-stored and gossiped anyway, exactly as over HTTP, so the post is
-refused if it arrives later. The local denylist does not
-suppress a tombstone: it is the author's signed public
+is sent none, and an older peer rejects an envelope tombstone as
+invalid and keeps serving the envelope. A tombstone for content
+the node never held is stored and gossiped anyway, exactly as
+over HTTP, so the content is refused if it arrives later. The
+local denylist does not suppress a tombstone: it is the author's signed public
 statement, not the deleted content, HTTP gossip already lists
 every retracted CID (`GET /retracts`), and accepting a tombstone
-for a held post denies that CID locally — suppressing denied
+for held content denies that CID locally — suppressing denied
 CIDs would stop nearly every tombstone from propagating. A
-locally deleted post with no tombstone still advertises nothing,
+locally deleted content with no tombstone still advertises nothing,
 so no local deletion leaks; denied *content* is never advertised
 or sent. See `docs/DELETION.md`.
 

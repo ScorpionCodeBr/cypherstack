@@ -5,6 +5,18 @@ a retract statement naming one of their own posts by CID. A node
 that verifies it stops serving that post and propagates the
 tombstone to peers, so the retract spreads like the post did.
 
+Post-v1.0 hardening (2026-12-16): the named CID may also be an
+encrypted-envelope CID (``cs1-enc-…``), closing the recorded
+"encrypted envelopes are not covered" limit. Same version 1, same
+RID and signature construction, no other format change — a
+backward-compatible extension: an older node rejects an envelope
+tombstone as invalid and keeps serving the envelope, which is the
+honest limit of the extension. Tip-profile TIDs (``cs1-tip-…``)
+remain not retract-able: a profile is replaced by a newer signed
+profile, not tombstoned. Retracting an envelope also does not
+unshare a key already sold or shared — ciphertext copies held
+elsewhere stay decryptable by whoever holds the key.
+
 Honest limits, stated up front (see ``docs/DELETION.md``):
 
 - A tombstone cannot erase copies already downloaded, archived, or
@@ -33,12 +45,19 @@ from .post import (canonical_bytes, check_exact_fields,
                    is_sane_timestamp, loads_strict_json)
 
 VERSION = 1
-_CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
+_CID_RE = re.compile(r"^cs1-(?:enc-)?[0-9a-f]{64}$")
 RID_PREFIX = "cs1-ret-"
 _RID_RE = re.compile(r"^cs1-ret-[0-9a-f]{64}$")
 FIELDS = frozenset({
     "version", "author", "cid", "created_at", "rid", "signature",
 })
+
+
+def is_retractable_cid(cid: object) -> bool:
+    """True for a CID a tombstone may name: a plain post CID
+    (``cs1-…``) or an encrypted-envelope CID (``cs1-enc-…``).
+    Tip-profile TIDs and statement IDs deliberately do not match."""
+    return isinstance(cid, str) and _CID_RE.match(cid) is not None
 
 
 def compute_rid(payload: dict) -> str:
@@ -48,7 +67,7 @@ def compute_rid(payload: dict) -> str:
 
 @dataclass
 class RetractStatement:
-    """One signed tombstone for one post CID."""
+    """One signed tombstone for one post or envelope CID."""
 
     author: str
     cid: str
@@ -96,8 +115,7 @@ class RetractStatement:
         if self.version != VERSION or isinstance(self.version, bool):
             return False
         if not is_canonical_author(self.author) \
-                or not (isinstance(self.cid, str)
-                        and _CID_RE.match(self.cid)) \
+                or not is_retractable_cid(self.cid) \
                 or not isinstance(self.rid, str) \
                 or not _RID_RE.match(self.rid) \
                 or not is_canonical_signature(self.signature):
@@ -115,8 +133,8 @@ def create_retract_statement(identity: Identity, cid: str,
                              created_at: int | None = None
                              ) -> RetractStatement:
     """Sign a tombstone for ``cid`` with the author's key."""
-    if not isinstance(cid, str) or not _CID_RE.match(cid):
-        raise ValueError(f"not a post CID: {cid!r}")
+    if not is_retractable_cid(cid):
+        raise ValueError(f"not a post or envelope CID: {cid!r}")
     stamp = int(created_at if created_at is not None else time.time())
     if not is_sane_timestamp(stamp):
         raise ValueError("created_at is outside the sane window")

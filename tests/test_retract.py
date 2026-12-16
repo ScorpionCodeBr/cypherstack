@@ -210,3 +210,8 @@ def test_retract_typescript_check_script():
     assert "[ok] forged signature rejected" in result.stdout
     assert "[ok] stranger's tombstone retracts nothing" in result.stdout
     assert "[ok] TypeScript statement verifies in Python" in result.stdout
+    assert "[ok] envelope retract statement identical to Python" in result.stdout
+    assert "[ok] author's tombstone retracts the envelope" in result.stdout
+    assert "[ok] stranger's tombstone retracts no envelope" in result.stdout
+    assert "[ok] create rejects a tip-profile CID" in result.stdout
+    assert "[ok] TypeScript envelope statement verifies in Python" in result.stdout

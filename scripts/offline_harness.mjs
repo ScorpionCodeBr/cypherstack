@@ -354,8 +354,15 @@ check(
   isValidRetractStatementShape({
     ...makeRetract(3, 3000),
     cid: `cs1-enc-${'0'.repeat(64)}`,
+  }) === true,
+  'envelope CID passes tombstone validation',
+)
+check(
+  isValidRetractStatementShape({
+    ...makeRetract(3, 3000),
+    cid: `cs1-tip-${'0'.repeat(64)}`,
   }) === false,
-  'envelope CID fails tombstone validation',
+  'tip-profile CID fails tombstone validation',
 )
 check(
   isValidRetractStatementShape({ ...makeRetract(3, 3000), author: 'A'.repeat(64) }) === false,
@@ -439,6 +446,21 @@ check(
   rememberCachedRetracts(retractStorage, []) === true &&
     loadCachedRetracts(retractStorage).statements.length === 2,
   'remembering nothing keeps the tombstone cache',
+)
+// An envelope tombstone is remembered and loaded back like a
+// post tombstone, so a retracted locked post stays hidden offline
+// (App.tsx still re-verifies it against the envelope before
+// hiding anything — shape alone hides nothing).
+const envelopeTombstone = {
+  ...makeRetract(7, 7000),
+  cid: `cs1-enc-${'7'.repeat(64)}`,
+}
+check(
+  rememberCachedRetracts(retractStorage, [envelopeTombstone]) === true &&
+    loadCachedRetracts(retractStorage).statements.some(
+      (statement) => statement.cid === envelopeTombstone.cid,
+    ),
+  'envelope tombstone is remembered in the cache',
 )
 clearCachedRetracts(retractStorage)
 check(loadCachedRetracts(retractStorage) === null, 'clear removes the tombstone cache')

@@ -6,8 +6,11 @@ Proves the TypeScript retract module
 library (``cypherstack/retract.py``): the same content ID and
 signature for a fixed identity, a Python tombstone verifies in
 TypeScript and vice versa, tampered/forged/malformed statements are
-rejected on both sides, and the reader-side rule — only the post's
-own author key can retract it — holds for a stranger's tombstone.
+rejected on both sides, and the reader-side rule — only the
+content's own author key can retract it — holds for a stranger's
+tombstone. Both CID kinds are proved: a plain post CID and an
+encrypted-envelope CID (byte-identical envelope tombstone on both
+sides), while a tip-profile TID is rejected on both sides.
 
 It compiles the real module with the project's own ``tsc`` and runs
 ``scripts/retract_harness.mjs`` against it in Node — the same
@@ -35,6 +38,7 @@ HARNESS = ROOT / "scripts" / "retract_harness.mjs"
 
 sys.path.insert(0, str(ROOT))
 
+from cypherstack.encrypted import EncryptedPost  # noqa: E402
 from cypherstack.identity import Identity  # noqa: E402
 from cypherstack.post import Post  # noqa: E402
 from cypherstack.retract import create_retract_statement  # noqa: E402
@@ -54,12 +58,37 @@ def _fixture() -> dict:
     # over a statement nobody has to honour.
     stranger_statement = create_retract_statement(
         stranger, post.cid, created_at=CREATED_AT)
+    # An encrypted envelope by the same author (fixed key and nonce
+    # so the CID is deterministic) and its tombstones: the
+    # author's, which must be byte-identical in TypeScript, and a
+    # stranger's, which must retract nothing.
+    envelope, _key = EncryptedPost.create(
+        author, "Locked", "sealed body", key=bytes.fromhex("22" * 32),
+        created_at=CREATED_AT, nonce=bytes.fromhex("44" * 24))
+    envelope_statement = create_retract_statement(
+        author, envelope.cid, created_at=CREATED_AT)
+    stranger_envelope_statement = create_retract_statement(
+        stranger, envelope.cid, created_at=CREATED_AT)
+    # A tip-profile TID is never retract-able: Python must refuse
+    # to create one here, and the harness proves TypeScript does
+    # too (and that a hand-signed tip tombstone verifies nowhere).
+    try:
+        create_retract_statement(
+            author, f"cs1-tip-{'a' * 64}", created_at=CREATED_AT)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Python created a tip-profile tombstone")
     return {
         "author": author.public_key_hex,
         "stranger": stranger.public_key_hex,
         "post": {"cid": post.cid, "author": post.author},
         "statement": statement.to_dict(),
         "stranger_statement": stranger_statement.to_dict(),
+        "envelope": {"cid": envelope.cid, "author": envelope.author},
+        "envelope_statement": envelope_statement.to_dict(),
+        "stranger_envelope_statement":
+            stranger_envelope_statement.to_dict(),
     }
 
 
@@ -76,7 +105,9 @@ def main() -> int:
     # The Python side must accept its own fixture before TypeScript
     # is asked to agree with it.
     from cypherstack.retract import RetractStatement
-    for name in ("statement", "stranger_statement"):
+    for name in ("statement", "stranger_statement",
+                 "envelope_statement",
+                 "stranger_envelope_statement"):
         rebuilt = RetractStatement.from_dict(fixture[name])
         if not rebuilt.verify(now=CREATED_AT):
             print(f"FAIL: Python does not verify its own {name}")
@@ -142,8 +173,21 @@ def main() -> int:
         return 1
     print("  [ok] TypeScript statement verifies in Python")
 
+    # Same vice versa for the envelope tombstone.
+    ts_envelope_statement = summary["ts_envelope_statement"]
+    if ts_envelope_statement != fixture["envelope_statement"]:
+        print("FAIL: TypeScript envelope statement differs from Python")
+        return 1
+    if not RetractStatement.from_dict(ts_envelope_statement).verify(
+            now=CREATED_AT):
+        print("FAIL: Python does not verify the TypeScript "
+              "envelope statement")
+        return 1
+    print("  [ok] TypeScript envelope statement verifies in Python")
+
     print("PASS: retract verified (content ID and signature match "
-          "Python, tampering rejected, only the author retracts)")
+          "Python for post and envelope tombstones, tampering "
+          "rejected, only the author retracts)")
     return 0
 
 

@@ -224,3 +224,13 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
 - No forward secrecy or per-reader keys: one key opens the post for
   everyone who holds it. That is the design (a sold key is a sold
   key), not a bug — but it means a leaked key leaks the post.
+- Author retract covers envelopes since 2026-12-16: the author
+  signs a tombstone naming the envelope CID (`cs1-enc-…`, same
+  statement kind as for a plain post; see `docs/DELETION.md`), and
+  a verifying node stops serving the envelope, refuses
+  re-admission, and gossips the tombstone; the reader hides it and
+  purges its offline cache on a verified tombstone. Limits: an
+  older node rejects an envelope tombstone as invalid and keeps
+  serving the envelope, and retracting does not unshare a key
+  already sold or shared — ciphertext copies held elsewhere stay
+  decryptable by key holders.

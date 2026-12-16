@@ -136,12 +136,16 @@ post, encrypted envelope, or tip profile (and any pruned post or envelope) is
 remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
 Author retract is implemented in the reader too: your own posts
-carry a retract control that signs a tombstone locally and
-publishes it to the node, and the reader hides a post only when a
-fetched or remembered tombstone verifies and is signed by that
-post's own author key — a stranger's tombstone hides nothing, and
-a verified retraction is remembered locally so a later node still
-serving the post cannot resurrect it in this browser (see
+and locked envelopes carry a retract control that signs a
+tombstone locally and publishes it to the node, and the reader
+hides content only when a fetched or remembered tombstone
+verifies and is signed by that content's own author key — a
+stranger's tombstone hides nothing, and a verified retraction is
+remembered locally so a later node still serving the content
+cannot resurrect it in this browser. Envelope tombstones are a
+backward-compatible extension: an older node rejects one as
+invalid and keeps serving the envelope, and retracting an
+envelope does not unshare a key already sold or shared (see
 [`docs/DELETION.md`](docs/DELETION.md)).
 Key revocation and rotation are implemented end to end too: an
 author can pre-commit to a successor key while safe and later
@@ -159,7 +163,7 @@ node count, computed from public gossip listings, never from
 tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-567 Python tests passing; the frontend production build passes. The
+575 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

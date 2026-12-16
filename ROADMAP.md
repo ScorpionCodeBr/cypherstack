@@ -150,12 +150,15 @@
   purge of the initial cache render — so an unreachable node, a
   failed retract listing, or an older node still serving the post
   no longer resurrects a retraction this browser already
-  verified; only tombstones verified against a held post are
+  verified; only tombstones verified against held content are
   remembered, and your own only once a node accepts it. Limits:
   per-browser, bounded (an evicted tombstone can resurrect if a
-  node still serves the post and no listing answers), clearing
-  site data forgets it, envelopes still not covered. The offline
-  harness now runs 79 assertions.
+  node still serves the content and no listing answers), clearing
+  site data forgets it. The offline harness now runs 81
+  assertions. Envelope tombstones joined this memory 2026-12-16
+  (see the deletion item below): remembered envelope tombstones
+  hide and purge cached envelopes on load, in the mount purge,
+  and in the offline fallback.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation
@@ -314,9 +317,10 @@
   and never marks the node unreachable for posts. Extended again
   2026-12-16 (post-v1.0 hardening): the page also polls each peer's
   public `GET /retracts` listing best-effort and counts copies per
-  author retract tombstone (by the retracted post CID it names),
-  least-copied first, so a tombstone held by a single sampled node —
-  as fragile as a single-copy post, since the retracted post can
+  author retract tombstone (by the retracted post or envelope CID
+  it names), least-copied first, so a tombstone held by a single
+  sampled node — as fragile as a single-copy post, since the
+  retracted content can
   resurrect from peers that never saw it — is no longer invisible; a
   failed or absent retract listing is unknown coverage, never zero,
   and never marks the node unreachable for posts. Extended again
@@ -394,7 +398,25 @@
   node holds the tombstone afterwards (newly stored or already
   known, so retries do not error), False for a forged or
   stranger-signed tombstone or an unreachable node; 2 more tests
-  in `tests/test_retract.py` (5 total). Of the other
+  in `tests/test_retract.py` (5 total). Extended 2026-12-16
+  (post-v1.0 hardening) to encrypted envelopes, closing the
+  recorded "encrypted envelopes are not covered" limit: a
+  tombstone's CID may be `cs1-enc-…` (same version 1, same
+  RID/signature, tip-profile TIDs still not retract-able); a
+  verifying node removes the held envelope, denies the CID,
+  refuses re-admission after undelete or copy-back plus restart,
+  and gossips the tombstone over HTTP and WebSocket; a stranger's
+  pre-tombstone does not block the author's envelope and is
+  replaced once the author's tombstone lands on a holder; the
+  reader's own locked posts carry the two-step retract control
+  and verified envelope tombstones hide/purge cached envelopes,
+  remembered only after a node accepts your own. Limits: an older
+  node rejects an envelope tombstone as invalid and keeps serving
+  the envelope, downloaded copies and already-shared keys are
+  unaffected, and one tombstone per CID means a stranger's
+  pre-tombstone occupies the slot until the content is held;
+  8 tests in `tests/test_retract_envelope.py`, byte-identical
+  envelope tombstone proved by `scripts/retract_check.py`. Of the other
   three blockers, key revocation/rotation is implemented below
   (2026-12-15), and anti-spam/reliable time froze hybrid into
   spec v1 the same day (protocol floor + local policy; local rule

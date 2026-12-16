@@ -282,25 +282,28 @@ def test_retract_copies_counted_once_per_node():
         _fetch({
             "http://one": {"cids": [CID_C],
                            "retracted_cids": [CID_A, CID_A, CID_B]},
-            # A retract names a plain post CID: envelope CIDs and
-            # junk are dropped, never counted as tombstones.
+            # A retract names a plain post CID or an envelope CID:
+            # both count; tip-profile TIDs and junk are dropped,
+            # never counted as tombstones.
             "http://two": {"cids": [],
                            "retracted_cids": [CID_A, ENC_A,
+                                              "cs1-tip-" + "a" * 64,
                                               "cs1-XYZ", 123]},
         }),
         now=1)
-    assert status.copies_per_retract() == {CID_A: 2, CID_B: 1}
+    assert status.copies_per_retract() == {CID_A: 2, CID_B: 1, ENC_A: 1}
     data = status.to_dict()
-    assert data["distinct_retracts"] == 2
-    assert data["retract_copies_histogram"] == {"1": 1, "2": 1}
-    # Least-copied first: the fragile tombstone leads.
+    assert data["distinct_retracts"] == 3
+    assert data["retract_copies_histogram"] == {"1": 2, "2": 1}
+    # Least-copied first: the fragile tombstones lead.
     assert data["retracts"][0] == {"cid": CID_B, "copies": 1}
     assert data["retracts_truncated"] is False
-    assert [node["retracts"] for node in data["nodes"]] == [2, 1]
+    assert [node["retracts"] for node in data["nodes"]] == [2, 2]
     assert "GET /retracts" in data["basis"]
     page = render_status_page(status)
     assert "Copies per retract tombstone (least-copied first)" in page
-    assert CID_B in page and "2 distinct retract tombstones" in page
+    assert CID_B in page and "3 distinct retract tombstones" in page
+    assert ENC_A in page
 
 
 def test_retract_unknown_is_not_zero_and_node_stays_reachable():

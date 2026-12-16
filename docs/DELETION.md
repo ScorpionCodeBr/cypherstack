@@ -114,28 +114,54 @@ served.
   each side sends the tombstones the peer lacks, a newly stored
   tombstone pushes live to subscribers, older peers without the
   summaries are sent none; see `docs/WEBSOCKET_GOSSIP.md`).
-  A tombstone for a post this node never held is stored and
-  gossiped anyway, so the post is refused if it arrives later.
+  Since 2026-12-16 (post-v1.0 hardening) the named CID may also be
+  an encrypted-envelope CID (`cs1-enc-…`), closing the recorded
+  "encrypted envelopes are not covered" limit: same version 1,
+  same RID and signature construction, no other format change.
+  A node that verifies an envelope tombstone removes the held
+  envelope (memory and file), records the denial, refuses
+  re-admission even after an operator undelete or a copy-back
+  plus restart, and gossips the tombstone over the same HTTP and
+  WebSocket paths. Tip-profile TIDs (`cs1-tip-…`) remain not
+  retract-able — a profile is replaced by a newer signed profile.
+  A tombstone for a post or envelope this node never held is
+  stored and gossiped anyway, so the content is refused if it
+  arrives later — but only when the tombstone's author matches
+  the content's author, so a stranger's pre-tombstone cannot
+  block the real author's post or envelope.
   The local denylist does not suppress a tombstone: it is the
   author's signed public statement, not the deleted content,
   `GET /retracts` already lists every retracted CID, and
-  accepting a tombstone for a held post denies that CID here —
+  accepting a tombstone for held content denies that CID here —
   suppressing denied CIDs would stop nearly every tombstone
-  from propagating, while a locally deleted post with no
+  from propagating, while locally deleted content with no
   tombstone still advertises nothing, so no local deletion
   leaks. Limits: copies already downloaded are not
   erased, nodes may refuse tombstones, and whoever holds the
   author key can sign one. There is no retract-everything message.
+  The envelope form is a backward-compatible extension, so an
+  older node rejects an envelope tombstone as invalid and keeps
+  serving the envelope — the retract only spreads as nodes
+  upgrade. Retracting an envelope does not unshare a key already
+  sold or shared: ciphertext copies held elsewhere remain
+  decryptable by whoever holds the key. A node stores one
+  tombstone per CID, so a stranger's pre-tombstone for unseen
+  content occupies that slot until the node holds the content;
+  the author's own tombstone then replaces it and removes the
+  content, but gossip summaries name CIDs only, so the author's
+  replacement does not automatically re-spread to nodes holding
+  the stranger's version.
   The reader implements it too (`frontend/src/lib/retract.ts`,
   byte-identical to `cypherstack/retract.py`, proved by
-  `scripts/retract_check.py`): your own posts carry a two-step
-  retract control that signs locally and publishes to the node,
-  and on load a post a node still serves is hidden — and purged
-  from the offline cache — only when the fetched tombstone
-  verifies and is signed by that post's own author key. The
-  `GET /retracts` listing alone hides nothing, a stranger's
-  tombstone hides nothing, and a failed listing is unknown
-  coverage, not proof nothing was retracted. Since 2026-12-16
+  `scripts/retract_check.py`): your own posts and locked
+  envelopes carry a two-step retract control that signs locally
+  and publishes to the node, and on load content a node still
+  serves is hidden — and purged from its offline cache — only
+  when the fetched tombstone verifies and is signed by that
+  content's own author key. The `GET /retracts` listing alone
+  hides nothing, a stranger's tombstone hides nothing, and a
+  failed listing is unknown coverage, not proof nothing was
+  retracted. Since 2026-12-16
   (post-v1.0 hardening) the reader also remembers tombstones it
   has verified (`cypherstack.retracts.cache`, newest 1,000 /
   ~512 KiB, exact six-field shape) and re-verifies them against
@@ -148,8 +174,9 @@ served.
   per-browser and bounded — clearing site data forgets it, and an
   evicted tombstone can let its post reappear if a node still
   serves it and no listing answers (see
-  `docs/MOBILE_AND_OFFLINE.md`). A tombstone names a
-  plain post CID only; encrypted envelopes are not covered.
+  `docs/MOBILE_AND_OFFLINE.md`). Remembered tombstones cover
+  envelope CIDs too, and the offline fallback filters cached
+  envelopes through them.
   A Python author publishes one to a remote node with
   `publish_retract_statement()` in `cypherstack/node.py` — the
   counterpart of the remote publish helpers for posts, encrypted
@@ -186,10 +213,20 @@ stranger-signed tombstones refused at the door, an older peer
 without summaries sent none, a tombstone for a locally deleted
 post still replicating, and the summary-read and session-send
 caps. `tests/test_retract.py` (5 tests) pins the reader half:
-the TypeScript mirror agrees with Python (same RID and signature,
-tampering rejected, only the author retracts), the reader's
-HTTP flow accepts the author's tombstone while refusing a
-stranger's, and the Python remote publish helper stores and
-replays the author's tombstone while reporting False for a
-stranger's, a forged one, an unreachable node, and a `.onion`
-node without a Tor proxy.
+the TypeScript mirror agrees with Python (same RID and signature
+for post and envelope tombstones, tampering and tip-profile TIDs
+rejected, only the author retracts), the reader's HTTP flow
+accepts the author's tombstone while refusing a stranger's, and
+the Python remote publish helper stores and replays the author's
+tombstone while reporting False for a stranger's, a forged one,
+an unreachable node, and a `.onion` node without a Tor proxy.
+`tests/test_retract_envelope.py` (8 tests) pins the envelope
+half on the node: create/verify and tip-TID rejection, held
+envelope removed (memory, file, denial) with re-admission
+refused after undelete, stranger tombstone refused for a held
+envelope, unseen author tombstone refusing the envelope without
+consuming quota, stranger pre-tombstone not blocking the author's
+envelope (and being replaced once the author's tombstone lands
+on a holder), copy-back plus restart not resurrecting it, and
+propagation over HTTP and WebSocket gossip with no retract
+oracle at the envelope door.

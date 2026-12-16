@@ -50,10 +50,11 @@ post would reappear and be re-cached.
 
 1. **On load**, the feed starts from the cache immediately — the reader
    sees posts (and locked envelopes) before the node even answers.
-   Tombstone verification is asynchronous, so a cached post its
-   author later retracted can be on screen for the first moments;
-   a mount effect then purges it from the feed and the post cache
-   as soon as the remembered tombstone verifies.
+   Tombstone verification is asynchronous, so cached content its
+   author later retracted — a plain post or a locked envelope —
+   can be on screen for the first moments; a mount effect then
+   purges it from the feed and its cache as soon as the remembered
+   tombstone verifies.
 2. **On a successful fetch**, the fresh posts replace the cache;
    fresh envelopes merge into theirs (fresh wins on the same CID,
    cache-only envelopes survive a node that pruned them). A failed
@@ -72,16 +73,17 @@ post would reappear and be re-cached.
    unlockable, with your key) here even if the node never answers.
 6. **Verified tombstones are remembered.** On a successful fetch,
    remembered tombstones are consulted (and re-verified against
-   each post) before the node's listing, so a failed listing or a
-   node still serving the post cannot resurrect it; newly verified
-   tombstones join the cache, including one listed for a post held
-   only in the post cache. Offline, cached posts are filtered
-   through remembered tombstones before display and hidden ones
-   are purged from the post cache. Your own tombstone is
-   remembered once a node accepts it — not before, so a failed
-   publish keeps the post (and its retract control, for retrying)
-   visible here instead of hiding it locally while it is still up
-   everywhere else.
+   each post and envelope) before the node's listing, so a failed
+   listing or a node still serving the content cannot resurrect
+   it; newly verified tombstones join the cache, including one
+   listed for content held only in a cache. Offline, cached posts
+   and envelopes are filtered through remembered tombstones
+   before display and hidden ones are purged from their cache.
+   Your own tombstone — for a post or a locked envelope — is
+   remembered once a node accepts it, not before, so a failed
+   publish keeps the content (and its retract control, for
+   retrying) visible here instead of hiding it locally while it
+   is still up everywhere else.
 
 ### Bounds and safety
 
@@ -152,7 +154,7 @@ the same browser.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (79 assertions: round-trip,
+  it in Node against a fake storage (81 assertions: round-trip,
   corrupt/stale entries, merge rules, the caps, failing storage,
   the envelope cache's ciphertext-only refusals, and the tombstone
   cache's exact-shape refusals and deduplication).
@@ -164,10 +166,12 @@ the same browser.
 - The tombstone memory is per-browser and bounded: a retraction
   verified on your laptop is not remembered on your phone, clearing
   site data forgets it, and a tombstone evicted past the
-  1,000-statement cap can let its post reappear if a node still
-  serves it and no listing is available. Encrypted envelopes are
-  not covered by tombstones at all, and copies of a retracted post
-  held elsewhere are not erased — see `docs/DELETION.md`.
+  1,000-statement cap can let its content reappear if a node
+  still serves it and no listing is available. Copies of
+  retracted content held elsewhere are not erased, an older node
+  keeps serving a retracted envelope (it rejects the envelope
+  tombstone as invalid), and a key already shared still opens
+  downloaded ciphertext — see `docs/DELETION.md`.
 - The cache is per-browser: a post fetched on your laptop is not on
   your phone until that phone fetches it from a node. Syncing a
   reader's cache across their own devices would need a keyed, signed

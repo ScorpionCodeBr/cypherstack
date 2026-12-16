@@ -55,3 +55,6 @@ def test_offline_cache_check_script():
     assert "[ok] same post and author keeps only the newest tombstone" in result.stdout
     assert "[ok] tombstone count cap keeps 1000" in result.stdout
     assert "[ok] remembering a tombstone merges with the cached ones" in result.stdout
+    assert "[ok] envelope CID passes tombstone validation" in result.stdout
+    assert "[ok] tip-profile CID fails tombstone validation" in result.stdout
+    assert "[ok] envelope tombstone is remembered in the cache" in result.stdout

@@ -9,7 +9,7 @@ exposes to gossip (``GET /posts``, ``GET /encrypted``,
 listings sync uses). Encrypted posts
 are counted by envelope CID only: never ciphertext, title, or key,
 none of which the listing carries. Author retract tombstones are
-counted by the retracted post CID they name: a tombstone held by one
+counted by the retracted post or envelope CID they name: a tombstone held by one
 sampled node is as fragile as a single-copy post, because if that
 node dies the retracted post can resurrect from peers that never saw
 the tombstone, so tombstone copies belong on the page too. Key
@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from .encrypted import is_valid_encrypted_cid
 from .post import is_canonical_author, is_sane_timestamp
 from .revocation import KINDS as REVOCATION_KINDS, MAX_SEQ, is_valid_rid
+from .retract import is_retractable_cid
 from .store import is_valid_cid
 from .tips import is_valid_tip_tid
 
@@ -341,7 +342,7 @@ class NetworkStatus:
                 "GET /posts, GET /encrypted, GET /retracts, "
                 "GET /revocations, and GET /tips gossip listings "
                 "(envelope CIDs only, never ciphertext, title, or "
-                "key; retracts counted by the retracted post CID "
+                "key; retracts counted by the retracted post or envelope CID "
                 "each tombstone names; revocations counted by the "
                 "public author/kind/seq/RID summary only, never a "
                 "successor key, commitment, or signature; tip "
@@ -374,7 +375,9 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     the node unreachable when its posts listing is valid. The same
     holds for an absent or non-list ``retracted_cids``: retract
     coverage is unknown (``None``), never zero. A retract names a
-    plain post CID, so entries are validated as plain CIDs. The same
+    plain post CID or an encrypted-envelope CID, so entries are
+    validated as retractable CIDs (tip-profile TIDs never count).
+    The same
     holds for an absent or non-list ``revocation_statements`` (an
     older peer's ``/revocations`` listing names authors but carries
     no per-statement summaries): revocation coverage is unknown
@@ -420,7 +423,7 @@ def sample_from_listing(url: str, listing) -> NodeSample:
     raw_retracted = listing.get("retracted_cids")
     if isinstance(raw_retracted, list):
         valid_retracted = {cid for cid in raw_retracted
-                           if isinstance(cid, str) and is_valid_cid(cid)}
+                           if is_retractable_cid(cid)}
         retracted_truncated = (
             len(valid_retracted) > MAX_STATUS_CIDS_PER_PEER)
         if retracted_truncated:
@@ -622,8 +625,9 @@ def render_status_page(status: NetworkStatus) -> str:
 <code>GET /tips</code> listings).
 Encrypted posts are counted by envelope CID only — never ciphertext,
 title, or key. Retract tombstones are counted by the retracted post
-CID each one names: a tombstone held by a single sampled node is as
-fragile as a single-copy post, because the retracted post can
+or envelope CID each one names: a tombstone held by a single sampled
+node is as fragile as a single-copy post, because the retracted
+content can
 resurrect from peers that never saw it. Key revocation/rotation
 statements are counted by their public summary only (author key,
 kind, seq, statement RID — never a successor key, commitment, or

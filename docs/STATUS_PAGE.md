@@ -12,7 +12,7 @@ and per author tip profile
 Every volunteer node already exposes public CID listings for gossip
 sync: `GET /posts` for plain posts, `GET /encrypted` for encrypted
 envelopes, `GET /retracts` for author retract tombstones (the
-retracted post CIDs), `GET /revocations` for key
+retracted post or envelope CIDs), `GET /revocations` for key
 revocation/rotation statements (the public per-statement summaries:
 author key, kind, seq, and statement RID), and `GET /tips` for
 author tip profiles (the public per-profile summaries: author key,
@@ -24,7 +24,7 @@ reachable sampled nodes claim to hold it
 (`cypherstack/status.py`), least-copied first in each section, so a
 fragile envelope with a single copy is visible instead of invisible.
 A tombstone held by one sampled node is as fragile as a single-copy
-post: if that node dies, the retracted post can resurrect from peers
+post: if that node dies, the retracted content can resurrect from peers
 that never saw the tombstone, so tombstone copies are shown too. A
 revocation statement held by one sampled node is fragile the same
 way: if that node dies, a stolen or rotated key looks active again
@@ -93,8 +93,8 @@ or missing encrypted, retract, revocation, or tip listing only
 makes
 that node's coverage of that kind unknown (see above); it never
 marks the node unreachable and never invents a zero. Retract
-entries are validated as plain post CIDs, because a tombstone names
-a plain post CID. Revocation summary entries survive only with a
+entries are validated as plain post or encrypted-envelope CIDs,
+because a tombstone names one of those (never a tip-profile TID). Revocation summary entries survive only with a
 canonical author key, a known kind (`commit`/`revoke`), an in-range
 integer seq, and a well-formed RID; any other field an entry
 carries is dropped, so nothing beyond the public summary is counted

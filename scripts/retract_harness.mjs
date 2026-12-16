@@ -38,6 +38,8 @@ const { fromHex, identityFromSecretKey } = await import(
 const {
   createRetractStatement,
   isValidPostCid,
+  isValidRetractCid,
+  statementRetractsEnvelope,
   statementRetractsPost,
   verifyRetractStatement,
 } = retract
@@ -119,7 +121,8 @@ const wrongAuthor = { ...fixture.statement, author: fixture.stranger }
 const extraField = { ...fixture.statement, note: 'trust me' }
 const missingField = { ...fixture.statement }
 delete missingField.created_at
-const encryptedCid = { ...fixture.statement, cid: `cs1-enc-${'a'.repeat(64)}` }
+const swappedCidKind = { ...fixture.statement, cid: `cs1-enc-${'a'.repeat(64)}` }
+const tipCid = { ...fixture.statement, cid: `cs1-tip-${'a'.repeat(64)}` }
 const uppercaseCid = { ...fixture.statement, cid: fixture.post.cid.toUpperCase() }
 const farFuture = { ...fixture.statement, created_at: 4102444800 } // 2100-01-01
 const wrongVersion = { ...fixture.statement, version: 2 }
@@ -129,17 +132,60 @@ check(!(await verifyRetractStatement(forgedSignature)), 'forged signature reject
 check(!(await verifyRetractStatement(wrongAuthor)), 'wrong author rejected')
 check(!(await verifyRetractStatement(extraField)), 'extra field rejected')
 check(!(await verifyRetractStatement(missingField)), 'missing field rejected')
-check(!(await verifyRetractStatement(encryptedCid)), 'encrypted CID rejected')
+check(!(await verifyRetractStatement(swappedCidKind)), 'post tombstone re-pointed at an envelope CID rejected')
+check(!(await verifyRetractStatement(tipCid)), 'tip-profile CID rejected')
 check(!(await verifyRetractStatement(uppercaseCid)), 'non-canonical CID rejected')
 check(!(await verifyRetractStatement(farFuture)), 'far-future statement rejected')
 check(!(await verifyRetractStatement(wrongVersion)), 'wrong version rejected')
 check(!(await verifyRetractStatement(wrongRid)), 'wrong RID rejected')
 check(!(await verifyRetractStatement(null)), 'null statement rejected')
 
-// A tombstone names a plain post CID only.
+// A tombstone names a plain post CID or an envelope CID, never a
+// tip-profile TID or a statement ID.
 check(isValidPostCid(fixture.post.cid), 'plain post CID accepted')
-check(!isValidPostCid(`cs1-enc-${'a'.repeat(64)}`), 'encrypted CID is not a post CID')
+check(!isValidPostCid(fixture.envelope.cid), 'encrypted CID is not a post CID')
 check(!isValidPostCid(fixture.statement.rid), 'statement ID is not a post CID')
+check(isValidRetractCid(fixture.post.cid), 'post CID is retract-able')
+check(isValidRetractCid(fixture.envelope.cid), 'envelope CID is retract-able')
+check(!isValidRetractCid(`cs1-tip-${'a'.repeat(64)}`), 'tip-profile TID is not retract-able')
+check(!isValidRetractCid(fixture.statement.rid), 'statement ID is not retract-able')
+
+// The envelope tombstone must be byte-identical to Python's, the
+// Python one must verify here, and only the envelope's own author
+// key retracts it — a stranger's envelope tombstone is a valid
+// signature that hides nothing.
+const envelopeStatement = await createRetractStatement(
+  identity,
+  fixture.envelope.cid,
+  FIXED_CREATED_AT,
+)
+check(
+  envelopeStatement.rid === fixture.envelope_statement.rid,
+  'envelope retract content ID matches Python',
+)
+check(
+  deepEqual(envelopeStatement, fixture.envelope_statement),
+  'envelope retract statement identical to Python',
+)
+check(
+  await verifyRetractStatement(fixture.envelope_statement),
+  'Python envelope tombstone verifies',
+)
+check(
+  await statementRetractsEnvelope(fixture.envelope_statement, fixture.envelope),
+  "author's tombstone retracts the envelope",
+)
+check(
+  await verifyRetractStatement(fixture.stranger_envelope_statement),
+  "stranger's envelope tombstone signature verifies",
+)
+check(
+  !(await statementRetractsEnvelope(
+    fixture.stranger_envelope_statement,
+    fixture.envelope,
+  )),
+  "stranger's tombstone retracts no envelope",
+)
 
 async function checkThrows(make, label) {
   let threw = false
@@ -155,12 +201,18 @@ await checkThrows(
   'create rejects a malformed CID',
 )
 await checkThrows(
-  () => createRetractStatement(identity, `cs1-enc-${'a'.repeat(64)}`, FIXED_CREATED_AT),
-  'create rejects an encrypted CID',
+  () => createRetractStatement(identity, `cs1-tip-${'a'.repeat(64)}`, FIXED_CREATED_AT),
+  'create rejects a tip-profile CID',
 )
 await checkThrows(
   () => createRetractStatement(identity, fixture.post.cid, 4102444800),
   'create rejects a far-future timestamp',
 )
 
-console.log(JSON.stringify({ ok: true, ts_statement: statement }))
+console.log(
+  JSON.stringify({
+    ok: true,
+    ts_statement: statement,
+    ts_envelope_statement: envelopeStatement,
+  }),
+)

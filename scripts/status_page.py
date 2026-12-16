@@ -78,7 +78,7 @@ def fetch_listing(peer_url: str):
             listing = {**listing, "encrypted_cids": encrypted["cids"]}
     except Exception:
         pass
-    # Best-effort third listing: retracted post CIDs this node
+    # Best-effort third listing: retracted post/envelope CIDs this node
     # claims a tombstone for. Any failure leaves retract coverage
     # unknown for this node; it stays reachable for posts.
     try:

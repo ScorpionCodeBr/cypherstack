@@ -4,11 +4,13 @@
 // form, same content ID, same signature, same validation rules —
 // so a tombstone means the same thing in the Python library and in
 // the reader. An author may sign a retract statement naming exactly
-// one of their own plain posts by CID. A node that verifies it
-// stops serving that post and propagates the tombstone to peers, so
-// the retract spreads like the post did; this reader does the same
-// locally: a verified tombstone from the post's own author hides
-// the post and purges it from the offline cache.
+// one of their own posts by CID — a plain post CID or, since
+// 2026-12-16, an encrypted-envelope CID (cs1-enc-…). A node that
+// verifies it stops serving that post or envelope and propagates
+// the tombstone to peers, so the retract spreads like the content
+// did; this reader does the same locally: a verified tombstone
+// from the content's own author hides it and purges it from the
+// offline cache.
 //
 // Honest limits (see docs/DELETION.md): a tombstone cannot erase
 // copies already downloaded, archived, or held by nodes that refuse
@@ -17,8 +19,13 @@
 // one — including a thief; the signature proves the *key* asked,
 // not which human held it. There is no retract-everything message:
 // each post is retracted explicitly, and each tombstone is
-// auditable. A tombstone names a plain post CID only; encrypted
-// envelopes (cs1-enc-…) are not covered by this statement kind.
+// auditable. The envelope form is a backward-compatible
+// extension (same version 1, same RID/signature): an older node
+// rejects an envelope tombstone as invalid and keeps serving the
+// envelope. Tip-profile TIDs (cs1-tip-…) are never retract-able,
+// and retracting an envelope does not unshare a key already sold
+// or shared — ciphertext copies elsewhere stay decryptable by
+// whoever holds the key.
 
 import nacl from 'tweetnacl'
 
@@ -45,22 +52,32 @@ export const RETRACT_VERSION = 1
 export const RID_PREFIX = 'cs1-ret-'
 
 const POST_CID_RE = /^cs1-[0-9a-f]{64}$/
+const ENCRYPTED_CID_RE = /^cs1-enc-[0-9a-f]{64}$/
 const RID_RE = /^cs1-ret-[0-9a-f]{64}$/
 
 export interface RetractStatement {
   version: number
   author: string // author public key, hex
-  cid: string // the plain post CID being retracted
+  cid: string // the post or envelope CID being retracted
   created_at: number // Unix timestamp, seconds (asserted)
   rid: string
   signature: string
 }
 
 /** A plain post CID (cs1-<sha256>). Encrypted envelope CIDs
- *  (cs1-enc-…) and statement IDs deliberately do not match: a
- *  tombstone names a plain post, nothing else. */
+ *  (cs1-enc-…) and statement IDs deliberately do not match. */
 export function isValidPostCid(value: unknown): boolean {
   return typeof value === 'string' && POST_CID_RE.test(value)
+}
+
+/** A CID a tombstone may name: a plain post CID or an encrypted
+ *  envelope CID (cs1-enc-<sha256>). Tip-profile TIDs and
+ *  statement IDs deliberately do not match. */
+export function isValidRetractCid(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    (POST_CID_RE.test(value) || ENCRYPTED_CID_RE.test(value))
+  )
 }
 
 export function unsignedRetractPayload(
@@ -80,7 +97,8 @@ export async function computeRetractRid(
   return `${RID_PREFIX}${await sha256Hex(canonicalBytes(payload))}`
 }
 
-/** Sign a tombstone for one of your own posts. Nothing is sent
+/** Sign a tombstone for one of your own posts or envelopes.
+ *  Nothing is sent
  *  anywhere — publish the statement to a node (POST /retract), and
  *  gossip carries it from there. Signing is not erasure: copies
  *  already downloaded or archived stay where they are. */
@@ -89,8 +107,8 @@ export async function createRetractStatement(
   cid: string,
   createdAt?: number,
 ): Promise<RetractStatement> {
-  if (!isValidPostCid(cid)) {
-    throw new Error(`not a post CID: ${cid}`)
+  if (!isValidRetractCid(cid)) {
+    throw new Error(`not a post or envelope CID: ${cid}`)
   }
   const stamp = createdAt ?? Math.floor(Date.now() / 1000)
   if (!isSaneTimestamp(stamp)) {
@@ -141,7 +159,7 @@ export async function verifyRetractStatement(
       return false
     }
     if (!isCanonicalAuthor(statement.author)) return false
-    if (!isValidPostCid(statement.cid)) return false
+    if (!isValidRetractCid(statement.cid)) return false
     if (typeof statement.rid !== 'string' || !RID_RE.test(statement.rid)) {
       return false
     }
@@ -174,4 +192,16 @@ export async function statementRetractsPost(
     return false
   }
   return verifyRetractStatement(statement)
+}
+
+/** Does this statement retract this encrypted envelope? The same
+ *  rule as for a plain post: the statement must verify, name the
+ *  envelope's CID, and be signed by the envelope's own author
+ *  key. A stranger's tombstone hides no envelope here, exactly as
+ *  a node refuses it for a held envelope. */
+export async function statementRetractsEnvelope(
+  statement: RetractStatement,
+  envelope: { cid: string; author: string },
+): Promise<boolean> {
+  return statementRetractsPost(statement, envelope)
 }

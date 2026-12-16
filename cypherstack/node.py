@@ -59,7 +59,7 @@ from .pruning import (
     select_for_prune,
     write_archive,
 )
-from .retract import RetractStatement
+from .retract import RetractStatement, is_retractable_cid
 from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
                          KeyStatus, RevocationStatement, resolve_status)
 from .publication import (is_author_hex, render_atom,
@@ -306,18 +306,19 @@ def _parse_encrypted_summaries(value) -> set[str]:
 def _parse_retract_summaries(value) -> set[str]:
     """Validated retracted CIDs from a peer's summary list.
 
-    A retract summary is the retracted post CID alone (the
-    encrypted-envelope pattern): there is at most one tombstone
-    per CID, so the CID by itself decides whether the peer lacks
-    it. Malformed entries are dropped, never fatal, and the read
-    is capped exactly like the other summaries. A summary is only
-    a hint about what to send — the tombstone itself is verified
-    at the door as always."""
+    A retract summary is the retracted CID alone — a plain post
+    CID or an encrypted-envelope CID (the encrypted-envelope
+    pattern): there is at most one tombstone per CID, so the CID
+    by itself decides whether the peer lacks it. Malformed
+    entries are dropped, never fatal, and the read is capped
+    exactly like the other summaries. A summary is only a hint
+    about what to send — the tombstone itself is verified at the
+    door as always."""
     if not isinstance(value, list):
         return set()
     return set(_validated_unique(
         _str_list(value[:MAX_WS_RETRACT_SUMMARIES]),
-        is_valid_cid, MAX_WS_RETRACT_SUMMARIES))
+        is_retractable_cid, MAX_WS_RETRACT_SUMMARIES))
 
 
 def _encrypted_ws_payload(post: EncryptedPost) -> str | None:
@@ -470,12 +471,20 @@ class VolunteerNode:
         self._load_revocations()
         # Author-signed retract tombstones (spec v1 freeze, see
         # retract.py / docs/DELETION.md): verified statements under
-        # <data_dir>/retracts/, one per retracted CID. A tombstoned
-        # post is not served and not re-admitted; the tombstone
-        # itself gossips so peers stop serving it too.
+        # <data_dir>/retracts/, one per retracted CID — a plain
+        # post CID or, since 2026-12-16, an encrypted-envelope
+        # CID. Tombstoned content is not served and not
+        # re-admitted; the tombstone itself gossips so peers stop
+        # serving it too.
         self._retracts: dict[str, RetractStatement] = {}
         self._retracts_dir = Path(data_dir) / "retracts"
         self._load_retracts()
+        # Tombstones load after posts and envelopes, so reconcile
+        # here: content a stored tombstone retracts (its author's
+        # own signature) is not served after a restart even when
+        # its file was copied back, a crash intervened, or the
+        # operator lifted the local denial the tombstone recorded.
+        self._reconcile_retracted()
         # Local anti-spam admission (adversarial review C1, local half;
         # see antispam.py / docs/ANTI_SPAM.md): per-author quota plus
         # a new-author budget, keyed on receipt time. Pinned authors
@@ -971,45 +980,126 @@ class VolunteerNode:
         return self.publish_retract_status(statement) in (
             "stored", "present")
 
+    def _reconcile_retracted(self) -> None:
+        """Drop held content a stored tombstone retracts (startup).
+
+        Tombstones load after posts and envelopes in ``__init__``,
+        so this runs once both are in memory: a post or envelope
+        file copied back by hand, left by a crash, or un-denied by
+        the operator is not served after a restart when the stored
+        tombstone is signed by the content's own author. The
+        denial is recorded before anything is unlinked (and
+        ``deny`` cleans the envelope's first-seen record), exactly
+        as when the tombstone was first accepted. A stranger's
+        tombstone removes nothing. Author content counts are seeded
+        after this runs, so there is nothing to forget here."""
+        for cid, statement in list(self._retracts.items()):
+            if is_valid_encrypted_cid(cid):
+                envelope = self._encrypted.get(cid)
+                if envelope is not None \
+                        and envelope.author == statement.author:
+                    self.store.deny(cid)
+                    del self._encrypted[cid]
+                    (self._encrypted_dir
+                     / f"{cid}.json").unlink(missing_ok=True)
+            else:
+                post = self.store.get(cid)
+                if post is not None and post.author == statement.author:
+                    self.store.deny(cid)  # removes the post itself
+
+    def _drop_retracted_content(self, cid: str, held_post,
+                                held_envelope) -> None:
+        """Remove held content its author's tombstone retracts.
+
+        Caller holds the admission and state locks (the
+        ``delete_content`` order). The refusal is recorded before
+        any file is unlinked, so a crash in between cannot
+        resurrect the content; ``deny`` removes a plain post
+        itself and cleans an envelope's first-seen record, and the
+        envelope copy here is popped and unlinked."""
+        self.store.deny(cid)
+        if held_envelope is not None:
+            self._encrypted.pop(cid, None)
+            (self._encrypted_dir / f"{cid}.json").unlink(missing_ok=True)
+        held = held_post if held_post is not None else held_envelope
+        if held is not None:
+            self._forget_stored_author(held.author)
+
     def publish_retract_status(
             self, statement: RetractStatement) -> str:
         """Accept a tombstone: verify, stop serving, keep to gossip.
 
         Reports the outcome, mirroring :meth:`publish_tips_status`:
         "invalid" (verification failed), "refused" (this node holds
-        the post and its author differs from the signer),
-        "present" (tombstone already known — no state advance), or
-        "stored". Only the author key may retract its own post, so
-        key may retract its own post). A tombstone for a post this
-        node has never seen is still stored, so the post is refused
-        if gossip offers it later. A tombstone for a post the
-        operator already deleted here is stored too: it is the
-        author's public statement, not the deleted content, and
-        storing it keeps the post refused even if the operator
-        later lifts the local deletion.
+        the named post or envelope and its author differs from the
+        signer), "present" (a tombstone for this CID is already
+        known — no state advance), or "stored". Only the author
+        key may retract its own post or encrypted envelope, so a
+        stranger's tombstone for held content is refused and the
+        content keeps being served. A tombstone for content this
+        node has never seen is still stored, so the content is
+        refused if gossip offers it later — but only when the
+        tombstone's author matches the content's author, so a
+        stranger's pre-tombstone cannot block the real author's
+        post or envelope. A tombstone for content the operator
+        already deleted here is stored too: it is the author's
+        public statement, not the deleted content, and storing it
+        keeps the content refused even if the operator later lifts
+        the local deletion.
+
+        One tombstone is stored per CID. If a stranger's
+        pre-tombstone for unseen content occupies that slot, the
+        author's own tombstone replaces it once this node holds
+        the content (and removes the content then); while the
+        content stays unseen the first tombstone wins, a recorded
+        limit of the one-per-CID store and summaries.
         """
         if not statement.verify():
             return "invalid"
-        with self._state_lock:
-            held = self.store.get(statement.cid)
-            if held is not None and held.author != statement.author:
-                return "refused"
-            if statement.cid in self._retracts:
-                return "present"  # already known: no advance, no push
-            _write_json_atomic(
-                self._retracts_dir / f"{statement.cid}.json",
-                statement.to_json())
-            self._retracts[statement.cid] = statement
-            if held is not None:
-                self.store.deny(statement.cid)
-                self._forget_stored_author(held.author)
+        # The admission lock (outer, as in delete_content) keeps a
+        # concurrent publish of the named post or envelope from
+        # slipping past the tombstone check and being stored after
+        # the removal below; the state lock guards the envelope
+        # and tombstone maps.
+        with self._admission_lock:
+            with self._state_lock:
+                if is_valid_encrypted_cid(statement.cid):
+                    held_post = None
+                    held_envelope = self._encrypted.get(statement.cid)
+                else:
+                    held_post = self.store.get(statement.cid)
+                    held_envelope = None
+                held = held_post if held_post is not None \
+                    else held_envelope
+                if held is not None and held.author != statement.author:
+                    return "refused"
+                existing = self._retracts.get(statement.cid)
+                if existing is not None and held is None:
+                    # Already known (whoever signed it): no advance,
+                    # no push. See the one-per-CID limit above.
+                    return "present"
+                if existing is not None \
+                        and existing.author == statement.author:
+                    # The author's tombstone is already known; still
+                    # enforce it on content held again (copied back
+                    # or restored while running), without re-push.
+                    self._drop_retracted_content(
+                        statement.cid, held_post, held_envelope)
+                    return "present"
+                _write_json_atomic(
+                    self._retracts_dir / f"{statement.cid}.json",
+                    statement.to_json())
+                self._retracts[statement.cid] = statement
+                if held is not None:
+                    self._drop_retracted_content(
+                        statement.cid, held_post, held_envelope)
         # A newly stored tombstone is pushed live to WebSocket
         # subscribers, like a newly stored post: a retract should
         # not wait for the next gossip round. Only a new tombstone
         # reaches here, so a replay cannot re-push itself to
         # everyone (F3). The local denylist does not suppress the
         # push — the tombstone is not the denied content, and
-        # accepting it above may itself have denied the post CID.
+        # accepting it above may itself have denied the CID.
         self._notify_ws_payload(json.dumps(
             {"type": "retract", "statement": statement.to_dict()}))
         return "stored"
@@ -1113,7 +1203,10 @@ class VolunteerNode:
     def publish_encrypted_status(self, post: EncryptedPost) -> str:
         """Publish an envelope; report the outcome for the door.
 
-        "new", "present", "quota", "denied" (the operator deleted
+        "new", "present", "quota", "refused" (the envelope's own
+        author retracted it — a stored tombstone signed by the
+        envelope's author key, the plain-post rule in
+        :meth:`publish_status`), "denied" (the operator deleted
         this CID from this node — local deletion, docs/DELETION.md),
         "pruned" (the pruning policy removed it here and no operator
         action has lifted that memory), or "invalid". Envelopes
@@ -1123,13 +1216,24 @@ class VolunteerNode:
         nothing; a denied, pruned, or invalid one consumes nothing
         either. The HTTP door answers every non-"invalid" outcome
         exactly like "stored", as it does for plain posts (no quota,
-        deletion, or pruning oracle). Verification runs before the
-        refusal checks, so a forged envelope is "invalid" whether or
-        not its CID was deleted or pruned.
+        deletion, pruning, or retract oracle). Verification runs
+        before the refusal checks, so a forged envelope is "invalid"
+        whether or not its CID was deleted, pruned, or retracted.
+        A stranger's pre-tombstone for an unseen envelope does not
+        block it: the tombstone author must match the envelope's.
         """
         if not post.verify():
             return "invalid"
         with self._admission_lock:
+            # The author's own tombstone refuses re-admission and
+            # consumes no quota, exactly as for a plain post — and
+            # it keeps refusing after the operator lifts the local
+            # denial accepting the tombstone recorded (undelete
+            # cannot resurrect a retracted envelope).
+            tombstone = self._retracts.get(post.cid)
+            if tombstone is not None \
+                    and tombstone.author == post.author:
+                return "refused"
             # Refusal is checked inside the admission lock, which
             # delete_content and prune also hold: a deletion or prune
             # landing while a large envelope verifies still wins, and
@@ -1341,7 +1445,10 @@ class VolunteerNode:
         un-prunes) and bypasses the anti-spam admission quota, as
         the plain-post restore always has. It never lifts an
         operator deletion: a denied CID stays refused, post or
-        envelope. Unverified lines never enter; items already held
+        envelope. Nor does it resurrect content its own author
+        retracted: a stored tombstone signed by the item's author
+        keeps it out even after an undelete lifted the denial.
+        Unverified lines never enter; items already held
         are a no-op. Restored envelopes are stored exactly as
         published ones (file, first-seen receipt, author count) but
         are not pushed live to subscribers — they arrived by file,
@@ -1350,8 +1457,11 @@ class VolunteerNode:
         new = 0
         with self._admission_lock:
             for post in read_archive(path):
+                tombstone = self._retracts.get(post.cid)
                 if self.store.has(post.cid) \
-                        or self.store.is_denied(post.cid):
+                        or self.store.is_denied(post.cid) \
+                        or (tombstone is not None
+                            and tombstone.author == post.author):
                     continue
                 self.store.forget_pruned(post.cid)
                 if self.store.put(post):
@@ -1359,7 +1469,10 @@ class VolunteerNode:
                         self._author_content_counts.get(post.author, 0) + 1
                     new += 1
             for envelope in read_archive_envelopes(path):
-                if self.store.is_denied(envelope.cid):
+                tombstone = self._retracts.get(envelope.cid)
+                if self.store.is_denied(envelope.cid) \
+                        or (tombstone is not None
+                            and tombstone.author == envelope.author):
                     continue
                 with self._state_lock:
                     if envelope.cid in self._encrypted:
@@ -1691,7 +1804,7 @@ class VolunteerNode:
                     _read_limited(resp, MAX_LISTING_BYTES)
                     .decode("utf-8")) or {}
             ret_cids = _validated_unique(
-                _str_list(ret_listing.get("cids")), is_valid_cid,
+                _str_list(ret_listing.get("cids")), is_retractable_cid,
                 MAX_SYNC_ITEMS)
             for cid in ret_cids:
                 if self.get_retract(cid) is not None:
@@ -2070,7 +2183,7 @@ class VolunteerNode:
                                    "encrypted_cids": encrypted["cids"]}
                 except Exception:
                     pass
-                # Best-effort third listing: retracted post CIDs
+                # Best-effort third listing: retracted post/envelope CIDs
                 # this node claims a tombstone for. Any failure
                 # leaves retract coverage unknown for this node;
                 # it stays reachable for posts.
@@ -3113,10 +3226,12 @@ def publish_retract_statement(node_url: str,
     the clearnet. Returns True when the node holds the tombstone
     afterwards, newly stored or already known, so retrying after a
     timeout does not error; a forged tombstone, or a stranger's
-    tombstone naming a post the node holds, answers 400 and returns
-    False, as does an unreachable node. Copies already downloaded
-    or archived elsewhere are not erased — the tombstone only stops
-    nodes that accept it from serving the post again.
+    tombstone naming a post or envelope the node holds, answers 400
+    and returns False, as does an unreachable node. Copies already
+    downloaded or archived elsewhere are not erased — the tombstone
+    only stops nodes that accept it from serving the post or
+    envelope again, and an older node rejects an envelope tombstone
+    as invalid and keeps serving the envelope.
     """
     try:
         if is_onion_url(node_url):

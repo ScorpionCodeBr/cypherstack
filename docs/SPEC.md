@@ -265,7 +265,8 @@ WebSocket exchange already requires, and no v1 format changed. See `docs/REVOCAT
 
 Author-signed retract tombstones replicate over HTTP gossip the
 same way (list `/retracts`, fetch each tombstone, keep only what
-verifies and names that CID), and over WebSocket gossip:
+verifies and names that CID — a plain post CID or an
+encrypted-envelope CID), and over WebSocket gossip:
 `hello`/`have` carry the retracted CIDs each side holds a
 tombstone for, each side sends what the other lacks, and a newly
 stored tombstone is pushed live to subscribers. Like the
@@ -346,7 +347,15 @@ means an unreadable body forever.
   tombstone to peers. A tombstone cannot erase copies already
   downloaded or held by nodes that refuse tombstones, and whoever
   holds the author key can sign one — the same trust model as
-  publishing. There is no retract-everything message. Local
+  publishing. There is no retract-everything message.
+  Post-v1.0 hardening (2026-12-16): the named CID may also be an
+  encrypted-envelope CID (`cs1-enc-…`) — same version 1, same RID
+  and signature construction, a backward-compatible extension.
+  Tip-profile TIDs remain not retract-able. An older node rejects
+  an envelope tombstone as invalid and keeps serving the
+  envelope, and retracting an envelope does not unshare a key
+  already sold or shared: ciphertext copies elsewhere remain
+  decryptable by key holders. Local
   operator deletion remains a separate, local-only mechanism: no
   HTTP delete endpoint, the denylist is never gossiped, a corrupt
   denylist fails closed, and there is no network-wide delete. See

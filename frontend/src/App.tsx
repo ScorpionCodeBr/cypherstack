@@ -94,13 +94,14 @@ function shortKey(hex: string): string {
   return `${hex.slice(0, 8)}…${hex.slice(-6)}`
 }
 
-// Does any of these tombstones retract this post? Every candidate
-// is fully re-verified against the post itself (hash, signature,
-// signed by the post's own author key) — a tombstone read back from
-// the local cache is never trusted on shape alone, so a forged or
-// stranger-signed entry planted there hides nothing.
+// Does any of these tombstones retract this post or envelope?
+// Every candidate is fully re-verified against the content itself
+// (hash, signature, signed by its own author key) — a tombstone
+// read back from the local cache is never trusted on shape alone,
+// so a forged or stranger-signed entry planted there hides
+// nothing, plain post or locked envelope alike.
 async function postIsRetracted(
-  post: Post,
+  post: { cid: string; author: string },
   statements: RetractStatement[],
 ): Promise<boolean> {
   for (const statement of statements) {
@@ -110,14 +111,14 @@ async function postIsRetracted(
   return false
 }
 
-/** Split posts into those still shown and those a verified
- *  tombstone retracts. */
-async function withoutRetracted(
-  posts: Post[],
+/** Split posts or envelopes into those still shown and those a
+ *  verified tombstone retracts. */
+async function withoutRetracted<T extends { cid: string; author: string }>(
+  posts: T[],
   statements: RetractStatement[],
-): Promise<{ visible: Post[]; hidden: Post[] }> {
-  const visible: Post[] = []
-  const hidden: Post[] = []
+): Promise<{ visible: T[]; hidden: T[] }> {
+  const visible: T[] = []
+  const hidden: T[] = []
   for (const post of posts) {
     if (await postIsRetracted(post, statements)) hidden.push(post)
     else visible.push(post)
@@ -227,23 +228,35 @@ export default function App() {
     [firstSeen],
   )
 
-  // The feed starts from the post cache synchronously, before any
-  // tombstone can be verified (verification is async), so a cached
-  // post its author later retracted can be on screen for the first
-  // moments. Purge it as soon as the remembered tombstones verify:
-  // filter the *current* feed by CID (never restore the initial
-  // snapshot over a fresh load that already landed), and purge the
-  // post cache too — but only while it still holds exactly the
-  // initial snapshot, since a completed loadPosts has already
-  // saved a filtered cache of its own.
+  // The feed starts from the post and envelope caches
+  // synchronously, before any tombstone can be verified
+  // (verification is async), so cached content its author later
+  // retracted can be on screen for the first moments. Purge it as
+  // soon as the remembered tombstones verify: filter the
+  // *current* feed by CID (never restore the initial snapshot
+  // over a fresh load that already landed), and purge each cache
+  // too — but only while it still holds exactly the initial
+  // snapshot, since a completed loadPosts has already saved a
+  // filtered cache of its own.
   useEffect(() => {
     let cancelled = false
     void (async () => {
       const tombstones =
         loadCachedRetracts(localStorage)?.statements ?? []
-      if (tombstones.length === 0 || posts.length === 0) return
+      if (
+        tombstones.length === 0 ||
+        (posts.length === 0 && encryptedPosts.length === 0)
+      ) {
+        return
+      }
       const { hidden } = await withoutRetracted(posts, tombstones)
-      if (cancelled || hidden.length === 0) return
+      const { hidden: hiddenLocked } = await withoutRetracted(
+        encryptedPosts,
+        tombstones,
+      )
+      if (cancelled || (hidden.length === 0 && hiddenLocked.length === 0)) {
+        return
+      }
       const hiddenCids = new Set(hidden.map((p) => p.cid))
       setPosts((prev) => prev.filter((p) => !hiddenCids.has(p.cid)))
       const cached = loadCachedPosts(localStorage, firstSeen)
@@ -258,12 +271,35 @@ export default function App() {
           firstSeen,
         )
       }
+      const hiddenLockedCids = new Set(hiddenLocked.map((p) => p.cid))
+      setEncryptedPosts((prev) =>
+        prev.filter((p) => !hiddenLockedCids.has(p.cid)),
+      )
+      const cachedLocked = loadCachedEncryptedPosts(
+        localStorage,
+        firstSeen,
+      )
+      if (
+        cachedLocked &&
+        cachedLocked.posts.length === encryptedPosts.length &&
+        cachedLocked.posts.every((p) =>
+          encryptedPosts.some((q) => q.cid === p.cid),
+        )
+      ) {
+        saveCachedEncryptedPosts(
+          localStorage,
+          cachedLocked.posts.filter(
+            (p) => !hiddenLockedCids.has(p.cid),
+          ),
+          firstSeen,
+        )
+      }
     })()
     return () => {
       cancelled = true
     }
-    // Mount only: `posts`/`firstSeen` here are the initial cache
-    // snapshot this purge exists for.
+    // Mount only: `posts`/`encryptedPosts`/`firstSeen` here are
+    // the initial cache snapshot this purge exists for.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -352,37 +388,86 @@ export default function App() {
         fetchedLocked === null
           ? cachedLocked
           : mergeEncryptedPosts(cachedLocked, fetchedLocked, firstSeen)
+      // Envelopes honour tombstones exactly like plain posts: a
+      // remembered or newly fetched tombstone hides an envelope
+      // only when it verifies against that envelope and is signed
+      // by its own author key — the listing alone, or a stranger's
+      // tombstone, hides nothing — and hidden envelopes are
+      // purged from the encrypted offline cache below. This covers
+      // cache-only envelopes too (the merged list), so a
+      // retraction is learned before another node serves the
+      // envelope again; bounded by what this browser holds,
+      // whatever the listing claims.
+      const knownTombstones = [...remembered, ...learned]
+      const learnedLocked: RetractStatement[] = []
+      const visibleLocked: EncryptedPost[] = []
+      for (const envelope of locked) {
+        if (await postIsRetracted(envelope, knownTombstones)) continue
+        if (retractedCids.has(envelope.cid)) {
+          const statement = await client
+            .fetchRetract(envelope.cid)
+            .catch(() => null)
+          if (
+            statement &&
+            (await statementRetractsPost(statement, envelope))
+          ) {
+            learnedLocked.push(statement)
+            continue
+          }
+        }
+        visibleLocked.push(envelope)
+      }
+      if (learnedLocked.length > 0) {
+        rememberCachedRetracts(localStorage, learnedLocked)
+      }
       // One record for both kinds: applyPosts already observed the
       // open posts into it, so envelopes join that record instead
       // of overwriting it with a posts-free one.
       const lockedRecord = observePosts(
         observePosts(firstSeen, visible),
-        locked,
+        visibleLocked,
       )
       if (lockedRecord !== firstSeen) {
         setFirstSeen(lockedRecord)
         saveFirstSeen(localStorage, lockedRecord)
       }
-      const orderedLocked = mergeEncryptedPosts([], locked, lockedRecord)
+      const orderedLocked = mergeEncryptedPosts(
+        [],
+        visibleLocked,
+        lockedRecord,
+      )
       setEncryptedPosts(orderedLocked)
-      if (fetchedLocked !== null) {
+      if (fetchedLocked !== null || visibleLocked.length !== locked.length) {
         saveCachedEncryptedPosts(localStorage, orderedLocked, lockedRecord)
       }
       setNodeStatus(`connected to node — ${visible.length} post(s), ${orderedLocked.length} locked`)
     } catch {
       // No node reachable: fall back to posts this browser already
-      // fetched, clearly labelled with their age. Cached posts are
-      // still signature-verified before display, like fresh ones —
-      // and still filtered through remembered tombstones, so going
-      // offline cannot resurrect a retracted post from the cache.
-      // Hidden posts are purged from the post cache; the age shown
-      // stays the original cache's, not the purge's.
+      // fetched, clearly labelled with their age. Cached posts and
+      // envelopes are still signature-verified before display,
+      // like fresh ones — and still filtered through remembered
+      // tombstones, so going offline cannot resurrect retracted
+      // content from either cache. Hidden items are purged from
+      // their cache; the age shown stays the original cache's,
+      // not the purge's.
       const cached = loadCachedPosts(localStorage, firstSeen)
       const cachedLocked = loadCachedEncryptedPosts(localStorage, firstSeen)
-      if (cachedLocked) setEncryptedPosts(cachedLocked.posts)
+      const tombstones =
+        loadCachedRetracts(localStorage)?.statements ?? []
+      const lockedSplit = cachedLocked
+        ? await withoutRetracted(cachedLocked.posts, tombstones)
+        : null
+      if (cachedLocked && lockedSplit) {
+        setEncryptedPosts(lockedSplit.visible)
+        if (lockedSplit.hidden.length > 0) {
+          saveCachedEncryptedPosts(
+            localStorage,
+            lockedSplit.visible,
+            firstSeen,
+          )
+        }
+      }
       if (cached) {
-        const tombstones =
-          loadCachedRetracts(localStorage)?.statements ?? []
         const { visible, hidden } = await withoutRetracted(
           cached.posts,
           tombstones,
@@ -390,15 +475,17 @@ export default function App() {
         if (hidden.length > 0) {
           saveCachedPosts(localStorage, visible, firstSeen)
         }
+        const hiddenCount =
+          hidden.length + (lockedSplit?.hidden.length ?? 0)
         applyPosts(visible)
         setNodeStatus(
-          `offline — showing ${visible.length} cached post(s)${cachedLocked ? ` and ${cachedLocked.posts.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}${hidden.length > 0 ? `; ${hidden.length} retracted post(s) hidden by a remembered tombstone` : ''}`,
+          `offline — showing ${visible.length} cached post(s)${lockedSplit ? ` and ${lockedSplit.visible.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}${hiddenCount > 0 ? `; ${hiddenCount} retracted item(s) hidden by a remembered tombstone` : ''}`,
         )
-      } else if (cachedLocked) {
+      } else if (cachedLocked && lockedSplit) {
         const demo = await buildDemoPosts()
         applyPosts(demo)
         setNodeStatus(
-          `offline — showing ${cachedLocked.posts.length} cached locked post(s) from ${formatDate(cachedLocked.savedAt / 1000)} (open posts: demo, run a volunteer node to go live)`,
+          `offline — showing ${lockedSplit.visible.length} cached locked post(s) from ${formatDate(cachedLocked.savedAt / 1000)} (open posts: demo, run a volunteer node to go live)${lockedSplit.hidden.length > 0 ? `; ${lockedSplit.hidden.length} retracted item(s) hidden by a remembered tombstone` : ''}`,
         )
       } else {
         const demo = await buildDemoPosts()
@@ -834,8 +921,9 @@ export default function App() {
     }
   }
 
-  const handleRetract = async (post: Post) => {
+  const handleRetract = async (post: { cid: string; author: string }) => {
     if (!identity || identity.publicKeyHex !== post.author) return
+    const locked = post.cid.startsWith('cs1-enc-')
     // Two-step confirm: the first click arms, the second signs and
     // publishes. A tombstone cannot be unsigned, even though it
     // cannot erase copies already downloaded either.
@@ -858,20 +946,34 @@ export default function App() {
         // (If the publish landed but its answer was lost, the
         // next load's listing re-learns and caches it anyway.)
         rememberCachedRetracts(localStorage, [statement])
-        const remaining = posts.filter((p) => p.cid !== post.cid)
-        const ordered = applyPosts(remaining)
-        saveCachedPosts(
-          localStorage,
-          ordered,
-          observePosts(firstSeen, ordered),
-        )
-        if (selected?.cid === post.cid) setSelected(null)
+        if (locked) {
+          const remainingLocked = encryptedPosts.filter(
+            (p) => p.cid !== post.cid,
+          )
+          setEncryptedPosts(remainingLocked)
+          saveCachedEncryptedPosts(
+            localStorage,
+            remainingLocked,
+            firstSeen,
+          )
+        } else {
+          const remaining = posts.filter((p) => p.cid !== post.cid)
+          const ordered = applyPosts(remaining)
+          saveCachedPosts(
+            localStorage,
+            ordered,
+            observePosts(firstSeen, ordered),
+          )
+          if (selected?.cid === post.cid) setSelected(null)
+        }
         setNotice(
-          'Retract tombstone published. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
+          locked
+            ? 'Retract tombstone published. Nodes that verify it stop serving the locked post and pass the tombstone on — but copies already downloaded are not erased, a key already sold or shared still opens them, and an older node may keep serving the envelope.'
+            : 'Retract tombstone published. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
         )
       } else {
         setNotice(
-          'Signed locally, but no node accepted the tombstone — the post is still up. Try again when a node answers.',
+          `Signed locally, but no node accepted the tombstone — the ${locked ? 'locked post' : 'post'} is still up. Try again when a node answers.`,
         )
       }
     } catch (error) {
@@ -1061,6 +1163,10 @@ export default function App() {
                     onFollow={toggleFollow}
                     onBlock={toggleBlock}
                     status={keyStatuses.get(post.author)}
+                    own={identity?.publicKeyHex === post.author}
+                    retractArmed={retractArmedCid === post.cid}
+                    retracting={retractingCid === post.cid}
+                    onRetract={handleRetract}
                   />
                 ))}
               </ul>
@@ -1418,29 +1524,31 @@ export default function App() {
           stays public. Key revocation is live too: authors can pre-commit to a successor key
           and later revoke or rotate, and readers see a verified banner on posts from a retired
           key — a warning, never a takedown. Author retract is live too: you can sign a
-          tombstone for your own post and nodes that verify it stop serving it — copies
-          already downloaded are not erased. <a href="https://github.com/ScorpionCodeBr/cypherstack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
+          tombstone for your own post or locked envelope and nodes that verify it stop
+          serving it — copies already downloaded are not erased, and a key already
+          shared still opens them. <a href="https://github.com/ScorpionCodeBr/cypherstack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
         </p>
       </footer>
     </div>
   )
 }
 
-// Retract control, shown only on your own posts. Two-step: the
-// first click arms and states the limit plainly, the second signs
-// and publishes the tombstone. It stops the click from selecting
-// the post card underneath.
+// Retract control, shown only on your own posts and locked
+// envelopes. Two-step: the first click arms and states the limit
+// plainly, the second signs and publishes the tombstone. It stops
+// the click from selecting the post card underneath.
 function RetractButton({
   post,
   armed,
   busy,
   onRetract,
 }: {
-  post: Post
+  post: { cid: string; author: string }
   armed: boolean
   busy: boolean
-  onRetract: (post: Post) => Promise<void>
+  onRetract: (post: { cid: string; author: string }) => Promise<void>
 }) {
+  const locked = post.cid.startsWith('cs1-enc-')
   return (
     <p className="retract-row" onClick={(e) => e.stopPropagation()}>
       <button
@@ -1452,14 +1560,20 @@ function RetractButton({
           ? 'signing & publishing…'
           : armed
             ? 'sign & publish retract tombstone'
-            : 'retract this post'}
+            : locked
+              ? 'retract this locked post'
+              : 'retract this post'}
       </button>
       {armed && !busy && (
         <span className="hint">
           {' '}
-          Nodes that verify it stop serving this post and pass the
-          tombstone on. Copies already downloaded or archived are not
-          erased, and this cannot be unsigned.
+          Nodes that verify it stop serving this{' '}
+          {locked ? 'locked post' : 'post'} and pass the tombstone
+          on. Copies already downloaded or archived are not erased
+          {locked
+            ? ', and a key already sold or shared still opens them'
+            : ''}
+          , and this cannot be unsigned.
         </span>
       )}
     </p>
@@ -1535,6 +1649,10 @@ function LockedPostCard({
   onFollow,
   onBlock,
   status,
+  own,
+  retractArmed,
+  retracting,
+  onRetract,
 }: {
   post: EncryptedPost
   verified: boolean | undefined
@@ -1542,6 +1660,10 @@ function LockedPostCard({
   onFollow: (author: string) => void
   onBlock: (author: string) => void
   status: KeyStatus | undefined
+  own: boolean
+  retractArmed: boolean
+  retracting: boolean
+  onRetract: (post: { cid: string; author: string }) => Promise<void>
 }) {
   // Unlock state lives only in this component's memory: the decrypted
   // body is never written to localStorage, never cached, never sent
@@ -1617,6 +1739,14 @@ function LockedPostCard({
             Lock again
           </button>
         </>
+      )}
+      {own && (
+        <RetractButton
+          post={post}
+          armed={retractArmed}
+          busy={retracting}
+          onRetract={onRetract}
+        />
       )}
       <p className="cid">CID: <code>{post.cid}</code></p>
     </li>

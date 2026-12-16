@@ -28,11 +28,12 @@
  * Verified retract tombstones persist here too, under their own key,
  * so a retraction this browser has already verified is not forgotten
  * when a later load cannot reach a node, cannot fetch the retract
- * listing, or reaches an older node that still serves the post:
- * without that memory the retracted post would reappear and be
- * re-cached. This module stores statement *shape* only — whether a
- * cached tombstone actually retracts a post (hash, signature, and
- * signed by that post's own author key) is re-verified on every use
+ * listing, or reaches an older node that still serves the content:
+ * without that memory the retracted post or envelope would
+ * reappear and be re-cached. This module stores statement *shape*
+ * only — whether a cached tombstone actually retracts the content
+ * (hash, signature, and signed by its own author key) is
+ * re-verified on every use
  * in App.tsx via statementRetractsPost (lib/retract.ts), so a forged
  * or stranger-signed entry planted in this cache hides nothing.
  *
@@ -482,10 +483,11 @@ export function isValidRetractStatementShape(
     value.version === 1 &&
     typeof value.author === 'string' &&
     /^[0-9a-f]{64}$/.test(value.author) &&
-    // A plain post CID only: envelope CIDs (cs1-enc-…) and
-    // statement IDs do not match, as in lib/retract.ts.
+    // A plain post CID or an encrypted-envelope CID
+    // (cs1-enc-…); tip-profile TIDs and statement IDs do not
+    // match, as in lib/retract.ts.
     typeof value.cid === 'string' &&
-    /^cs1-[0-9a-f]{64}$/.test(value.cid) &&
+    /^cs1-(enc-)?[0-9a-f]{64}$/.test(value.cid) &&
     typeof value.created_at === 'number' &&
     Number.isSafeInteger(value.created_at) &&
     value.created_at >= 0 &&
