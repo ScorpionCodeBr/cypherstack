@@ -228,6 +228,25 @@
   per-browser, a toggle that could not persist may not survive a
   reload, clearing site data forgets both sets; 26 assertions in
   `scripts/author_sets_check.py`, see `docs/MOBILE_AND_OFFLINE.md`.
+  Identity backup/persistence fixed 2026-12-16 (post-v1.0
+  hardening): the reader showed a 128-hex tweetnacl secret key as
+  the backup while its import box asked for — and the Python
+  library exports — a 64-hex seed, and the restore path rejected
+  the 64-hex form, so a Python backup could not be restored in
+  the browser and a reader backup could not be restored in
+  Python; now the backup shown and stored is the 64-hex seed
+  (pinned to the Python derivation by a fixed test vector),
+  legacy 128-hex backups and stored entries still restore, a
+  legacy key whose public half does not match its seed is refused
+  (it would sign under a different key than it displays), a
+  corrupt stored entry is deleted on load, and save/forget never
+  throw — full or blocked storage keeps the identity for the
+  session with a back-up-now warning instead of losing a freshly
+  generated key or misreporting a valid import as invalid, and a
+  failed forget is reported instead of claimed. Limits: a
+  session-only identity is gone on reload without its backup, and
+  the key is still plaintext in this browser's localStorage;
+  16 assertions in `scripts/identity_check.py`.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation

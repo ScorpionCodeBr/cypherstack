@@ -5,6 +5,7 @@ import {
   MAX_TAG_CHARS,
   MAX_TITLE_CHARS,
   createPost,
+  backupHex,
   forgetIdentity,
   generateIdentity,
   identityFromSecretHex,
@@ -222,7 +223,7 @@ async function learnedTipProfile(
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('read')
-  const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity())
+  const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity(localStorage))
   // Start from the offline cache, so already-fetched posts are readable
   // immediately — even before the node answers, and even with no
   // connection at all. The node refresh replaces them when it can.
@@ -922,10 +923,14 @@ export default function App() {
 
   const handleCreateIdentity = () => {
     const created = generateIdentity()
-    saveIdentity(created)
+    const saved = saveIdentity(localStorage, created)
     setIdentity(created)
     applyDraftFor(created.publicKeyHex)
-    setNotice('Identity created locally. Your private key never leaves this browser — back it up below.')
+    setNotice(
+      saved
+        ? 'Identity created locally. Your private key never leaves this browser — back it up below.'
+        : 'Identity created for this session only: this browser refused to store the private key (storage full or blocked), so it will not survive a reload. Back it up below right now.',
+    )
   }
 
   const handleForgetIdentity = () => {
@@ -935,7 +940,11 @@ export default function App() {
       setForgetArmed(true)
       return
     }
-    forgetIdentity()
+    if (!forgetIdentity(localStorage)) {
+      setForgetArmed(false)
+      setNotice('Could not delete the private key from this browser (storage blocked) — it is still stored here. Clear this site\'s data in your browser settings to remove it.')
+      return
+    }
     setIdentity(null)
     applyDraftFor(null)
     setForgetArmed(false)
@@ -953,13 +962,17 @@ export default function App() {
     }
     try {
       const imported = identityFromSecretHex(importKey.trim())
-      saveIdentity(imported)
+      const saved = saveIdentity(localStorage, imported)
       setIdentity(imported)
       applyDraftFor(imported.publicKeyHex)
       setImportKey('')
       setImportArmed(false)
       setForgetArmed(false)
-      setNotice(`Identity imported: ${imported.pseudonym}`)
+      setNotice(
+        saved
+          ? `Identity imported: ${imported.pseudonym}`
+          : `Identity imported for this session only: ${imported.pseudonym}. This browser refused to store the private key (storage full or blocked), so it will not survive a reload — keep your backup.`,
+      )
     } catch {
       setImportArmed(false)
       setNotice('Invalid key — expected 64 hex characters (32 bytes).')
@@ -1846,7 +1859,7 @@ export default function App() {
                 manager, anywhere except a chat message. Lose it and the pseudonym is gone: there is
                 no password reset, because there is nobody to reset it with.
               </p>
-              <textarea readOnly rows={2} value={identity.secretKeyHex} onFocus={(e) => e.target.select()} />
+              <textarea readOnly rows={2} value={backupHex(identity)} onFocus={(e) => e.target.select()} />
               <div className="writer-actions">
                 <button className="btn danger" onClick={handleForgetIdentity}>
                   {forgetArmed
@@ -1877,7 +1890,7 @@ export default function App() {
           )}
           <h2>Import an existing identity</h2>
           <p className="hint">
-            Paste the 64-hex-character private key from a backup.
+            Paste the 64-hex-character private key from a backup (a legacy 128-hex-character backup is also accepted).
             {identity
               ? ` Importing replaces ${identity.pseudonym} in this browser — back up its private key above first if you ever want it back.`
               : ''}

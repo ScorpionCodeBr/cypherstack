@@ -135,28 +135,102 @@ export function identityFromSecretKey(secretKey: Uint8Array): Identity {
   }
 }
 
+/**
+ * Restore an identity from a private-key backup. Two spellings exist
+ * and both must keep working: the 64-hex-character seed (32 bytes —
+ * what the Python library exports as `private_key_hex`, what the
+ * import box asks for, and what `backupHex` shows) and the legacy
+ * 128-hex-character tweetnacl secret key (seed + public key) older
+ * readers stored and showed as the backup. The 64-hex form used to
+ * be rejected here (`fromSecretKey` needs 64 bytes), so a Python
+ * backup could not be restored in the browser at all, and a reader
+ * backup could not be restored in Python. A legacy key whose public
+ * half does not match its seed is refused: tweetnacl would otherwise
+ * build an identity whose signatures do not verify under the public
+ * key it displays.
+ */
 export function identityFromSecretHex(secretHex: string): Identity {
-  return identityFromSecretKey(fromHex(secretHex))
+  const hex = typeof secretHex === 'string' ? secretHex.trim() : ''
+  if (/^[0-9a-fA-F]{64}$/.test(hex)) {
+    return identityFromSecretKey(nacl.sign.keyPair.fromSeed(fromHex(hex)).secretKey)
+  }
+  if (/^[0-9a-fA-F]{128}$/.test(hex)) {
+    const identity = identityFromSecretKey(
+      nacl.sign.keyPair.fromSeed(fromHex(hex.slice(0, 64))).secretKey,
+    )
+    if (identity.publicKeyHex !== hex.slice(64).toLowerCase()) {
+      throw new Error('secret key public half does not match its seed')
+    }
+    return identity
+  }
+  throw new Error('invalid private key — expected 64 hex characters (32 bytes)')
 }
 
-const IDENTITY_STORAGE_KEY = 'cypherstack.identity'
+/** The backup string to show the author: the 64-hex seed, the same
+ *  spelling the Python library exports and the import box accepts.
+ *  `secretKeyHex` stays the 64-byte tweetnacl form signing needs. */
+export function backupHex(identity: Identity): string {
+  return identity.secretKeyHex.slice(0, 64)
+}
 
-export function loadIdentity(): Identity | null {
+export const IDENTITY_STORAGE_KEY = 'cypherstack.identity'
+
+export interface IdentityStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
+}
+
+/**
+ * Identity persistence that never throws. Saving used to be a bare
+ * `setItem`: with storage full or blocked, creating an identity
+ * threw before it was even shown (the generated key was lost), and
+ * importing a valid key was misreported as "invalid key". Now the
+ * caller learns whether the key persisted and can keep the identity
+ * for the session while warning that it will not survive a reload —
+ * back it up now. Forgetting likewise reports failure instead of
+ * throwing, so the UI never claims a key was deleted when it was
+ * not. A corrupt stored entry is deleted on load instead of being
+ * re-read (and failing) forever. Only the 64-hex seed is stored;
+ * legacy 128-hex entries still load.
+ */
+export function loadIdentity(storage: IdentityStorage): Identity | null {
+  let raw: string | null
   try {
-    const raw = localStorage.getItem(IDENTITY_STORAGE_KEY)
-    if (!raw) return null
+    raw = storage.getItem(IDENTITY_STORAGE_KEY)
+  } catch {
+    return null
+  }
+  if (!raw) return null
+  try {
     return identityFromSecretHex(raw)
   } catch {
+    try {
+      storage.removeItem(IDENTITY_STORAGE_KEY)
+    } catch {
+      // Best effort: a storage that cannot delete also cannot be
+      // healed; the corrupt entry simply loads as no identity.
+    }
     return null
   }
 }
 
-export function saveIdentity(identity: Identity): void {
-  localStorage.setItem(IDENTITY_STORAGE_KEY, identity.secretKeyHex)
+export function saveIdentity(storage: IdentityStorage, identity: Identity): boolean {
+  try {
+    storage.setItem(IDENTITY_STORAGE_KEY, backupHex(identity))
+    return true
+  } catch {
+    return false
+  }
 }
 
-export function forgetIdentity(): void {
-  localStorage.removeItem(IDENTITY_STORAGE_KEY)
+export function forgetIdentity(storage: IdentityStorage): boolean {
+  try {
+    storage.removeItem(IDENTITY_STORAGE_KEY)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ---------------------------------------------------------------------------
