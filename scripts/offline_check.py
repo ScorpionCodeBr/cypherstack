@@ -14,7 +14,13 @@ key-revocation statements, which cache exact eight-field shape per
 kind, deduplicated by author+kind at the highest seq (equal seq
 keeps the first-seen statement; a lower-seq replay never
 downgrades), so a verified revoked/rotated banner survives a
-reload with no node reachable.
+reload with no node reachable, and tip profiles, which cache
+exact six-field shape, deduplicated by author at the newest
+updated_at (equal timestamp keeps the first-seen profile; an
+older replay never downgrades), so a verified tip panel — and a
+verified empty retraction profile — survives a reload with no
+node reachable and a stale node cannot resurrect retracted
+addresses.
 
 It compiles the real module with the project's own ``tsc`` and runs
 ``scripts/offline_harness.mjs`` against it in Node — the same pattern
@@ -93,7 +99,7 @@ def main() -> int:
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
-    print("PASS: offline cache verified (posts, locked envelopes, retract tombstones and revocation statements: save/load, merge, caps, corrupt and failing storage, ciphertext only, exact-shape tombstones and revocations)")
+    print("PASS: offline cache verified (posts, locked envelopes, retract tombstones, revocation statements and tip profiles: save/load, merge, caps, corrupt and failing storage, ciphertext only, exact-shape tombstones, revocations and tip profiles)")
     return 0
 
 

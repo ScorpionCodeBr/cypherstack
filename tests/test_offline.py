@@ -9,7 +9,11 @@ shape only, so a retraction this browser verified is not forgotten
 when a later node still serves the post, and verified
 key-revocation statements cache as exact eight-field shape per
 kind, so a revoked/rotated banner this browser verified survives
-a reload with no node reachable. The
+a reload with no node reachable, and verified tip profiles cache
+as exact six-field shape, so a tip panel — or a signed empty
+retraction profile — this browser verified survives a reload
+with no node reachable and a stale node cannot resurrect
+retracted addresses. The
 cache logic lives in TypeScript (``frontend/src/lib/offline.ts``), so
 these tests drive ``scripts/offline_check.py``, which compiles the real
 module and runs it in Node against a fake storage — the same pattern
@@ -69,3 +73,11 @@ def test_offline_cache_check_script():
     assert "[ok] active status never replaces a remembered revocation" in result.stdout
     assert "[ok] revocation count cap keeps 500" in result.stdout
     assert "[ok] corrupt revocation entry is deleted" in result.stdout
+    assert "[ok] tip profile round-trip keeps profile and retraction" in result.stdout
+    assert "[ok] tip profile carrying an extra field is refused" in result.stdout
+    assert "[ok] tip address carrying a key field is refused" in result.stdout
+    assert "[ok] equal-timestamp tip profile keeps the first-seen profile" in result.stdout
+    assert "[ok] older profile never resurrects retracted tip addresses" in result.stdout
+    assert "[ok] a stranger's tip profile is never shown for this author" in result.stdout
+    assert "[ok] tip profile count cap keeps 250" in result.stdout
+    assert "[ok] corrupt tip cache entry is deleted" in result.stdout

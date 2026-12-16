@@ -48,6 +48,17 @@
  * stranger-signed entry planted here shows nothing — and no banner
  * still never proves a key is active.
  *
+ * Verified tip profiles persist the same way, under their own
+ * key, so the "Support this author" panel survives a reload with
+ * no node reachable for authors whose profile this browser
+ * already verified — and, worse, so a stale node still serving a
+ * pre-retraction profile cannot resurrect retracted (possibly
+ * compromised) tip addresses after this browser verified the
+ * newer signed empty retraction profile. Shape only again:
+ * App.tsx re-verifies every remembered profile (verifyTipProfile
+ * in lib/tips.ts, for that author) before any address shows, so
+ * a forged or stranger-signed entry planted here shows nothing.
+ *
  * The functions take a Storage-like object instead of touching
  * localStorage directly, so they are unit-testable in Node — see
  * scripts/offline_harness.mjs (run by scripts/offline_check.py).
@@ -60,11 +71,13 @@ import type { EncryptedPost } from './encrypted'
 // (retract.ts itself imports ./crypto.js and tweetnacl).
 import type { RetractStatement } from './retract'
 import type { KeyStatus, RevocationStatement } from './revocation'
+import type { TipAddress, TipProfile } from './tips'
 
 export const OFFLINE_CACHE_KEY = 'cypherstack.posts.cache'
 export const ENCRYPTED_CACHE_KEY = 'cypherstack.encrypted.cache'
 export const RETRACT_CACHE_KEY = 'cypherstack.retracts.cache'
 export const REVOCATION_CACHE_KEY = 'cypherstack.revocations.cache'
+export const TIP_CACHE_KEY = 'cypherstack.tips.cache'
 export const CACHE_VERSION = 1
 /** Newest 200 posts at most — a feed, not an archive. */
 export const MAX_CACHED_POSTS = 200
@@ -100,6 +113,21 @@ export const MAX_CACHED_REVOCATIONS = 500
  *  binds first for honest statements; this byte cap is the
  *  backstop. */
 export const MAX_REVOCATION_CACHE_BYTES = 262_144
+/** Most-recently-remembered 250 tip profiles at most — one per
+ *  author (the newest profile, the same slot a node keeps), so
+ *  this remembers 250 authors' tip addresses or retractions, more
+ *  than the 200-post / 100-envelope caches can show at once. A
+ *  typical profile is a few hundred bytes of JSON; a maximal one
+ *  (8 long addresses with labels) is ~2 KiB. */
+export const MAX_CACHED_TIP_PROFILES = 250
+/** About 256 KiB of JSON for tip profiles: the post and envelope
+ *  caches already budget ~1 MiB each, the tombstone cache
+ *  ~512 KiB and the revocation cache ~256 KiB against a typical
+ *  5 MiB per-origin quota that also holds the identity,
+ *  follows/blocks and the first-seen record, so this cache takes
+ *  a quarter share. The count cap binds first for typical
+ *  profiles; this byte cap is the backstop for maximal ones. */
+export const MAX_TIP_CACHE_BYTES = 262_144
 
 /** Minimal storage surface, so tests can pass a fake. */
 export interface StorageLike {
@@ -129,6 +157,13 @@ export interface CachedRetracts {
 export interface CachedRevocations {
   /** Most-recently-remembered first (see mergeRevocations). */
   statements: RevocationStatement[]
+  /** Unix timestamp in milliseconds, when the cache was saved. */
+  savedAt: number
+}
+
+export interface CachedTipProfiles {
+  /** Most-recently-remembered first (see mergeTipProfiles). */
+  profiles: TipProfile[]
   /** Unix timestamp in milliseconds, when the cache was saved. */
   savedAt: number
 }
@@ -1077,6 +1112,413 @@ export function rememberCachedRevocations(
 export function clearCachedRevocations(storage: StorageLike): void {
   try {
     storage.removeItem(REVOCATION_CACHE_KEY)
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tip profiles: verified profiles (and retractions) this browser remembers
+// ---------------------------------------------------------------------------
+
+const TIP_PROFILE_FIELDS = [
+  'version', 'author', 'addresses', 'updated_at', 'tid', 'signature',
+] as const
+
+// The address rules mirror lib/tips.ts (validateAddress /
+// validateLabel / validateTipAddresses) without importing it:
+// this module stays dependency-free for its Node harness, and
+// tips.ts imports tweetnacl. Keep the two in step — a profile
+// this shape check refuses is simply not remembered, and full
+// verification in App.tsx remains the authority on display.
+const TIP_NETWORKS = ['bitcoin', 'ethereum', 'litecoin', 'monero']
+const BASE58_RE = /^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]+$/
+const BECH32_BODY_RE = /^[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+$/
+
+function isValidTipAddressShape(network: unknown, address: unknown): boolean {
+  if (typeof address !== 'string' || !address) return false
+  if (address !== address.trim() || /\s/.test(address)) return false
+  if (address.length > 128) return false
+  if (network === 'bitcoin') {
+    if (address.startsWith('bc1')) {
+      const body = address.slice(3)
+      return (
+        body.length >= 11 && body.length <= 87 &&
+        BECH32_BODY_RE.test(body) && address === address.toLowerCase()
+      )
+    }
+    if (address[0] === '1' || address[0] === '3') {
+      return address.length >= 26 && address.length <= 35 && BASE58_RE.test(address)
+    }
+    return false
+  }
+  if (network === 'ethereum') {
+    return (
+      address.startsWith('0x') && address.length === 42 &&
+      /^[0-9a-fA-F]+$/.test(address.slice(2))
+    )
+  }
+  if (network === 'litecoin') {
+    if (address.startsWith('ltc1')) {
+      const body = address.slice(4)
+      return (
+        body.length >= 11 && body.length <= 86 &&
+        BECH32_BODY_RE.test(body) && address === address.toLowerCase()
+      )
+    }
+    if (address[0] === 'L' || address[0] === 'M') {
+      return address.length >= 26 && address.length <= 35 && BASE58_RE.test(address)
+    }
+    return false
+  }
+  if (network === 'monero') {
+    return (
+      address.startsWith('4') &&
+      (address.length === 95 || address.length === 106) &&
+      BASE58_RE.test(address)
+    )
+  }
+  return false
+}
+
+/**
+ * A stored tip profile must have exactly the six fields a signed
+ * profile carries — no more — each in canonical form, and its
+ * address list must satisfy the profile rules (allowlisted
+ * networks, syntactic addresses, at most 8 addresses and 2 per
+ * network, no duplicates, labels plain text and never links;
+ * zero addresses is the signed retraction profile and is valid).
+ * Each address entry carries exactly network/address and
+ * optionally label. This is a shape check only, deliberately: it
+ * does not recompute the TID hash or check the signature. Full
+ * verification (verifyTipProfile in lib/tips.ts, for the author
+ * whose panel would show it) runs in App.tsx on every use, so an
+ * entry that passes here but is forged or stranger-signed shows
+ * nothing. The timestamp window mirrors lib/crypto.ts
+ * isSaneTimestamp (not imported: this module stays
+ * dependency-free for its Node harness), so a far-future-dated
+ * plant cannot pin its addresses — or a fake retraction — over
+ * every honest later profile either.
+ */
+export function isValidTipProfileShape(value: unknown): value is TipProfile {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(value)
+  if (
+    keys.length !== TIP_PROFILE_FIELDS.length ||
+    !TIP_PROFILE_FIELDS.every((field) =>
+      Object.prototype.hasOwnProperty.call(value, field),
+    )
+  ) {
+    return false
+  }
+  if (
+    value.version !== 1 ||
+    typeof value.author !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(value.author) ||
+    typeof value.updated_at !== 'number' ||
+    !Number.isSafeInteger(value.updated_at) ||
+    value.updated_at < 0 ||
+    value.updated_at > Math.floor(Date.now() / 1000) + 86_400 ||
+    typeof value.tid !== 'string' ||
+    !/^cs1-tip-[0-9a-f]{64}$/.test(value.tid) ||
+    typeof value.signature !== 'string' ||
+    !/^[0-9a-f]{128}$/.test(value.signature) ||
+    !Array.isArray(value.addresses) ||
+    value.addresses.length > 8
+  ) {
+    return false
+  }
+  const perNetwork = new Map<string, number>()
+  const seen = new Set<string>()
+  for (const entry of value.addresses) {
+    if (!isRecord(entry)) return false
+    const entryKeys = Object.keys(entry)
+    if (
+      !entryKeys.includes('network') ||
+      !entryKeys.includes('address') ||
+      entryKeys.some((k) => !['network', 'address', 'label'].includes(k))
+    ) {
+      return false
+    }
+    if (
+      typeof entry.network !== 'string' ||
+      !TIP_NETWORKS.includes(entry.network) ||
+      !isValidTipAddressShape(entry.network, entry.address)
+    ) {
+      return false
+    }
+    const address = entry.address as string
+    if (seen.has(address)) return false
+    seen.add(address)
+    const count = (perNetwork.get(entry.network) ?? 0) + 1
+    if (count > 2) return false
+    perNetwork.set(entry.network, count)
+    if ('label' in entry && entry.label !== '') {
+      // An empty label is dropped by the canonical form
+      // (lib/tips.ts normalizedAddress), so it is accepted here
+      // and dropped on save; any other label must be plain,
+      // trimmed, short text that is never a link.
+      if (
+        typeof entry.label !== 'string' ||
+        entry.label.length > 64 ||
+        entry.label !== entry.label.trim() ||
+        entry.label.toLowerCase().includes('://') ||
+        entry.label.toLowerCase().includes('www.')
+      ) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+/** Keep only the signed profile fields, in canonical order,
+ *  dropping an empty label exactly as the canonical form does. */
+function sanitiseTipProfile(profile: TipProfile): TipProfile {
+  const addresses: TipAddress[] = profile.addresses.map((entry) => {
+    const clean: TipAddress = { network: entry.network, address: entry.address }
+    if (entry.label) clean.label = entry.label
+    return clean
+  })
+  return {
+    version: profile.version,
+    author: profile.author,
+    addresses,
+    updated_at: profile.updated_at,
+    tid: profile.tid,
+    signature: profile.signature,
+  }
+}
+
+/**
+ * Keep profiles within the count and byte budgets, evicting the
+ * least-recently-remembered first. The input is in
+ * most-recently-remembered-first order (the order
+ * mergeTipProfiles produces and the cache stores) and that order
+ * is preserved: recency here is when this browser last saw the
+ * author's profile verified, not the author-asserted
+ * `updated_at`, so a retraction signed long ago but verified on
+ * screen today is not evicted ahead of one nobody has looked at
+ * since. Entries that fail the shape check are dropped outright
+ * and survivors are rebuilt from the six signed fields only, so
+ * a save can never write an extra field some caller attached.
+ * Duplicates collapse by author keeping the newest `updated_at`;
+ * an equal `updated_at` never replaces the profile that came
+ * first in the input — first-seen locally wins, mirroring node
+ * newer-wins semantics, so a replayed or equivocating
+ * equal-timestamp profile cannot swap the remembered addresses
+ * (or undo a remembered retraction).
+ */
+export function trimTipProfilesForCache(
+  profiles: TipProfile[],
+): TipProfile[] {
+  const byAuthor = new Map<string, TipProfile>()
+  const order: string[] = []
+  for (const profile of profiles) {
+    if (!isValidTipProfileShape(profile)) continue
+    const clean = sanitiseTipProfile(profile)
+    const existing = byAuthor.get(clean.author)
+    if (existing === undefined) {
+      byAuthor.set(clean.author, clean)
+      order.push(clean.author)
+    } else if (clean.updated_at > existing.updated_at) {
+      byAuthor.set(clean.author, clean)
+    }
+    // Equal or older: the already-remembered profile stands.
+  }
+  const sorted = order
+    .map((author) => byAuthor.get(author) as TipProfile)
+    .slice(0, MAX_CACHED_TIP_PROFILES)
+  while (
+    sorted.length > 0 &&
+    JSON.stringify(sorted).length > MAX_TIP_CACHE_BYTES
+  ) {
+    sorted.pop()
+  }
+  return sorted
+}
+
+/**
+ * Merge freshly verified profiles into the cached ones. The
+ * union survives (a node that has not seen the newest profile,
+ * or no longer lists one, does not un-retract the addresses
+ * here), deduplicated by author: the newest `updated_at` wins,
+ * an equal `updated_at` keeps the already-remembered profile,
+ * and an older replay never downgrades — so resolving the panel
+ * from this merged set cannot resurrect retracted addresses from
+ * a stale node. An author the fresh side touches becomes
+ * most-recently-remembered even when its profile does not
+ * replace the remembered one (the author is on screen now; that
+ * is exactly the profile worth keeping), and untouched cached
+ * authors keep their stored order behind it. Bounded by
+ * trimTipProfilesForCache.
+ *
+ * Callers must pass only profiles that actually verified for
+ * their author (see verifiedTipProfileForAuthor): this layer is
+ * shape-only and would happily remember well-shaped junk, which
+ * would then show nothing on re-verification but could evict a
+ * real remembered profile.
+ */
+export function mergeTipProfiles(
+  cached: TipProfile[],
+  fresh: TipProfile[],
+): TipProfile[] {
+  const byAuthor = new Map<string, TipProfile>()
+  const order: string[] = []
+  for (const profile of trimTipProfilesForCache(cached)) {
+    byAuthor.set(profile.author, profile)
+    order.push(profile.author)
+  }
+  for (const profile of fresh) {
+    if (!isValidTipProfileShape(profile)) continue
+    const clean = sanitiseTipProfile(profile)
+    const existing = byAuthor.get(clean.author)
+    if (existing === undefined || clean.updated_at > existing.updated_at) {
+      byAuthor.set(clean.author, clean)
+    }
+    // Most-recently-remembered first: move the touched author to
+    // the front, whether or not its profile replaced the old one.
+    const at = order.indexOf(clean.author)
+    if (at !== -1) order.splice(at, 1)
+    order.unshift(clean.author)
+  }
+  return trimTipProfilesForCache(
+    order.map((author) => byAuthor.get(author) as TipProfile),
+  )
+}
+
+/** The remembered profile for one author, if any, for seeding
+ *  that author's tip panel before — or without — any node
+ *  answer. Shape-valid is not verified: callers must still run
+ *  verifyTipProfile before showing any address. */
+export function tipProfileForAuthor(
+  profiles: TipProfile[],
+  author: string,
+): TipProfile | undefined {
+  return profiles.find((profile) => profile.author === author)
+}
+
+/**
+ * The profile from a node answer that may be remembered and
+ * shown: only one belonging to `author` that passes the
+ * caller's full verification (verifyTipProfile in App.tsx —
+ * injected here so this module stays dependency-free for its
+ * Node harness). A profile for a different author is dropped
+ * even if it would verify for that author — a lying node must
+ * not put a stranger's addresses under this author's name — and
+ * unverified node-supplied junk is never cached.
+ */
+export async function verifiedTipProfileForAuthor(
+  profile: TipProfile | null,
+  author: string,
+  verify: (profile: TipProfile) => Promise<boolean>,
+): Promise<TipProfile | null> {
+  if (!profile || typeof profile !== 'object') return null
+  if (profile.author !== author) return null
+  return (await verify(profile)) ? profile : null
+}
+
+/**
+ * Which of two verified profiles for the same author the reader
+ * keeps, so a profile already shown can never be downgraded by
+ * a later, older resolution (a stale node answer, an emptied or
+ * evicted cache, an overlapping load finishing out of order) —
+ * in particular a verified empty retraction profile is never
+ * resurrected over by an older non-empty one. A strictly newer
+ * `updated_at` wins; an equal one keeps the first-seen profile,
+ * mirroring node semantics.
+ */
+export function preferTipProfile(
+  previous: TipProfile | undefined,
+  next: TipProfile,
+): TipProfile {
+  if (previous === undefined) return next
+  return next.updated_at > previous.updated_at ? next : previous
+}
+
+/** Save tip profiles to the cache. Returns false (never throws)
+ *  on failure. Input is most-recently-remembered first, as
+ *  mergeTipProfiles produces. */
+export function saveCachedTipProfiles(
+  storage: StorageLike,
+  profiles: TipProfile[],
+): boolean {
+  try {
+    const payload = JSON.stringify({
+      version: CACHE_VERSION,
+      savedAt: Date.now(),
+      profiles: trimTipProfilesForCache(profiles),
+    })
+    storage.setItem(TIP_CACHE_KEY, payload)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Load the tip-profile cache, or null when there is none, it is
+ * corrupt, it was written by an older format, or it holds no
+ * valid-shaped profile. A corrupt entry is deleted, as with the
+ * other caches. Shape-valid is not verified: callers must still
+ * run verifyTipProfile before showing any address.
+ */
+export function loadCachedTipProfiles(
+  storage: StorageLike,
+): CachedTipProfiles | null {
+  let raw: string | null
+  try {
+    raw = storage.getItem(TIP_CACHE_KEY)
+  } catch {
+    return null
+  }
+  if (raw === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    try {
+      storage.removeItem(TIP_CACHE_KEY)
+    } catch {
+      /* best effort */
+    }
+    return null
+  }
+  if (!isRecord(parsed) || parsed.version !== CACHE_VERSION) return null
+  if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.profiles)) {
+    return null
+  }
+  const profiles = parsed.profiles.filter(isValidTipProfileShape)
+  if (profiles.length === 0) return null
+  // Trimming deduplicates by author and re-applies the caps, so
+  // a hand-edited cache cannot exceed the bounds; the stored
+  // most-recently-remembered order is preserved.
+  const bounded = trimTipProfilesForCache(profiles)
+  if (bounded.length === 0) return null
+  return { profiles: bounded, savedAt: parsed.savedAt }
+}
+
+/**
+ * Remember newly verified profiles alongside the ones already
+ * cached: load, merge, save. Returns false (never throws) when
+ * the save fails — the reader then simply re-learns the profile
+ * from a node next time one answers, exactly as before this
+ * cache. Only verified profiles may be passed (see
+ * mergeTipProfiles).
+ */
+export function rememberCachedTipProfiles(
+  storage: StorageLike,
+  fresh: TipProfile[],
+): boolean {
+  if (fresh.length === 0) return true
+  const cached = loadCachedTipProfiles(storage)?.profiles ?? []
+  return saveCachedTipProfiles(storage, mergeTipProfiles(cached, fresh))
+}
+
+/** Delete the tip-profile cache. */
+export function clearCachedTipProfiles(storage: StorageLike): void {
+  try {
+    storage.removeItem(TIP_CACHE_KEY)
   } catch {
     /* best effort */
   }

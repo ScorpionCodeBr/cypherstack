@@ -143,7 +143,26 @@ compatible both ways. See `docs/WEBSOCKET_GOSSIP.md`.
   button. The panel warns, in plain words, to verify the full
   address before sending: a payment sent to a wrong address cannot
   be reversed. A verified empty profile shows the retraction
-  warning instead of a list.
+  warning instead of a list. **Verified profiles are remembered**
+  (2026-12-16, post-v1.0 hardening): a profile this browser has
+  verified for its author persists in a bounded reader cache
+  (`cypherstack.tips.cache`, most-recently-remembered 250
+  profiles / ~256 KiB, exact six-field shape, deduplicated by
+  author at the newest `updated_at` with an equal timestamp
+  keeping the first-seen profile — the node's newer-wins rule),
+  seeds the panel for authors on screen on load — including
+  authors who appear only from the offline post/envelope caches,
+  before or without any node answer — and merges with live
+  answers, so a failed or empty fetch cannot take the panel away
+  and a stale node still serving a pre-retraction profile cannot
+  resurrect retracted addresses after this browser verified the
+  newer retraction. The cache is shape-only: every remembered
+  profile is re-verified for that author before any address
+  shows, so a forged or stranger-signed entry planted there
+  shows nothing, and only profiles verified for their author are
+  remembered — your own only through the read-back after a node
+  accepts it, never merely because it was signed locally. See
+  `docs/MOBILE_AND_OFFLINE.md`.
 - **Writer** (the Write tab): an author adds up to 8 addresses
   (network, address, optional label), each validated as typed, and
   publishes the signed profile with one click. Publishing replaces
@@ -186,6 +205,17 @@ validation verdicts agree case by case (see `tests/test_tips.py`).
   old copy of the addresses can still send to them; the retraction
   is a signed warning, not a freeze. Whoever holds the author key
   can sign a retraction (or undo one with a still-newer profile).
+- **The reader's tip memory is per-browser and bounded.** A
+  profile (or retraction) verified on your laptop is not
+  remembered on your phone, clearing site data forgets it, and a
+  profile evicted past the 250-profile cap can lose its panel —
+  or let a stale node resurrect retracted addresses — again if
+  no node answers with the newest profile. The memory only ever
+  protects a browser that already verified the newer profile:
+  an older node may keep serving the old addresses to everyone
+  else, and a reader holding an old copy can still send to it.
+  No panel content still never proves an author published no
+  tip addresses anywhere.
 - **Tips are not private.** A tip profile is public by design: the
   addresses, the author key, and the update time are visible to any
   node and any reader. A payment made to an address is a transaction
@@ -205,6 +235,10 @@ validation verdicts agree case by case (see `tests/test_tips.py`).
   of the publication page.
 - `frontend/src/lib/tips.ts` — the browser mirror (canonical form,
   content ID, signing, verification, validation).
+- `frontend/src/lib/offline.ts` — the reader's bounded tip-profile
+  cache (`cypherstack.tips.cache`): exact-shape validation,
+  newer-wins merge, no-downgrade rule (shape only; verification
+  stays in `lib/tips.ts` / `App.tsx`).
 - `frontend/src/lib/api.ts` — `fetchTips` / `publishTips`.
 - `frontend/src/App.tsx` — the "tip author" panel and the writer's
   tip-address form.

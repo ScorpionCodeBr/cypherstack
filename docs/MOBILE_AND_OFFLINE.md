@@ -49,7 +49,14 @@ statements persist under a fourth key
 (`cypherstack.revocations.cache`) for the same reason: without
 that memory, a reload with no node reachable would render cached
 posts by a revoked or rotated key with no banner, even though
-this browser had already verified the statement.
+this browser had already verified the statement. Verified tip
+profiles persist under a fifth key (`cypherstack.tips.cache`)
+for the same reason again: without that memory, the "tip
+author" panel would vanish offline even for authors whose
+profile this browser already verified — and a stale node still
+serving a pre-retraction profile could resurrect retracted
+(possibly compromised) tip addresses after this browser
+verified the newer signed empty retraction profile.
 
 ### Behaviour
 
@@ -102,6 +109,21 @@ this browser had already verified the statement.
    publish keeps the content (and its retract control, for
    retrying) visible here instead of hiding it locally while it
    is still up everywhere else.
+8. **Verified tip profiles are remembered.** On load, remembered
+   profiles seed the tip panel of the authors on screen —
+   including authors who appear only from the offline caches —
+   re-verified for that author before any address shows, before
+   or without any node answer. Opening a panel asks the node:
+   a verified newer profile (or retraction) joins the cache
+   and is shown, while a failed or empty fetch, an unverifiable
+   or stranger-signed answer, or a stale node serving an older
+   profile cannot take away or downgrade the remembered one —
+   retracted addresses are never resurrected by an older
+   non-empty profile. Your own profile or retraction is
+   remembered only through the read-back after a node accepts
+   it, never merely because it was signed locally, so an
+   unaccepted retraction never hides your old addresses here
+   while nodes still serve them.
 
 ### Bounds and safety
 
@@ -153,6 +175,34 @@ this browser had already verified the statement.
   stranger-signed entry planted in the cache shows nothing, and a
   shown status is never downgraded by a later weaker resolution.
   No banner still never proves a key is active.
+- **Tip profiles are bounded and exact-shape**:
+  most-recently-remembered **250 profiles, ~256 KiB** (one per
+  author — the newest profile, the slot a node keeps; a typical
+  profile is a few hundred bytes of JSON and a maximal one
+  ~2 KiB, so the count cap binds first for typical profiles and
+  the byte cap is the backstop, sized at a quarter share of the
+  shared quota). An entry with any field beyond the six a signed
+  profile carries — or an address entry beyond
+  network/address/label, a smuggled `key` or `body`, an unknown
+  network, an invalid or duplicate address, more than 8
+  addresses or 2 per network, a label that is a link — is
+  refused on load and dropped on save; the empty retraction
+  profile is valid shape. Duplicates collapse by author at the
+  newest `updated_at`; an equal timestamp keeps the first-seen
+  profile and an older replay never downgrades, mirroring node
+  newer-wins semantics. Recency is when this browser last saw
+  the author's profile verified, not the author-asserted
+  `updated_at`. Only profiles that verify for their author are
+  remembered — unverified node-supplied junk never enters the
+  cache, so a lying node cannot fill it and evict a real
+  remembered retraction.
+- **The tip cache is shape-only** too. It does not verify
+  signatures; every remembered profile is re-verified
+  (`verifyTipProfile`, for that author) before any address
+  shows, so a forged or stranger-signed entry planted in the
+  cache shows nothing, and a shown profile is never downgraded
+  by a later older resolution. No panel content still never
+  proves an author published no tip addresses anywhere.
 - **Versioned payload** (`version: 1`): a future format change makes
   old caches load as empty instead of misreading them.
 - **Corrupt entries are deleted** on sight, so one bad write cannot
@@ -167,8 +217,9 @@ this browser had already verified the statement.
 
 ### Privacy
 
-The caches hold only the signed posts, envelopes, tombstones and
-revocation statements themselves — public by design. No identity, no private key, no
+The caches hold only the signed posts, envelopes, tombstones,
+revocation statements and tip profiles themselves — public by
+design. No identity, no private key, no
 decryption key, no decrypted body, no follows/blocks (those live
 under their own keys), no read history, no timestamps of what you
 read. (A remembered tombstone does record, locally, that this
@@ -176,7 +227,8 @@ browser saw a post retracted — like the post cache records that it
 saw the post.) Clearing the browser's site data clears the
 caches; so do the `clearCachedPosts()` /
 `clearCachedEncryptedPosts()` / `clearCachedRetracts()` /
-`clearCachedRevocations()` helpers.
+`clearCachedRevocations()` / `clearCachedTipProfiles()`
+helpers.
 Nothing in a cache is ever sent anywhere: it is only read back by
 the same browser.
 
@@ -195,26 +247,43 @@ the same browser.
   `rememberCachedRevocations`, `clearCachedRevocations` (plus
   `revocationStatementsForAuthor`,
   `verifiedRevocationsForAuthor` and `preferKeyStatus`, the
-  seed/merge/no-downgrade rules App.tsx applies). Pure functions
-  over a `Storage`-like
+  seed/merge/no-downgrade rules App.tsx applies), and the tip
+  twins `saveCachedTipProfiles`, `loadCachedTipProfiles`,
+  `mergeTipProfiles`, `trimTipProfilesForCache`,
+  `rememberCachedTipProfiles`, `clearCachedTipProfiles` (plus
+  `tipProfileForAuthor`, `verifiedTipProfileForAuthor` and
+  `preferTipProfile`). Pure functions over a `Storage`-like
   object, so they are testable without a browser.
 - `frontend/src/App.tsx` — starts the feed from the cache, saves on
   fetch and on publish, shows the offline status.
 - `frontend/src/index.css` — the mobile media query.
 - `scripts/offline_check.py` + `scripts/offline_harness.mjs` — the
   check: compiles the real module with the project's `tsc` and runs
-  it in Node against a fake storage (133 assertions: round-trip,
+  it in Node against a fake storage (186 assertions: round-trip,
   corrupt/stale entries, merge rules, the caps, failing storage,
   the envelope cache's ciphertext-only refusals, the tombstone
-  cache's exact-shape refusals and deduplication, and the
+  cache's exact-shape refusals and deduplication, the
   revocation cache's exact-shape refusals, author+kind
   deduplication at the highest `seq` with equal-seq first-seen
-  and no lower-seq downgrade, and the no-downgrade status rule).
+  and no lower-seq downgrade, and the no-downgrade status rule,
+  and the tip cache's exact-shape refusals, author
+  deduplication at the newest `updated_at` with equal-timestamp
+  first-seen and no older-replay downgrade — a remembered
+  retraction is never resurrected — and the no-downgrade profile
+  rule).
 - `tests/test_offline.py` — pytest wrapper (skipped where node or the
   frontend toolchain is unavailable).
 
 ## What is still missing
 
+- The tip memory is per-browser and bounded: a profile or
+  retraction verified on your laptop is not remembered on your
+  phone, clearing site data forgets it, and a profile evicted
+  past the 250-profile cap can lose its panel — or let a stale
+  node resurrect retracted addresses — again if no node answers
+  with the newest profile. An older node may keep serving the
+  old addresses to everyone else, and a reader holding an old
+  copy can still send to it — see `docs/TIPS.md`.
 - The revocation memory is per-browser and bounded: a banner
   verified on your laptop is not remembered on your phone,
   clearing site data forgets it, and a statement evicted past

@@ -17,7 +17,10 @@
  * for key-revocation statements (exact eight-field shape per kind,
  * deduplicated by author+kind at the highest seq; verification
  * lives in App.tsx/lib/revocation.ts, so these fixtures are
- * shape-valid, not signed, too).
+ * shape-valid, not signed, too), and for tip profiles (exact
+ * six-field shape, deduplicated by author at the newest
+ * updated_at; verification lives in App.tsx/lib/tips.ts, so
+ * these fixtures are shape-valid, not signed, too).
  * Prints one JSON summary line to stdout and exits non-zero on any
  * failure.
  */
@@ -36,6 +39,7 @@ const {
   ENCRYPTED_CACHE_KEY,
   RETRACT_CACHE_KEY,
   REVOCATION_CACHE_KEY,
+  TIP_CACHE_KEY,
   CACHE_VERSION,
   MAX_CACHED_POSTS,
   MAX_CACHED_ENCRYPTED,
@@ -44,35 +48,47 @@ const {
   MAX_RETRACT_CACHE_BYTES,
   MAX_CACHED_REVOCATIONS,
   MAX_REVOCATION_CACHE_BYTES,
+  MAX_CACHED_TIP_PROFILES,
+  MAX_TIP_CACHE_BYTES,
   clearCachedEncryptedPosts,
   clearCachedPosts,
   clearCachedRetracts,
   clearCachedRevocations,
+  clearCachedTipProfiles,
   isValidEncryptedPost,
   isValidPost,
   isValidRetractStatementShape,
   isValidRevocationStatementShape,
+  isValidTipProfileShape,
   loadCachedEncryptedPosts,
   loadCachedPosts,
   loadCachedRetracts,
   loadCachedRevocations,
+  loadCachedTipProfiles,
   mergeEncryptedPosts,
   mergePosts,
   mergeRetracts,
   mergeRevocations,
+  mergeTipProfiles,
   preferKeyStatus,
+  preferTipProfile,
   rememberCachedRetracts,
   rememberCachedRevocations,
+  rememberCachedTipProfiles,
   revocationStatementsForAuthor,
   saveCachedEncryptedPosts,
   saveCachedPosts,
   saveCachedRetracts,
   saveCachedRevocations,
+  saveCachedTipProfiles,
+  tipProfileForAuthor,
   trimEncryptedForCache,
   trimForCache,
   trimRetractsForCache,
   trimRevocationsForCache,
+  trimTipProfilesForCache,
   verifiedRevocationsForAuthor,
+  verifiedTipProfileForAuthor,
 } = offline
 
 function fail(message, extra = {}) {
@@ -834,4 +850,409 @@ check(
 clearCachedRevocations(revocationStorage)
 check(loadCachedRevocations(revocationStorage) === null, 'clear removes the revocation cache')
 
-console.log(JSON.stringify({ ok: true, checks: 14 }))
+
+// 15. Tip profiles: remembered verified profiles and signed
+// empty retraction profiles, exact six-field shape only. The
+// fixture signature is filler — this layer never verifies it;
+// App.tsx re-verifies every cached profile (verifyTipProfile,
+// for that author) before any address shows, so a forged entry
+// planted here shows nothing.
+const BTC_ADDR = `bc1q${'q'.repeat(38)}`
+const ETH_ADDR = `0x${'1'.repeat(40)}`
+function makeTipProfile(
+  updatedAt,
+  addresses = [{ network: 'bitcoin', address: BTC_ADDR, label: 'tips' }],
+  author = 'a'.repeat(64),
+  tidSeed = updatedAt,
+) {
+  return {
+    version: 1,
+    author,
+    addresses,
+    updated_at: updatedAt,
+    tid: `cs1-tip-${tidSeed.toString(16).padStart(64, '0')}`,
+    signature: 'b'.repeat(128),
+  }
+}
+const tipStorage = makeStorage()
+check(loadCachedTipProfiles(tipStorage) === null, 'empty tip storage loads null')
+const tipProfile = makeTipProfile(1000)
+const tipRetraction = makeTipProfile(2000, [], 'e'.repeat(64))
+const beforeTips = Date.now()
+check(
+  saveCachedTipProfiles(tipStorage, [tipRetraction, tipProfile]) === true,
+  'tip profile save returns true',
+)
+const loadedTips = loadCachedTipProfiles(tipStorage)
+check(
+  loadedTips !== null && loadedTips.profiles.length === 2,
+  'tip profile round-trip keeps profile and retraction',
+)
+check(
+  loadedTips.profiles[0].author === tipRetraction.author &&
+    loadedTips.profiles[0].addresses.length === 0 &&
+    loadedTips.profiles[1].tid === tipProfile.tid,
+  'tip profile round-trip preserves most-recently-remembered order',
+)
+check(
+  loadedTips.savedAt >= beforeTips && loadedTips.savedAt <= Date.now(),
+  'tip profile savedAt is now',
+)
+check(
+  tipStorage._raw(OFFLINE_CACHE_KEY) === null &&
+    tipStorage._raw(REVOCATION_CACHE_KEY) === null &&
+    JSON.parse(tipStorage._raw(TIP_CACHE_KEY)).version === CACHE_VERSION,
+  'tip profiles live under their own versioned cache key',
+)
+check(isValidTipProfileShape(tipProfile) === true, 'valid tip profile shape passes')
+check(
+  isValidTipProfileShape(tipRetraction) === true,
+  'empty retraction profile shape passes',
+)
+check(
+  isValidTipProfileShape({ ...tipProfile, note: 'extra' }) === false,
+  'tip profile carrying an extra field is refused',
+)
+const { tid: _droppedTid, ...missingTid } = tipProfile
+check(
+  isValidTipProfileShape(missingTid) === false,
+  'tip profile missing a field is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [{ network: 'bitcoin', address: BTC_ADDR, key: 'smuggled' }],
+  }) === false,
+  'tip address carrying a key field is refused',
+)
+check(
+  isValidTipProfileShape({ ...tipProfile, body: 'smuggled' }) === false,
+  'tip profile carrying a body field is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [{ network: 'dogecoin', address: BTC_ADDR }],
+  }) === false,
+  'unknown tip network is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [{ network: 'bitcoin', address: 'not-an-address' }],
+  }) === false,
+  'invalid tip address is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [
+      { network: 'bitcoin', address: BTC_ADDR },
+      { network: 'ethereum', address: BTC_ADDR },
+    ],
+  }) === false,
+  'duplicate tip address is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [0, 1, 2].map((i) => ({
+      network: 'ethereum',
+      address: `0x${String(i).repeat(40)}`,
+    })),
+  }) === false,
+  'more than two addresses per network is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: Array.from({ length: 9 }, (_, i) => ({
+      network: 'ethereum',
+      address: `0x${String(i).repeat(40)}`,
+    })),
+  }) === false,
+  'more than eight tip addresses is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [
+      { network: 'bitcoin', address: BTC_ADDR, label: 'see https://evil.example' },
+    ],
+  }) === false,
+  'tip label smuggling a link is refused',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    addresses: [
+      { network: 'bitcoin', address: BTC_ADDR, label: 'x'.repeat(65) },
+    ],
+  }) === false,
+  'overlong tip label is refused',
+)
+check(
+  isValidTipProfileShape({ ...tipProfile, author: 'A'.repeat(64) }) === false,
+  'non-canonical author fails tip profile validation',
+)
+check(
+  isValidTipProfileShape(
+    makeTipProfile(Math.floor(Date.now() / 1000) + 86_401),
+  ) === false,
+  'far-future tip profile fails validation',
+)
+check(
+  isValidTipProfileShape({
+    ...tipProfile,
+    tid: `cs1-ret-${'0'.repeat(64)}`,
+  }) === false,
+  'retract RID fails tip profile validation',
+)
+// An extra field attached to the object must never reach disk:
+// dropped on save, refused on load — same rule as revocations.
+// An empty label is dropped by the canonical form, so the
+// profile is kept without it.
+const poisonedTip = { ...tipProfile, note: 'do-not-store-this' }
+saveCachedTipProfiles(tipStorage, [poisonedTip])
+check(
+  !tipStorage._raw(TIP_CACHE_KEY).includes('do-not-store'),
+  'tip profile save drops extra fields instead of writing them to disk',
+)
+tipStorage._setRaw(
+  TIP_CACHE_KEY,
+  JSON.stringify({
+    version: CACHE_VERSION,
+    savedAt: Date.now(),
+    profiles: [poisonedTip],
+  }),
+)
+check(
+  loadCachedTipProfiles(tipStorage) === null,
+  'cached extra-field tip profile loads null',
+)
+saveCachedTipProfiles(tipStorage, [
+  makeTipProfile(1000, [{ network: 'bitcoin', address: BTC_ADDR, label: '' }]),
+])
+check(
+  !('label' in loadCachedTipProfiles(tipStorage).profiles[0].addresses[0]),
+  'empty tip label is dropped on save, as in the canonical form',
+)
+// A hand-edited cache deduplicates by author on load: the
+// newest updated_at wins.
+tipStorage._setRaw(
+  TIP_CACHE_KEY,
+  JSON.stringify({
+    version: CACHE_VERSION,
+    savedAt: Date.now(),
+    profiles: [makeTipProfile(1000), makeTipProfile(3000, [])],
+  }),
+)
+const dedupedTips = loadCachedTipProfiles(tipStorage)
+check(
+  dedupedTips !== null &&
+    dedupedTips.profiles.length === 1 &&
+    dedupedTips.profiles[0].updated_at === 3000,
+  'hand-edited tip cache loads deduplicated at the newest profile',
+)
+// Merge: union survives across authors; within an author the
+// newest updated_at wins, an equal updated_at keeps the
+// already-remembered profile (first-seen locally), and an older
+// replay never downgrades — so a stale node serving a
+// pre-retraction profile cannot resurrect retracted addresses.
+check(
+  mergeTipProfiles([tipProfile], [tipRetraction]).length === 2,
+  'tip profiles for different authors are both kept',
+)
+const upgradedTips = mergeTipProfiles(
+  [makeTipProfile(1000)],
+  [makeTipProfile(3000, [{ network: 'ethereum', address: ETH_ADDR }])],
+)
+check(
+  upgradedTips.length === 1 &&
+    upgradedTips[0].addresses[0].network === 'ethereum',
+  'newer tip profile replaces the remembered one',
+)
+const equalTips = mergeTipProfiles(
+  [makeTipProfile(2000, [{ network: 'bitcoin', address: BTC_ADDR }], 'a'.repeat(64), 2001)],
+  [makeTipProfile(2000, [{ network: 'ethereum', address: ETH_ADDR }], 'a'.repeat(64), 2002)],
+)
+check(
+  equalTips.length === 1 && equalTips[0].addresses[0].network === 'bitcoin',
+  'equal-timestamp tip profile keeps the first-seen profile',
+)
+const resurrected = mergeTipProfiles(
+  [makeTipProfile(3000, [])],
+  [makeTipProfile(1000)],
+)
+check(
+  resurrected.length === 1 && resurrected[0].addresses.length === 0,
+  'older profile never resurrects retracted tip addresses',
+)
+const republished = mergeTipProfiles(
+  [makeTipProfile(3000, [])],
+  [makeTipProfile(4000)],
+)
+check(
+  republished.length === 1 && republished[0].addresses.length === 1,
+  'still-newer profile publishes tip addresses again after a retraction',
+)
+check(
+  mergeTipProfiles([tipProfile], [{ ...makeTipProfile(9000), note: 'junk' }])[0]
+    .updated_at === 1000,
+  'shape-invalid fresh tip profile is ignored by the merge',
+)
+// An author the fresh side touches becomes
+// most-recently-remembered even when the fresh profile does not
+// replace the remembered one: the author is on screen now, so
+// that profile is the one worth keeping past the eviction bound.
+const touchedTips = mergeTipProfiles(
+  [tipRetraction, makeTipProfile(3000, [])],
+  [makeTipProfile(1000)],
+)
+check(
+  touchedTips[0].author === 'a'.repeat(64) &&
+    touchedTips[0].updated_at === 3000,
+  'touched tip author becomes most-recently-remembered',
+)
+check(
+  tipProfileForAuthor([tipProfile, tipRetraction], 'e'.repeat(64))?.tid ===
+    tipRetraction.tid &&
+    tipProfileForAuthor([tipProfile], 'f'.repeat(64)) === undefined,
+  'remembered tip profile filters to one author',
+)
+// Only a profile for this author that passes full verification
+// may be remembered or shown: a stranger's profile and
+// unverified junk from a lying node are dropped before the
+// cache ever sees them. The fake verifier stands in for
+// verifyTipProfile.
+check(
+  (await verifiedTipProfileForAuthor(
+    tipProfile,
+    'a'.repeat(64),
+    async (profile) => profile.signature === 'b'.repeat(128),
+  ))?.tid === tipProfile.tid,
+  'verified tip profile for the author may be remembered',
+)
+check(
+  (await verifiedTipProfileForAuthor(
+    tipRetraction,
+    'a'.repeat(64),
+    async () => true,
+  )) === null,
+  "a stranger's tip profile is never shown for this author",
+)
+check(
+  (await verifiedTipProfileForAuthor(
+    { ...tipProfile, signature: 'f'.repeat(128) },
+    'a'.repeat(64),
+    async (profile) => profile.signature === 'b'.repeat(128),
+  )) === null,
+  'unverified tip profile may not be remembered',
+)
+check(
+  (await verifiedTipProfileForAuthor(null, 'a'.repeat(64), async () => true)) ===
+    null,
+  'absent tip profile stays absent',
+)
+// A shown profile is never downgraded by a later older
+// resolution; a strictly newer one wins, an equal one keeps
+// the first-seen profile.
+check(
+  preferTipProfile(makeTipProfile(3000, []), makeTipProfile(1000)).addresses
+    .length === 0,
+  'older profile never replaces a shown retraction',
+)
+check(
+  preferTipProfile(makeTipProfile(1000), makeTipProfile(3000, [])).addresses
+    .length === 0,
+  'newer retraction replaces a shown tip profile',
+)
+check(
+  preferTipProfile(
+    makeTipProfile(2000, [{ network: 'bitcoin', address: BTC_ADDR }]),
+    makeTipProfile(2000, [{ network: 'ethereum', address: ETH_ADDR }]),
+  ).addresses[0].network === 'bitcoin',
+  'equal-timestamp profile never swaps a shown tip profile',
+)
+// Caps: most-recently-remembered 250 of 300 survive (input
+// order is most-recent first), within the byte budget.
+const manyTips = Array.from({ length: 300 }, (_, i) =>
+  makeTipProfile(1000, [], i.toString(16).padStart(64, '0'), 5000 + i),
+)
+const trimmedTips = trimTipProfilesForCache(manyTips)
+check(
+  trimmedTips.length === MAX_CACHED_TIP_PROFILES,
+  'tip profile count cap keeps 250',
+)
+check(
+  trimmedTips[0].author === manyTips[0].author &&
+    trimmedTips[trimmedTips.length - 1].author ===
+      manyTips[MAX_CACHED_TIP_PROFILES - 1].author,
+  'tip profile count cap evicts the least-recently-remembered',
+)
+check(
+  JSON.stringify(trimmedTips).length <= MAX_TIP_CACHE_BYTES,
+  'tip profile payload stays within the byte budget',
+)
+// Maximal profiles (8 long addresses with labels) hit the byte
+// cap before the count cap.
+const maximalAddresses = [
+  { network: 'bitcoin', address: `bc1q${'q'.repeat(83)}`, label: 'x'.repeat(64) },
+  { network: 'bitcoin', address: `bc1q${'p'.repeat(83)}`, label: 'x'.repeat(64) },
+  { network: 'ethereum', address: `0x${'1'.repeat(40)}`, label: 'x'.repeat(64) },
+  { network: 'ethereum', address: `0x${'2'.repeat(40)}`, label: 'x'.repeat(64) },
+  { network: 'litecoin', address: `ltc1${'q'.repeat(82)}`, label: 'x'.repeat(64) },
+  { network: 'litecoin', address: `ltc1${'p'.repeat(82)}`, label: 'x'.repeat(64) },
+  { network: 'monero', address: `4${'1'.repeat(105)}`, label: 'x'.repeat(64) },
+  { network: 'monero', address: `4${'2'.repeat(105)}`, label: 'x'.repeat(64) },
+]
+const maximalTips = Array.from({ length: MAX_CACHED_TIP_PROFILES }, (_, i) =>
+  makeTipProfile(1000, maximalAddresses, i.toString(16).padStart(64, '0'), 9000 + i),
+)
+const byteTrimmedTips = trimTipProfilesForCache(maximalTips)
+check(
+  byteTrimmedTips.length > 0 &&
+    byteTrimmedTips.length < MAX_CACHED_TIP_PROFILES &&
+    JSON.stringify(byteTrimmedTips).length <= MAX_TIP_CACHE_BYTES,
+  'tip profile byte cap evicts maximal profiles within budget',
+)
+tipStorage._setRaw(TIP_CACHE_KEY, '{not json')
+check(loadCachedTipProfiles(tipStorage) === null, 'corrupt tip cache loads null')
+check(
+  tipStorage._raw(TIP_CACHE_KEY) === null,
+  'corrupt tip cache entry is deleted',
+)
+check(
+  saveCachedTipProfiles(makeFailingStorage(), [tipProfile]) === false,
+  'failing storage: tip profile save returns false',
+)
+check(
+  loadCachedTipProfiles(makeFailingStorage()) === null,
+  'failing storage: tip profile load returns null',
+)
+// Remembering merges into what is already cached; remembering
+// nothing or an older replay never loses or downgrades the
+// remembered profile — a remembered retraction stays retracted.
+saveCachedTipProfiles(tipStorage, [makeTipProfile(3000, [])])
+check(
+  rememberCachedTipProfiles(tipStorage, [tipRetraction]) === true &&
+    loadCachedTipProfiles(tipStorage).profiles.length === 2,
+  'remembering a tip profile merges with the cached ones',
+)
+check(
+  rememberCachedTipProfiles(tipStorage, []) === true &&
+    loadCachedTipProfiles(tipStorage).profiles.length === 2,
+  'remembering nothing keeps the tip cache',
+)
+check(
+  rememberCachedTipProfiles(tipStorage, [makeTipProfile(1000)]) === true &&
+    tipProfileForAuthor(
+      loadCachedTipProfiles(tipStorage).profiles,
+      'a'.repeat(64),
+    ).addresses.length === 0,
+  'remembering an older replay does not resurrect retracted addresses',
+)
+clearCachedTipProfiles(tipStorage)
+check(loadCachedTipProfiles(tipStorage) === null, 'clear removes the tip cache')
+
+console.log(JSON.stringify({ ok: true, checks: 15 }))

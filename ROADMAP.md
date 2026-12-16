@@ -178,8 +178,27 @@
   remembered, and your own only through the read-back after a
   node accepts it. Limits: per-browser, bounded (an evicted or
   cleared memory can lose the banner again if no node answers),
-  no banner never proves a key is active. The offline harness
-  now runs 133 assertions.
+  no banner never proves a key is active. Extended again
+  2026-12-16 (post-v1.0 hardening): verified tip profiles persist
+  in the reader cache (`cypherstack.tips.cache`,
+  most-recently-remembered 250 / ~256 KiB, exact six-field shape,
+  deduplicated by author at the newest `updated_at` with
+  equal-timestamp first-seen and no older-replay downgrade),
+  seed on-screen authors' tip panel on load — including
+  offline-cache-only authors, before or without a node answer —
+  and merge with live answers so a failed/empty fetch or a stale
+  node serving a pre-retraction profile cannot take the panel
+  away or resurrect retracted addresses after this browser
+  verified the newer retraction; shape-only and re-verified for
+  that author before display, only profiles verified for their
+  author are remembered, and your own only through the read-back
+  after a node accepts it. Limits: per-browser, bounded (an
+  evicted or cleared memory can lose the panel, or let a stale
+  node resurrect retracted addresses, again if no node answers
+  with the newest profile), an older node may keep serving the
+  old addresses to others, and a reader holding an old copy can
+  still send to it. The offline harness now runs 186
+  assertions.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation

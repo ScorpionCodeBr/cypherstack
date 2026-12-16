@@ -155,7 +155,11 @@ never a takedown (see [`docs/REVOCATION.md`](docs/REVOCATION.md)).
 Statements the reader has verified are remembered in a bounded
 local cache, so the banner survives a reload with no node
 reachable; the memory is per-browser, and no banner never proves
-a key is active.
+a key is active. Verified tip profiles are remembered the same
+way, so the tip panel — including a signed empty retraction
+profile — survives offline, and a stale node still serving
+older addresses cannot resurrect retracted ones in this
+browser.
 A public network-status page is implemented too: any node serves
 `GET /status` (copies per post, per encrypted envelope — envelope
 CIDs only — per author retract tombstone, per key

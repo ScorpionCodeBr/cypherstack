@@ -22,15 +22,21 @@ import {
   loadCachedPosts,
   loadCachedRetracts,
   loadCachedRevocations,
+  loadCachedTipProfiles,
   mergeEncryptedPosts,
   mergeRevocations,
+  mergeTipProfiles,
   preferKeyStatus,
+  preferTipProfile,
   rememberCachedRetracts,
   rememberCachedRevocations,
+  rememberCachedTipProfiles,
   revocationStatementsForAuthor,
   saveCachedEncryptedPosts,
   saveCachedPosts,
+  tipProfileForAuthor,
   verifiedRevocationsForAuthor,
+  verifiedTipProfileForAuthor,
 } from './lib/offline'
 import {
   loadFirstSeen,
@@ -180,6 +186,47 @@ async function learnedKeyStatus(
   return status.seq === null ? null : status
 }
 
+// The tip profile this browser already verified on an earlier
+// load and remembered in the tip cache, re-verified here for this
+// author — a forged or stranger-signed entry planted in the
+// cache resolves to nothing. Null when nothing is remembered (or
+// nothing verifies), which is never shown as proof the author
+// has no tip addresses anywhere.
+async function rememberedTipProfile(
+  author: string,
+  remembered: TipProfile[],
+): Promise<TipProfile | null> {
+  const own = tipProfileForAuthor(remembered, author)
+  if (!own) return null
+  return verifiedTipProfileForAuthor(own, author, verifyTipProfile)
+}
+
+// Learn from a node's answer for one author: only a profile that
+// belongs to this author and verifies here is remembered in the
+// tip cache (never unverified node-supplied junk, never a
+// stranger's addresses under this author's name), and the panel
+// resolves from the remembered+fresh merged set — so a node
+// still serving a pre-retraction profile cannot resurrect
+// retracted addresses over a remembered newer retraction, and an
+// equal-timestamp replay cannot swap the remembered addresses.
+// Null when the answer held nothing that verifies for this
+// author; the caller then keeps whatever profile it already had.
+async function learnedTipProfile(
+  author: string,
+  profile: TipProfile | null,
+  remembered: TipProfile[],
+): Promise<TipProfile | null> {
+  const verified = await verifiedTipProfileForAuthor(
+    profile,
+    author,
+    verifyTipProfile,
+  )
+  if (!verified) return null
+  rememberCachedTipProfiles(localStorage, [verified])
+  const merged = mergeTipProfiles(remembered, [verified])
+  return tipProfileForAuthor(merged, author) ?? null
+}
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('read')
   const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity())
@@ -218,6 +265,18 @@ export default function App() {
   // statement seen here are simply absent, which is not proof
   // their key is active.
   const [keyStatuses, setKeyStatuses] = useState<Map<string, KeyStatus>>(new Map())
+  // Verified tip profile per author key, resolved in this browser
+  // from the signed profile itself (never trusted from the node).
+  // Profiles verified on earlier loads are remembered in the tip
+  // cache and seed this map, so the "tip author" panel — including
+  // a signed empty retraction profile — survives a reload with no
+  // node reachable, and a stale node serving older addresses
+  // cannot resurrect retracted ones. Authors with no verified
+  // profile seen here are simply absent, which is not proof they
+  // have published none.
+  const [tipProfiles, setTipProfiles] = useState<Map<string, TipProfile>>(
+    new Map(),
+  )
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
   const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
   const [selected, setSelected] = useState<Post | null>(null)
@@ -374,6 +433,28 @@ export default function App() {
         let next = prev
         for (const [author, status] of entries) {
           const chosen = preferKeyStatus(next.get(author), status)
+          if (chosen !== next.get(author)) {
+            if (next === prev) next = new Map(prev)
+            next.set(author, chosen)
+          }
+        }
+        return next
+      })
+    },
+    [],
+  )
+
+  // Merge verified tip profiles into the map without ever
+  // downgrading one already shown (preferTipProfile): a stale
+  // node answer, an emptied cache, or an overlapping load
+  // finishing out of order must not resurrect retracted
+  // addresses over a verified newer retraction.
+  const applyTipProfiles = useCallback(
+    (entries: Iterable<readonly [string, TipProfile]>) => {
+      setTipProfiles((prev) => {
+        let next = prev
+        for (const [author, profile] of entries) {
+          const chosen = preferTipProfile(next.get(author), profile)
           if (chosen !== next.get(author)) {
             if (next === prev) next = new Map(prev)
             next.set(author, chosen)
@@ -678,6 +759,50 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posts, encryptedPosts, identity?.publicKeyHex])
 
+  // Seed the tip profiles of the distinct authors on screen
+  // (plus your own key) from the tip cache — profiles this
+  // browser verified on earlier loads, re-verified now — so
+  // authors who appear only from the offline post/envelope caches
+  // keep their "tip author" panel (or their retraction warning)
+  // before, and without, any node answer. Live answers are merged
+  // when a panel is opened (PostMeta) and when you publish your
+  // own profile, through the same no-downgrade rule, so a failed
+  // or empty fetch erases nothing and a stale node cannot
+  // resurrect retracted addresses. No panel content means no
+  // verified profile seen here, never proof the author published
+  // none.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const authors = [
+        ...new Set([...posts, ...encryptedPosts].map((p) => p.author)),
+      ].slice(0, 50)
+      if (identity && !authors.includes(identity.publicKeyHex)) {
+        authors.push(identity.publicKeyHex)
+      }
+      if (authors.length === 0) return
+      const remembered =
+        loadCachedTipProfiles(localStorage)?.profiles ?? []
+      if (remembered.length === 0) return
+      const seeded = await Promise.all(
+        authors.map(async (author) => {
+          const profile = await rememberedTipProfile(author, remembered)
+          return profile ? ([author, profile] as const) : null
+        }),
+      )
+      if (cancelled) return
+      applyTipProfiles(
+        seeded.filter(
+          (entry): entry is readonly [string, TipProfile] => entry !== null,
+        ),
+      )
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posts, encryptedPosts, identity?.publicKeyHex])
+
   const visiblePosts = useMemo(() => {
     return posts.filter((p) => {
       if (blocked.has(p.author)) return false
@@ -932,12 +1057,27 @@ export default function App() {
   // The node answers every valid profile alike (no oracle for a
   // deletion or for the stored profile's age), so "published" is
   // only claimed after reading the exact signed profile back.
+  // That read-back is also the only path that remembers your own
+  // profile (or retraction) in the tip cache: signing locally is
+  // never remembered on its own, only what a node accepted and
+  // this browser read back and verified — the same rule as your
+  // own revocation statement and retract tombstone. So an
+  // unaccepted retraction never hides your old addresses here
+  // while nodes still serve them.
   const publishTipsConfirmed = async (profile: TipProfile): Promise<boolean> => {
     const client = new NodeClient(nodeUrl)
     const ok = await client.publishTips(profile).catch(() => false)
     if (!ok) return false
     const held = await client.fetchTips(profile.author).catch(() => null)
-    return held !== null && held.tid === profile.tid && (await verifyTipProfile(held))
+    const verified = await verifiedTipProfileForAuthor(
+      held,
+      profile.author,
+      verifyTipProfile,
+    )
+    if (verified === null || verified.tid !== profile.tid) return false
+    rememberCachedTipProfiles(localStorage, [verified])
+    applyTipProfiles([[profile.author, verified] as const])
+    return true
   }
 
   const handlePublishTips = async () => {
@@ -1246,6 +1386,8 @@ export default function App() {
                 onFollow={toggleFollow}
                 onBlock={toggleBlock}
                 nodeUrl={nodeUrl}
+                tipProfile={tipProfiles.get(selected.author)}
+                onTipProfile={applyTipProfiles}
               />
               <RevocationBanner
                 status={keyStatuses.get(selected.author)}
@@ -1285,6 +1427,8 @@ export default function App() {
                     onFollow={toggleFollow}
                     onBlock={toggleBlock}
                     nodeUrl={nodeUrl}
+                    tipProfile={tipProfiles.get(post.author)}
+                    onTipProfile={applyTipProfiles}
                   />
                   <RevocationBanner
                     status={keyStatuses.get(post.author)}
@@ -1946,6 +2090,8 @@ function PostMeta({
   onFollow,
   onBlock,
   nodeUrl,
+  tipProfile,
+  onTipProfile,
 }: {
   post: Post
   verified: boolean | undefined
@@ -1953,33 +2099,73 @@ function PostMeta({
   onFollow: (author: string) => void
   onBlock: (author: string) => void
   nodeUrl: string
+  // The newest tip profile this browser has verified for this
+  // author — seeded from the tip cache on load, merged with live
+  // answers without ever downgrading (see App). Undefined means
+  // none verified here yet, not proof the author published none.
+  tipProfile: TipProfile | undefined
+  onTipProfile: (entries: Iterable<readonly [string, TipProfile]>) => void
 }) {
-  // Tip panel (v0.4): fetches the author's signed tip profile from the
-  // node on demand, verifies the signature in this browser, and shows
-  // the addresses as plain text with a copy button — never as links.
-  // `tips === undefined` means not loaded yet; `null` means the author
-  // has no profile on this node.
+  // Tip panel (v0.4): shows the author's signed tip profile —
+  // remembered from an earlier verified load when there is one,
+  // so it works with no node reachable — verifies the signature
+  // in this browser before showing anything, and lists the
+  // addresses as plain text with a copy button, never as links.
+  // Opening the panel also asks the node once: a verified newer
+  // profile (or retraction) is remembered and shown, while a
+  // failed or empty fetch, an unverifiable answer, or a stale
+  // node serving an older profile cannot take away or downgrade
+  // the remembered one — in particular retracted addresses are
+  // never resurrected by an older non-empty profile.
+  // `tipsChecked` means the node was asked; with no remembered
+  // profile and no verified answer the panel says so honestly
+  // instead of claiming the author published nothing.
   const [tipsOpen, setTipsOpen] = useState(false)
-  const [tips, setTips] = useState<TipProfile | null | undefined>(undefined)
+  const [tipsChecked, setTipsChecked] = useState(false)
+  const [tipsLoading, setTipsLoading] = useState(false)
   const [tipsError, setTipsError] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const tips = tipProfile
 
   const loadTips = async () => {
-    if (tips !== undefined || tipsError) {
-      setTipsOpen((open) => !open)
+    if (tipsOpen) {
+      setTipsOpen(false)
       return
     }
     setTipsOpen(true)
+    if (tipsChecked || tipsLoading) return
+    setTipsLoading(true)
+    const remembered =
+      loadCachedTipProfiles(localStorage)?.profiles ?? []
     try {
       const client = new NodeClient(nodeUrl)
       const profile = await client.fetchTips(post.author)
-      if (profile && (await verifyTipProfile(profile))) {
-        setTips(profile)
-      } else {
-        setTips(null)
+      const learned = await learnedTipProfile(
+        post.author,
+        profile,
+        remembered,
+      )
+      if (learned) {
+        onTipProfile([[post.author, learned] as const])
+      } else if (profile !== null && !tips) {
+        // The node answered with a profile that does not verify
+        // for this author (forged, tampered, or a stranger's):
+        // show nothing from it, and say why.
+        setTipsError(
+          'This node returned a tip profile that does not verify for this author — nothing is shown from it.',
+        )
       }
+      // A 404 (profile === null) with a remembered profile keeps
+      // the remembered one: this node simply does not hold it.
     } catch {
-      setTipsError('Could not load tip addresses from this node.')
+      if (!tips) {
+        setTipsError('Could not load tip addresses from this node.')
+      }
+      // With a remembered profile, an unreachable node changes
+      // nothing: the verified panel stays.
+    } finally {
+      setTipsLoading(false)
+      setTipsChecked(true)
     }
   }
 
@@ -2010,9 +2196,13 @@ function PostMeta({
       </button>
       {tipsOpen && (
         <div className="tips-panel">
-          {tips === undefined && !tipsError && <span>loading…</span>}
+          {tips === undefined && tipsLoading && !tipsError && (
+            <span>loading…</span>
+          )}
           {tipsError && <span className="warn">{tipsError}</span>}
-          {tips === null && <span>This author has not published tip addresses.</span>}
+          {tips === undefined && tipsChecked && !tipsError && (
+            <span>This author has not published tip addresses on this node.</span>
+          )}
           {tips && tips.addresses.length === 0 && (
             <span>
               This author has retracted their tip addresses — do not send to any address they
