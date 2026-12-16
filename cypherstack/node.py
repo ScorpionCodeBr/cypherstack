@@ -447,6 +447,10 @@ class VolunteerNode:
         self._encrypted: dict[str, EncryptedPost] = {}
         self._encrypted_dir = Path(data_dir) / "encrypted"
         self._load_encrypted()
+        # Envelopes carry node-observed first-seen receipt times
+        # like posts (reliable time, docs/RELIABLE_TIME.md): align
+        # the record with what was actually loaded.
+        self.store.reconcile_encrypted_first_seen(self._encrypted)
         # Key revocation/rotation statements (v1.0 milestone, see
         # docs/REVOCATION.md): at most the newest commit and the
         # newest revoke per author key, kept in memory and on disk
@@ -1116,6 +1120,11 @@ class VolunteerNode:
                         self._encrypted_dir / f"{post.cid}.json",
                         post.to_json())
                     self._encrypted[post.cid] = post
+                    # First receipt, never refreshed (reliable
+                    # time): a future-dated envelope cannot pin
+                    # itself above earlier arrivals.
+                    self.store.record_first_seen(
+                        post.cid, now=admitted_at)
             except BaseException:
                 self._admission.rollback(
                     post.author, is_new_author=is_new_author,
@@ -1149,15 +1158,20 @@ class VolunteerNode:
             return len(self._encrypted)
 
     def encrypted_by_author(self, author_pubkey_hex: str) -> list[EncryptedPost]:
-        """This author's encrypted envelopes, newest first."""
+        """This author's encrypted envelopes, newest first by
+        effective time — ``min(created_at, first_seen)``, the same
+        reliable-time rule as plain posts, so a future-dated
+        envelope cannot pin itself above earlier arrivals."""
         author = normalize_author_hex(author_pubkey_hex)
         if author is None:
             return []
         with self._state_lock:
             posts = [p for p in self._encrypted.values()
                      if p.author == author]
-        return sorted(posts, key=lambda p: (p.created_at, p.cid),
-                      reverse=True)
+        return sorted(
+            posts,
+            key=lambda p: (self.store.effective_time(p), p.cid),
+            reverse=True)
 
     def _encrypted_summaries(self) -> list[str]:
         """CIDs advertised in a hello/have list. A denied envelope
@@ -2195,7 +2209,8 @@ class VolunteerNode:
                         tips=node.get_tips(author), encrypted=encrypted,
                         revocation=(status.to_dict()
                                     if status.state != "active"
-                                    else None)),
+                                    else None),
+                        first_seen=node.store.first_seen_map()),
                     "text/html; charset=utf-8")
 
             def _serve_tips(self, author: str) -> None:
@@ -2251,12 +2266,16 @@ class VolunteerNode:
                 if kind == "rss":
                     self._send_text(
                         render_rss(author, posts, node.base_url,
-                                   encrypted=encrypted),
+                                   encrypted=encrypted,
+                                   first_seen=node.store
+                                   .first_seen_map()),
                         "application/rss+xml; charset=utf-8")
                 else:
                     self._send_text(
                         render_atom(author, posts, node.base_url,
-                                    encrypted=encrypted),
+                                    encrypted=encrypted,
+                                    first_seen=node.store
+                                    .first_seen_map()),
                         "application/atom+xml; charset=utf-8")
 
             def do_GET(self):  # noqa: N802 - http.server naming

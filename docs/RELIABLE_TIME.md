@@ -116,9 +116,20 @@ metadata does not belong inside it.
   site data resets the record (posts re-stamp at next sighting),
   search-result tie-breaking still uses the claim, and the record
   is never sent anywhere.
-- **Encrypted envelopes and tip profiles are not covered.** They
-  still order and age by their author-asserted timestamps, the same
-  recorded gap as local deletion and revocation follow-ups.
+- **Encrypted envelopes joined the rule 2026-12-16** (closing the
+  recorded gap): an envelope's first receipt is recorded in the
+  same `first_seen.json`, never refreshed, removed on deletion,
+  and pre-existing envelopes are stamped at load; author listings
+  order by effective time, and the publication page and RSS/Atom
+  feeds order posts and envelopes by effective time too (the
+  renderer previously re-sorted by the claim, quietly undoing the
+  node's order). Envelopes are not age-pruned, so only ordering
+  uses the record. **Tip profiles remain uncovered by design:**
+  their newer-wins rule compares the signed `updated_at`, which is
+  protocol semantics every node must agree on — a local receipt
+  clock there would make nodes disagree about which profile is
+  current. A far-future `updated_at` is bounded by the sanity
+  window verification enforces.
 - **The node's wall clock can be wrong.** Receipt time is only as
   good as the operator's clock; a clock set far in the future makes
   everything look old. Nothing here is trusted time.
@@ -132,7 +143,7 @@ metadata does not belong inside it.
 
 ## Tests
 
-`tests/test_reliable_time.py` (19 tests) pins the mechanism with
+`tests/test_reliable_time.py` (23 tests) pins the mechanism with
 injected receipt times (no sleeps): future-dated posts order by
 receipt, honest old posts keep their dates, ties break stably by
 CID across restarts, backdated posts are not age-pruned on receipt
@@ -146,4 +157,9 @@ tests pin the same ordering on the `Feed` class and drive
 `scripts/timekeeping_check.py`, which compiles the real TypeScript
 module and runs `scripts/timekeeping_harness.mjs` in Node (future
 claim cannot pin, sightings never refreshed, cap, corrupt and
-failing storage).
+failing storage). The envelope tests pin receipt ordering in
+author listings across restarts, record removal on deletion and
+re-stamping on return, load-time stamps for pre-existing
+envelopes, and effective-time ordering on the publication page
+and in both feeds (with claim-order fallback when no record is
+passed and malformed entries ignored).

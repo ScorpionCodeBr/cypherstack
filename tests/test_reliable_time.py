@@ -326,3 +326,107 @@ def test_reader_timekeeping_typescript_check():
     assert "[ok] future-dated post does not pin above earlier arrival" \
         in result.stdout
     assert "[ok] first sighting is never refreshed" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Encrypted envelopes + publication ordering (2026-12-16: envelopes
+# joined the rule, and the publication page/feeds stopped re-sorting
+# by the claim)
+# ---------------------------------------------------------------------------
+
+def _envelope(author, title, created_at):
+    from cypherstack.encrypted import EncryptedPost
+    envelope, _key = EncryptedPost.create(
+        author, title, f"Body of {title}.", created_at=created_at)
+    return envelope
+
+
+def test_future_dated_envelope_orders_by_receipt_not_claim(
+        tmp_path, author):
+    node = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    future = _envelope(author, "Future", created_at=100_000)
+    honest = _envelope(author, "Honest", created_at=60_000)
+    # Receipt stamps are recorded once, at first storage, and never
+    # refreshed: pre-seeding pins the receipt the publish door then
+    # keeps (the door's own stamp would be wall-clock now).
+    assert node.store.record_first_seen(future.cid, now=50_000) \
+        == 50_000
+    assert node.store.record_first_seen(honest.cid, now=60_000) \
+        == 60_000
+    assert node.publish_encrypted(future)
+    assert node.publish_encrypted(honest)
+    assert node.store.first_seen(future.cid) == 50_000
+    # The claim (100_000) would pin Future first; receipt does not.
+    assert [p.title for p in
+            node.encrypted_by_author(author.public_key_hex)] \
+        == ["Honest", "Future"]
+    assert node.store.effective_time(future) == 50_000
+    # The record survives a restart (the store-only reconcile must
+    # not drop envelope records before the node loads envelopes).
+    node2 = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    assert node2.store.first_seen(future.cid) == 50_000
+    assert [p.title for p in
+            node2.encrypted_by_author(author.public_key_hex)] \
+        == ["Honest", "Future"]
+
+
+def test_envelope_record_removed_on_delete_and_restamped_on_return(
+        tmp_path, author):
+    node = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    envelope = _envelope(author, "Locked", created_at=10_000)
+    assert node.store.record_first_seen(envelope.cid, now=50_000) \
+        == 50_000
+    assert node.publish_encrypted(envelope)
+    assert node.delete_content(envelope.cid)
+    # Denied content keeps no receipt record.
+    assert node.store.first_seen(envelope.cid) is None
+    assert node.undelete_content(envelope.cid)
+    assert node.publish_encrypted(envelope)
+    # Returning after deletion is a fresh first sighting.
+    assert node.store.first_seen(envelope.cid) > 50_000
+
+
+def test_preexisting_envelope_without_record_gets_load_stamp(
+        tmp_path, author):
+    node = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    envelope = _envelope(author, "Locked", created_at=10_000)
+    assert node.publish_encrypted(envelope)
+    # Simulate a store from before envelopes joined the rule.
+    (tmp_path / "n" / "first_seen.json").unlink()
+    node2 = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    stamp = node2.store.first_seen(envelope.cid)
+    assert stamp is not None and stamp > 10_000
+    # Persisted: the stamp does not slide forward at every restart.
+    node3 = VolunteerNode("n", tmp_path / "n", port=_free_port())
+    assert node3.store.first_seen(envelope.cid) == stamp
+
+
+def test_publication_page_and_feeds_order_by_effective_time(author):
+    from cypherstack.publication import (render_atom,
+                                         render_publication_page,
+                                         render_rss)
+    future = _post(author, "Future", created_at=100_000)
+    honest = _post(author, "Honest", created_at=60_000)
+    locked = _envelope(author, "Locked future", created_at=90_000)
+    first_seen = {future.cid: 50_000, honest.cid: 60_000,
+                  locked.cid: 55_000}
+    page = render_publication_page(
+        author.public_key_hex, [future, honest], "http://x",
+        encrypted=[locked], first_seen=first_seen)
+    # Effective order: Honest (60_000), Locked (55_000),
+    # Future (50_000) — neither future claim pins its item first.
+    assert page.index("Honest") < page.index("Locked future") \
+        < page.index("Future")
+    for render in (render_rss, render_atom):
+        feed = render(author.public_key_hex, [future, honest],
+                      "http://x", encrypted=[locked],
+                      first_seen=first_seen)
+        assert feed.index("Honest") < feed.index("Locked future") \
+            < feed.index("Future")
+    # Without a receipt record the claim orders (pre-policy
+    # fallback for direct callers), and malformed entries are
+    # ignored rather than trusted.
+    page = render_publication_page(
+        author.public_key_hex, [future, honest], "http://x",
+        first_seen={future.cid: "soon", honest.cid: True})
+    assert page.index("Future") < page.index("Honest")

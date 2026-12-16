@@ -41,8 +41,11 @@ required. Honest limits:
 - Restoring an archive or hand-copying post files into a fresh data
   directory resets ``first_seen`` to load time (conservative: nothing
   becomes prune-eligible early, but ordering history is lost).
-- Encrypted envelopes and tip profiles are not covered yet; they
-  still order and age by their author-asserted timestamps.
+- Encrypted envelopes joined the rule 2026-12-16 (same receipt
+  record, ordering by effective time; they are not age-pruned).
+  Tip profiles remain uncovered by design: newer-wins compares
+  the signed ``updated_at``, protocol semantics every node must
+  agree on, so a local receipt clock there would fork the answer.
 - A witness can lie about when it saw a post; the median of
   distinct witnesses bounds one liar, it does not create trusted
   time. A transparency log remains a post-v1 option.

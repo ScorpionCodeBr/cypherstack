@@ -374,7 +374,12 @@
   (transparency log) is a post-v1 option, not an undecided
   maintainer decision — different nodes order differently, the
   claimed date is still displayed, encrypted envelopes/tip
-  profiles are not covered yet, and there is no consensus time.
+  profiles are not covered (by design — newer-wins is signed
+  protocol semantics), and there is no consensus time. Encrypted
+  envelopes joined the rule 2026-12-16: same first-seen record,
+  author listings and the publication page/RSS/Atom order by
+  effective time (the renderer previously re-sorted by the claim),
+  4 more tests in `tests/test_reliable_time.py` (23 total).
   Reader side closed 2026-12-16: the Python `Feed` and the
   TypeScript frontend keep their own local first-seen record and
   order by effective time (frontend record in localStorage, capped

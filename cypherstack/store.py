@@ -96,6 +96,7 @@ FIRST_SEEN_FILE = "first_seen.json"
 FIRST_SEEN_FORMAT = "cypherstack-first-seen/1"
 
 _CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
+_ENCRYPTED_CID_RE = re.compile(r"^cs1-enc-[0-9a-f]{64}$")
 _CONTENT_ID_RE = re.compile(r"^cs1-(?:enc-|tip-)?[0-9a-f]{64}$")
 
 
@@ -247,7 +248,13 @@ class ContentStore:
             self._first_seen = {}
             return
         for cid, stamp in data["first_seen"].items():
-            if is_valid_cid(cid) and isinstance(stamp, int) \
+            # Posts and encrypted envelopes carry receipt records
+            # (2026-12-16: envelopes joined the reliable-time rule);
+            # tip profiles do not — their newer-wins rule is signed
+            # protocol semantics, not local ordering.
+            if (is_valid_cid(cid)
+                    or _ENCRYPTED_CID_RE.match(cid or "")) \
+                    and isinstance(stamp, int) \
                     and not isinstance(stamp, bool) and stamp >= 0:
                 self._first_seen[cid] = stamp
 
@@ -286,8 +293,15 @@ class ContentStore:
         next restart instead of sliding forward at every start.
         """
         held = set(self._posts)
+        # Envelope records survive this pass: the node loads its
+        # envelopes after the store and reconciles them itself
+        # (reconcile_encrypted_first_seen), dropping records for
+        # envelopes it no longer holds and stamping held ones that
+        # have no record yet.
         reconciled = {cid: stamp for cid, stamp
-                      in self._first_seen.items() if cid in held}
+                      in self._first_seen.items()
+                      if cid in held
+                      or _ENCRYPTED_CID_RE.match(cid)}
         for cid in held:
             reconciled.setdefault(cid, load_now)
         if reconciled != self._first_seen:
@@ -303,14 +317,68 @@ class ContentStore:
             return self._first_seen.get(cid)
 
     def first_seen_count(self) -> int:
-        """How many held posts have a receipt record (for /info;
-        counts only, never the per-post times)."""
+        """How many held posts and envelopes have a receipt record
+        (for /info; counts only, never the per-item times)."""
         with self._lock:
             return len(self._first_seen)
 
-    def effective_time(self, post: Post) -> int:
+    def first_seen_map(self) -> dict[str, int]:
+        """Snapshot of the receipt record, for local ordering only.
+
+        Callers (the publication renderer) use it to order by
+        effective time; it is never advertised to peers or readers —
+        when this node first saw an item is this node's business.
+        """
+        with self._lock:
+            return dict(self._first_seen)
+
+    def record_first_seen(self, cid: str,
+                          now: int | float | None = None) -> int:
+        """Record first receipt of an encrypted envelope, once.
+
+        The envelope twin of the stamp ``put_status`` writes for a
+        post: the first stamp wins and is never refreshed, so
+        re-gossip cannot move an envelope's effective time. Returns
+        the recorded stamp.
+        """
+        if not _ENCRYPTED_CID_RE.match(cid or ""):
+            raise ValueError(f"not an encrypted-envelope CID: {cid!r}")
+        with self._lock:
+            stamp = self._first_seen.get(cid)
+            if stamp is None:
+                stamp = int(time.time() if now is None else now)
+                self._first_seen[cid] = stamp
+                self._save_first_seen()
+            return stamp
+
+    def reconcile_encrypted_first_seen(
+            self, held_cids, load_now: int | None = None) -> None:
+        """Align envelope receipt records with envelopes held.
+
+        Called by the node after loading its envelopes: records for
+        envelopes no longer held (deleted, hand-removed) are
+        dropped, and held envelopes with no record — a store from
+        before envelopes joined the rule, a hand copy — are stamped
+        with load time and persisted, so the stamp does not slide
+        forward at every restart.
+        """
+        stamp_now = int(time.time() if load_now is None else load_now)
+        held = {cid for cid in held_cids
+                if _ENCRYPTED_CID_RE.match(cid or "")}
+        with self._lock:
+            reconciled = {
+                cid: stamp for cid, stamp in self._first_seen.items()
+                if not _ENCRYPTED_CID_RE.match(cid) or cid in held}
+            for cid in held:
+                reconciled.setdefault(cid, stamp_now)
+            if reconciled != self._first_seen:
+                self._first_seen = reconciled
+                self._save_first_seen()
+
+    def effective_time(self, post) -> int:
         """The timestamp ``post`` orders by on this node:
-        ``min(created_at, first_seen)`` (see timekeeping.py)."""
+        ``min(created_at, first_seen)`` (see timekeeping.py).
+        Duck-typed: a plain post or an encrypted envelope."""
         with self._lock:
             return _effective_time(post.created_at,
                                    self._first_seen.get(post.cid))
@@ -381,6 +449,11 @@ class ContentStore:
             self._save_denylist()
             if is_valid_cid(cid):
                 self._remove(cid)
+            elif self._first_seen.pop(cid, None) is not None:
+                # A denied envelope keeps no receipt record either;
+                # if it ever returns (undeny + gossip) that is a
+                # fresh first sighting.
+                self._save_first_seen()
             return newly
 
     def undeny(self, cid: str) -> bool:

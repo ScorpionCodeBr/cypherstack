@@ -158,17 +158,42 @@ def _markdown_as_safe_html(body: str) -> str:
     return "\n".join(paragraphs) if paragraphs else "<p></p>"
 
 
-def _sorted_recent(posts: list[Post], limit: int = MAX_ITEMS) -> list[Post]:
-    """Verified posts only, newest first, capped at ``limit``."""
+def _order_time(post, first_seen) -> int:
+    """Effective time for ordering: ``min(created_at, first_seen)``
+    when the serving node passes its local receipt record, so a
+    future-dated post or envelope cannot pin itself above earlier
+    arrivals on the publication page or in the feeds (reliable
+    time, docs/RELIABLE_TIME.md). Without a record — a direct
+    caller that does not track receipt — the author-asserted claim
+    orders, the pre-policy behaviour. The claimed date is still
+    what gets displayed; only the order is bounded. Malformed
+    record entries (non-integer, boolean, negative) are ignored
+    rather than trusted."""
+    if isinstance(first_seen, dict):
+        stamp = first_seen.get(post.cid)
+        if isinstance(stamp, int) and not isinstance(stamp, bool) \
+                and stamp >= 0:
+            return min(post.created_at, stamp)
+    return post.created_at
+
+
+def _sorted_recent(posts: list[Post], limit: int = MAX_ITEMS,
+                   first_seen=None) -> list[Post]:
+    """Verified posts only, newest first by effective time,
+    capped at ``limit``."""
     verified = [p for p in posts if p.verify()]
-    verified.sort(key=lambda p: (p.created_at, p.cid), reverse=True)
+    verified.sort(key=lambda p: (_order_time(p, first_seen), p.cid),
+                  reverse=True)
     return verified[:limit]
 
 
-def _sorted_recent_encrypted(posts, limit: int = MAX_ITEMS):
-    """Verified encrypted envelopes only, newest first, capped."""
+def _sorted_recent_encrypted(posts, limit: int = MAX_ITEMS,
+                             first_seen=None):
+    """Verified encrypted envelopes only, newest first by
+    effective time, capped."""
     verified = [p for p in posts if p.verify()]
-    verified.sort(key=lambda p: (p.created_at, p.cid), reverse=True)
+    verified.sort(key=lambda p: (_order_time(p, first_seen), p.cid),
+                  reverse=True)
     return verified[:limit]
 
 
@@ -240,7 +265,7 @@ def _revocation_banner(revocation, base_url: str) -> str:
 def render_publication_page(author_pubkey_hex: str, posts: list[Post],
                             base_url: str, limit: int = MAX_ITEMS,
                             tips=None, encrypted=None,
-                            revocation=None) -> str:
+                            revocation=None, first_seen=None) -> str:
     """Stable, shareable HTML page for one author's publication.
 
     Lists the author's verified posts, newest first, each linking to
@@ -260,8 +285,9 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
     themselves are still listed — revocation is not a takedown.
     Returns the full HTML document.
     """
-    recent = _sorted_recent(posts, limit)
-    locked = _sorted_recent_encrypted(encrypted or [], limit)
+    recent = _sorted_recent(posts, limit, first_seen)
+    locked = _sorted_recent_encrypted(encrypted or [], limit,
+                                       first_seen)
     name = author_pseudonym(author_pubkey_hex)
     page_url = publication_url(base_url, author_pubkey_hex)
     # One list, newest first across both kinds, capped at the limit.
@@ -269,7 +295,7 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
     for post in recent:
         tags = (" " + " ".join(f"#{_esc(t)}" for t in post.tags)
                 if post.tags else "")
-        entries.append((post.created_at, post.cid,
+        entries.append((_order_time(post, first_seen), post.cid,
             f'      <li><a href="{_esc(post_page_url(base_url, post.cid))}">'
             f"{_esc(post.title)}</a>"
             f' <span class="date">{_human_date(post.created_at)}</span>'
@@ -277,7 +303,7 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
     for post in locked:
         tags = (" " + " ".join(f"#{_esc(t)}" for t in post.tags)
                 if post.tags else "")
-        entries.append((post.created_at, post.cid,
+        entries.append((_order_time(post, first_seen), post.cid,
             f'      <li><a href="{_esc(post_page_url(base_url, post.cid))}">'
             f"{_esc(post.title)}</a>"
             f' <span class="date">{_human_date(post.created_at)}</span>'
@@ -402,7 +428,7 @@ would change too.</small></p>
 
 def render_rss(author_pubkey_hex: str, posts: list[Post],
                base_url: str, limit: int = MAX_ITEMS,
-               encrypted=None) -> str:
+               encrypted=None, first_seen=None) -> str:
     """RSS 2.0 feed for one author's publication.
 
     Channel link and item links point at the stable HTML pages, so a
@@ -412,12 +438,15 @@ def render_rss(author_pubkey_hex: str, posts: list[Post],
     twice. Encrypted posts appear as locked items — title and link,
     with the locked note as the description — never the ciphertext.
     """
-    recent = _sorted_recent(posts, limit)
-    locked = _sorted_recent_encrypted(encrypted or [], limit)
+    recent = _sorted_recent(posts, limit, first_seen)
+    locked = _sorted_recent_encrypted(encrypted or [], limit,
+                                       first_seen)
     name = author_pseudonym(author_pubkey_hex)
     # Newest first across both kinds, capped at the limit.
-    dated = ([(p.created_at, p.cid, "open", p) for p in recent]
-             + [(p.created_at, p.cid, "locked", p) for p in locked])
+    dated = ([(_order_time(p, first_seen), p.cid, "open", p)
+              for p in recent]
+             + [(_order_time(p, first_seen), p.cid, "locked", p)
+                for p in locked])
     dated.sort(key=lambda e: (e[0], e[1]), reverse=True)
     dated = dated[:limit]
     items = []
@@ -452,7 +481,7 @@ def render_rss(author_pubkey_hex: str, posts: list[Post],
 
 def render_atom(author_pubkey_hex: str, posts: list[Post],
                 base_url: str, limit: int = MAX_ITEMS,
-                encrypted=None) -> str:
+                encrypted=None, first_seen=None) -> str:
     """Atom 1.0 feed for one author's publication.
 
     Entry IDs are the post-page URLs (stable, dereferenceable); the
@@ -461,12 +490,15 @@ def render_atom(author_pubkey_hex: str, posts: list[Post],
     Encrypted posts appear as locked entries — title and link, with
     the locked note as the content — never the ciphertext.
     """
-    recent = _sorted_recent(posts, limit)
-    locked = _sorted_recent_encrypted(encrypted or [], limit)
+    recent = _sorted_recent(posts, limit, first_seen)
+    locked = _sorted_recent_encrypted(encrypted or [], limit,
+                                       first_seen)
     name = author_pseudonym(author_pubkey_hex)
     feed_url = publication_url(base_url, author_pubkey_hex)
-    dated = ([(p.created_at, p.cid, "open", p) for p in recent]
-             + [(p.created_at, p.cid, "locked", p) for p in locked])
+    dated = ([(_order_time(p, first_seen), p.cid, "open", p)
+              for p in recent]
+             + [(_order_time(p, first_seen), p.cid, "locked", p)
+                for p in locked])
     dated.sort(key=lambda e: (e[0], e[1]), reverse=True)
     dated = dated[:limit]
     updated = (_rfc3339(dated[0][3].created_at) if dated else _rfc3339(0))
