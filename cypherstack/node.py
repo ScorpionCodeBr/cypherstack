@@ -3064,3 +3064,45 @@ def publish_revocation_statement(node_url: str,
             return resp.status == 200
     except (URLError, OSError, ValueError):
         return False
+
+
+def publish_retract_statement(node_url: str,
+                              statement: RetractStatement,
+                              timeout: int = 10,
+                              cafile: str | Path | None = None,
+                              tor_proxy: str | None = None) -> bool:
+    """Publish a retract tombstone to a remote node over HTTP(S).
+
+    Same transport rules as :func:`publish_post`: ``https://`` peers
+    are certificate-verified (system trust store, or ``cafile`` for a
+    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
+    the publish fails closed — a ``.onion`` name is never resolved on
+    the clearnet. Returns True when the node holds the tombstone
+    afterwards, newly stored or already known, so retrying after a
+    timeout does not error; a forged tombstone, or a stranger's
+    tombstone naming a post the node holds, answers 400 and returns
+    False, as does an unreachable node. Copies already downloaded
+    or archived elsewhere are not erased — the tombstone only stops
+    nodes that accept it from serving the post again.
+    """
+    try:
+        if is_onion_url(node_url):
+            proxy = parse_proxy(tor_proxy) if tor_proxy else None
+            with open_onion_url(
+                    f"{node_url.rstrip('/')}/retract", proxy=proxy,
+                    cafile=cafile, timeout=timeout,
+                    data=statement.to_json().encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST") as resp:
+                return resp.status == 200
+        kwargs: dict = {"timeout": timeout}
+        if node_url.startswith("https://"):
+            kwargs["context"] = load_client_context(cafile)
+        req = Request(f"{node_url.rstrip('/')}/retract",
+                      data=statement.to_json().encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                      method="POST")
+        with urlopen(req, **kwargs) as resp:
+            return resp.status == 200
+    except (URLError, OSError, ValueError):
+        return False

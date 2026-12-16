@@ -137,6 +137,15 @@ served.
   tombstone hides nothing, and a failed listing is unknown
   coverage, not proof nothing was retracted. A tombstone names a
   plain post CID only; encrypted envelopes are not covered.
+  A Python author publishes one to a remote node with
+  `publish_retract_statement()` in `cypherstack/node.py` — the
+  counterpart of the remote publish helpers for posts, encrypted
+  envelopes, tip profiles and revocation statements, with the same
+  transport rules (verified TLS for `https://`, a `.onion` node
+  needs a Tor proxy or the publish fails closed). It returns True
+  when the node holds the tombstone afterwards, newly stored or
+  already known, so a retry after a timeout does not error; a
+  forged or stranger-signed tombstone returns False.
 - **Revocation statements are deliberately not deletable.** The
   record refuses `cs1-rev-…` IDs: hiding a revocation would let a
   stolen key look active on this node. An operator who must not
@@ -163,8 +172,11 @@ without re-push, malformed summaries dropped, forged and
 stranger-signed tombstones refused at the door, an older peer
 without summaries sent none, a tombstone for a locally deleted
 post still replicating, and the summary-read and session-send
-caps. `tests/test_retract.py` (3 tests) pins the reader half:
+caps. `tests/test_retract.py` (5 tests) pins the reader half:
 the TypeScript mirror agrees with Python (same RID and signature,
-tampering rejected, only the author retracts), and the reader's
+tampering rejected, only the author retracts), the reader's
 HTTP flow accepts the author's tombstone while refusing a
-stranger's.
+stranger's, and the Python remote publish helper stores and
+replays the author's tombstone while reporting False for a
+stranger's, a forged one, an unreachable node, and a `.onion`
+node without a Tor proxy.

@@ -6,7 +6,10 @@ coverage (``tests/test_spec_freeze.py``,
 half: the TypeScript mirror agrees with Python byte for byte, and
 the exact HTTP flow the reader uses (``POST /retract``,
 ``GET /retracts``, ``GET /retract/<cid>``) accepts the author's
-tombstone and refuses a stranger's.
+tombstone and refuses a stranger's. They also pin the Python
+author's remote publish helper (``publish_retract_statement``),
+the counterpart of the helpers for posts, envelopes, tip profiles
+and revocation statements.
 
 Run with:  .venv/bin/python -m pytest tests/ -v
 """
@@ -23,7 +26,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from cypherstack.identity import Identity
-from cypherstack.node import VolunteerNode
+from cypherstack.node import VolunteerNode, publish_retract_statement
 from cypherstack.post import Post
 from cypherstack.retract import (
     RetractStatement,
@@ -125,6 +128,60 @@ def test_stranger_tombstone_refused_over_http(serving_node):
     assert status == 200 and retracts == {"cids": []}
     status, _ = _get_json(f"{serving_node.base_url}/retract/{post.cid}")
     assert status == 404
+
+
+def test_publish_retract_statement_remote_helper(serving_node):
+    """A Python author retracts on a remote node through the helper,
+    like every other signed kind: stored, replay-safe, and the node
+    stops serving the post while keeping the tombstone to gossip."""
+    author = Identity.generate()
+    post = Post.create(author, "Retract me remotely", "body")
+    assert serving_node.publish(post)
+    statement = create_retract_statement(author, post.cid)
+
+    # A trailing slash on the node URL is accepted, as with the
+    # other publish helpers.
+    assert publish_retract_statement(
+        f"{serving_node.base_url}/", statement)
+    assert serving_node.get_post(post.cid) is None
+    held = serving_node.get_retract(post.cid)
+    assert held is not None and held.rid == statement.rid
+    assert held.verify()
+
+    # Retrying after a timeout does not error: already known is True.
+    assert publish_retract_statement(serving_node.base_url, statement)
+
+
+def test_publish_retract_statement_refusals(serving_node):
+    """The helper reports False — never raises, never half-stores —
+    for a stranger's tombstone, a forged one, an unreachable node,
+    and a .onion node without a Tor proxy (fails closed)."""
+    author, stranger = Identity.generate(), Identity.generate()
+    post = Post.create(author, "Mine", "body")
+    assert serving_node.publish(post)
+
+    stranger_statement = create_retract_statement(stranger, post.cid)
+    assert not publish_retract_statement(
+        serving_node.base_url, stranger_statement)
+
+    forged = RetractStatement.from_dict({
+        **create_retract_statement(author, post.cid).to_dict(),
+        "created_at": 1,
+    })
+    assert not forged.verify()
+    assert not publish_retract_statement(serving_node.base_url, forged)
+
+    # The post is untouched and no tombstone was stored.
+    assert serving_node.get_post(post.cid) is not None
+    assert serving_node.get_retract(post.cid) is None
+
+    statement = create_retract_statement(author, post.cid)
+    assert not publish_retract_statement(
+        f"http://127.0.0.1:{_free_port()}", statement, timeout=2)
+    # No proxy: the .onion name must never reach clearnet DNS.
+    assert not publish_retract_statement(
+        f"http://{'a' * 56}.onion:{serving_node.port}", statement)
+    assert serving_node.get_post(post.cid) is not None
 
 
 def test_retract_typescript_check_script():
