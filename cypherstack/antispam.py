@@ -37,9 +37,13 @@ limits:
 - Other nodes may accept what this node refuses, and gossip will offer
   a quota-refused post again next round; re-downloads are bounded by
   the sync caps, not eliminated. There is no global takedown.
-- The ledger is in memory: a restart resets the per-author windows
-  (authors with stored posts are re-seeded as known, so they are not
-  treated as new, but their hourly/daily counts start at zero).
+- The ledger persists to ``admission.json`` in the data directory
+  (atomic tmp-file + rename on every admission), so a restart does
+  not reset the per-author windows or the new-author budget. A
+  corrupt state file resets the windows instead of bricking the
+  node — forgetting quota is safe the way forgetting a receipt time
+  is, unlike forgetting a deletion — and the aggregate refusal
+  count is since-startup only, never persisted.
 - Receipt time is this node's wall clock; a wrong clock shifts the
   windows. Nothing here is trusted time.
 
@@ -49,9 +53,14 @@ See ``docs/ANTI_SPAM.md`` for operator guidance.
 from __future__ import annotations
 
 import collections
+import json
+import math
+import os
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .post import normalize_author_hex
 
@@ -70,6 +79,24 @@ MAX_TRACKED_AUTHORS = 10_000
 #: author being admitted is always pruned; the sweep keeps authors
 #: who never come back from lingering in memory.
 _PRUNE_INTERVAL_SECONDS = 60.0
+
+#: Persisted admission state, kept in the node's data directory beside
+#: ``denylist.json`` / ``first_seen.json``. It does not match the
+#: ``cs1-*.json`` post glob, so the store loader never mistakes it
+#: for a post. Receipt times and author keys only — the same data
+#: the in-memory ledger holds, never reader data (there is none).
+ADMISSION_STATE_FILE = "admission.json"
+ADMISSION_STATE_FORMAT = "cypherstack-admission/1"
+
+#: A state file larger than this is treated as corrupt and reset
+#: rather than parsed: the ledger's own bounds (tracked-author cap,
+#: day window) keep a genuine file far below it.
+_MAX_STATE_BYTES = 16 * 1024 * 1024
+
+#: Most admission events kept per author when loading state. The
+#: protocol floor admits at most 50/day, so this only bites a
+#: hand-edited or corrupt file; the newest events are kept.
+_MAX_EVENTS_PER_AUTHOR = 10_000
 
 
 #: Protocol floor (spec v1 freeze): the loosest admission caps a
@@ -169,10 +196,21 @@ class AdmissionLedger:
     no new-author budget — retrying after the window slides can still
     succeed. ``now`` is injectable receipt time (seconds, wall-clock
     scale) for tests; the node passes ``None`` and gets ``time.time()``.
+
+    With ``state_path`` the windows persist across restarts: state is
+    loaded at construction and rewritten atomically (tmp file +
+    rename, like the denylist) on every admission and rollback, so
+    an operator restarting in a loop — or a spammer waiting for a
+    restart — does not get fresh windows. Without it the ledger is
+    memory-only (tests, embeddings).
     """
 
-    def __init__(self, policy: AdmissionPolicy) -> None:
+    def __init__(self, policy: AdmissionPolicy,
+                 state_path: str | Path | None = None,
+                 now: float | None = None) -> None:
         self.policy = policy
+        self._state_path = Path(state_path) \
+            if state_path is not None else None
         self._lock = threading.Lock()
         # author -> receipt times of admitted posts, oldest first.
         self._events: dict[str, collections.deque] = {}
@@ -186,6 +224,126 @@ class AdmissionLedger:
         self._known: dict[str, float] = {}
         self._refused = 0
         self._last_prune = 0.0
+        if self._state_path is not None:
+            self._load(time.time() if now is None else now)
+
+    # -- persistence --------------------------------------------------------
+    @staticmethod
+    def _valid_stamp(value, load_now: float) -> float | None:
+        """A persisted receipt time, or None if malformed/expired.
+
+        Future stamps (clock moved backwards, hand-edited file) are
+        clamped to load time: they still count against the window,
+        but cannot lock an author out past load time + the window.
+        """
+        if isinstance(value, bool) \
+                or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            return None
+        stamp = min(float(value), load_now)
+        return stamp if stamp > load_now - DAY_SECONDS else None
+
+    def _load(self, load_now: float) -> None:
+        """Load persisted windows; a corrupt record resets, never bricks.
+
+        Unlike the denylist (fail closed — forgetting a deletion
+        resurrects a post), forgetting quota only reopens the
+        restart-reset this file exists to close, so a corrupt or
+        oversized file starts empty instead of refusing to start.
+        Individual malformed entries are dropped the same way, so one
+        bad line cannot discard every other author's window. Expired
+        entries are dropped here, not carried into memory.
+        """
+        try:
+            raw = self._state_path.read_bytes()
+            if len(raw) > _MAX_STATE_BYTES:
+                return
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict) \
+                    or data.get("format") != ADMISSION_STATE_FORMAT \
+                    or not isinstance(data.get("events"), dict) \
+                    or not isinstance(data.get("new_author_events"), list) \
+                    or not isinstance(data.get("known"), dict):
+                return
+        except (OSError, ValueError, UnicodeDecodeError):
+            return
+        events: dict[str, list[float]] = {}
+        for author, stamps in data["events"].items():
+            if normalize_author_hex(author) != author \
+                    or author in self.policy.exempt_authors \
+                    or not isinstance(stamps, list):
+                continue
+            kept = sorted(
+                stamp for stamp in (
+                    self._valid_stamp(s, load_now) for s in stamps)
+                if stamp is not None)
+            if kept:
+                events[author] = kept[-_MAX_EVENTS_PER_AUTHOR:]
+        # Memory bound, as in admit(): keep the most recently active
+        # authors if a hand-edited file names more than the cap.
+        if len(events) > MAX_TRACKED_AUTHORS:
+            events = dict(sorted(
+                events.items(), key=lambda item: item[1][-1],
+                reverse=True)[:MAX_TRACKED_AUTHORS])
+        self._events = {author: collections.deque(stamps)
+                        for author, stamps in events.items()}
+        self._new_author_events = collections.deque(sorted(
+            stamp for stamp in (
+                self._valid_stamp(s, load_now)
+                for s in data["new_author_events"])
+            if stamp is not None)[-MAX_TRACKED_AUTHORS:])
+        for author, stamp in data["known"].items():
+            if normalize_author_hex(author) != author \
+                    or author in self.policy.exempt_authors:
+                continue
+            kept = self._valid_stamp(stamp, load_now)
+            if kept is not None:
+                self._known[author] = kept
+
+    def _save_locked(self, now: float) -> None:
+        """Persist the windows atomically (caller holds the lock).
+
+        Expired entries are swept first so the file holds only the
+        live day window. A failed write is swallowed: the in-memory
+        ledger stays authoritative for this process, and a data
+        directory that cannot be written cannot store posts either —
+        quota persistence must never be the thing that breaks
+        publishing. The next admission retries the write.
+        """
+        if self._state_path is None:
+            return
+        cutoff = now - DAY_SECONDS
+        while self._new_author_events \
+                and self._new_author_events[0] <= cutoff:
+            self._new_author_events.popleft()
+        for author in list(self._events):
+            self._prune_author(author, now)
+        for author, known_at in list(self._known.items()):
+            if known_at <= cutoff:
+                del self._known[author]
+        payload = {
+            "format": ADMISSION_STATE_FORMAT,
+            "events": {author: list(stamps) for author, stamps
+                       in sorted(self._events.items())},
+            "new_author_events": list(self._new_author_events),
+            "known": dict(sorted(self._known.items())),
+        }
+        try:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=self._state_path.parent,
+                prefix=f"{ADMISSION_STATE_FILE}.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(payload, sort_keys=True) + "\n")
+                os.replace(tmp_name, self._state_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        except OSError:
+            pass
 
     @property
     def refused_count(self) -> int:
@@ -205,14 +363,22 @@ class AdmissionLedger:
         Called at node startup with the authors of stored posts and
         envelopes, so a restart does not treat established authors as
         new (and charge them against the new-author budget). Seeding
-        records no admission events: per-author windows still reset on
-        restart, as documented in the module docstring.
+        records no admission events. An author already remembered
+        (persisted admission state) keeps their earlier stamp, so
+        restarting does not slide their known window forward; newly
+        seeded authors are persisted, so deleting their content and
+        restarting within the day window does not make them new.
         """
         now = time.time() if now is None else now
         with self._lock:
+            changed = False
             for author in authors:
-                if author not in self.policy.exempt_authors:
+                if author not in self.policy.exempt_authors \
+                        and author not in self._known:
                     self._known[author] = now
+                    changed = True
+            if changed:
+                self._save_locked(now)
 
     def is_known(self, author: str, now: float | None = None) -> bool:
         """True if this author was admitted (or seeded) within the
@@ -285,6 +451,13 @@ class AdmissionLedger:
             if new_author and policy.max_new_authors_per_day is not None:
                 self._new_author_events.append(now)
             self._known[author] = now
+            # Persist before returning: the caller stores the post
+            # next, and a crash between store and a later save would
+            # reopen exactly the restart-reset this closes. A crash
+            # between this save and the store counts one admission
+            # for a post that never landed — conservative, bounded
+            # by the crash, and the safer side to err on.
+            self._save_locked(now)
             return True
 
     def rollback(self, author: str, *, is_new_author: bool,
@@ -313,6 +486,7 @@ class AdmissionLedger:
                     pass
                 if self._known.get(author) == now and not events:
                     del self._known[author]
+            self._save_locked(now)
 
     # -- expiry -------------------------------------------------------------
     def _prune_author(self, author: str, now: float) -> None:

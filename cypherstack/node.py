@@ -46,7 +46,8 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from urllib.error import URLError
 
-from .antispam import AdmissionLedger, AdmissionPolicy
+from .antispam import (ADMISSION_STATE_FILE, AdmissionLedger,
+                       AdmissionPolicy)
 from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import (Post, is_sane_timestamp, loads_strict_json,
@@ -483,7 +484,12 @@ class VolunteerNode:
                 base_policy,
                 exempt_authors=base_policy.exempt_authors | pinned)
         self.admission_policy = base_policy
-        self._admission = AdmissionLedger(base_policy)
+        # Windows persist in the data directory, so a restart does
+        # not hand every author (or a flood of fresh Sybil keys) a
+        # fresh quota and new-author budget.
+        self._admission = AdmissionLedger(
+            base_policy,
+            state_path=Path(data_dir) / ADMISSION_STATE_FILE)
         # Serializes check-quota-then-store so two concurrent
         # publishes cannot both slip past a cap, and quota is only
         # consumed by a post that is actually newly stored.

@@ -339,13 +339,16 @@
   no quota oracle), policy + aggregate refusal count in `/info`,
   `run_node.py` flags (`--max-posts-per-author-hour`,
   `--max-posts-per-author-day`, `--max-new-authors-per-day`; values looser than the
-  spec v1 protocol floor are clamped to the floor), 19 tests in `tests/test_antispam.py`, see
+  spec v1 protocol floor are clamped to the floor), 23 tests in `tests/test_antispam.py`, see
   `docs/ANTI_SPAM.md`. Still open from C1: the protocol-wide
   mechanism beyond the v1 protocol floor (proof-of-work /
   web-of-trust / stake) is a post-v1 option, not an undecided
   maintainer decision — Sybil identities are bounded, not
-  eliminated, other nodes may accept what this node refuses, a
-  restart resets the windows, and there is no global takedown.
+  eliminated, other nodes may accept what this node refuses, and
+  there is no global takedown. Windows persist across restarts
+  since 2026-12-16 (`admission.json` in the data directory,
+  rewritten atomically on every admission; a corrupt state file
+  resets the windows instead of bricking the node).
 
 - [x] Reliable time, local half (adversarial-review open question 4
   — the author-asserted `created_at` controlled feed order and

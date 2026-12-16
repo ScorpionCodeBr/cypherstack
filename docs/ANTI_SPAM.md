@@ -38,7 +38,10 @@ Added 2026-12-15, the per-author half (`cypherstack/antispam.py`):
   within the day window. This bounds how fast fresh Sybil identities
   can each claim a full per-author quota. Authors with stored content
   are re-seeded as known at startup, so a restart does not charge
-  established authors against the budget.
+  established authors against the budget. The windows themselves
+  persist in `admission.json` in the data directory (receipt times
+  and author keys only, never reader data), so a restart does not
+  reset any count.
 - **Exempt authors**: keys the operator trusts are always admitted
   and never counted. Authors pinned against pruning (`--pin-author`)
   are exempt automatically.
@@ -79,11 +82,15 @@ by node. Local callers can distinguish (`publish_status` returns
   post still exists elsewhere, readers of other nodes still see it,
   and gossip will offer it to this node again next round. The
   re-download is bounded by the sync caps, not eliminated.
-- **A restart resets the windows.** The ledger is in memory:
-  per-author counts start at zero after a restart (established
-  authors are still recognized as known, so they are not charged as
-  new). An operator restarting in a loop is not protected by the
-  quota during those restarts.
+- **A corrupt state file resets the windows.** The ledger persists
+  to `admission.json` in the data directory, rewritten atomically on
+  every admission, so an ordinary restart keeps the per-author
+  counts and the new-author budget — restarting in a loop buys no
+  extra quota. If that file is corrupt or oversized the node starts
+  with empty windows instead of refusing to start (forgetting quota
+  is safe the way forgetting a receipt time is; forgetting a
+  deletion would not be). The aggregate `quota_refused` count in
+  `/info` is since-startup only and is not persisted.
 - **Receipt time is this node's wall clock.** A wrong clock shifts
   the windows. Nothing here is trusted time, and `created_at` remains
   author-asserted everywhere else it is used.

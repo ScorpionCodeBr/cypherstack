@@ -4,9 +4,10 @@ Free identities plus gossip amplification meant one spammer could fill
 every volunteer's disk. The local half of the answer: a per-author
 quota and a new-author budget, keyed on node-observed receipt time,
 enforced on every ingress path, silent at the door. The tests below
-pin both the guarantees and the honest limits: this is local policy,
-not consensus — Sybil identities are bounded, not eliminated, and the
-protocol-wide mechanism remains an undecided maintainer decision.
+pin both the guarantees and the honest limits: this is local policy
+over the spec v1 protocol floor, not consensus — Sybil identities
+are bounded, not eliminated, and stronger protocol-wide mechanisms
+are post-v1 options.
 
 Run with:  .venv/bin/python -m pytest tests/ -v
 """
@@ -20,7 +21,9 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from cypherstack.antispam import AdmissionLedger, AdmissionPolicy
+from cypherstack.antispam import (ADMISSION_STATE_FILE,
+                                  ADMISSION_STATE_FORMAT,
+                                  AdmissionLedger, AdmissionPolicy)
 from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
 from cypherstack.node import VolunteerNode
@@ -189,6 +192,95 @@ def test_ledger_prunes_expired_authors():
     assert not ledger.is_known(keys[1], now=T0 + 90000)
 
 
+def test_ledger_windows_survive_restart(tmp_path, author):
+    # A restart must not hand back a fresh quota or new-author
+    # budget: state persists on every admission.
+    state = tmp_path / ADMISSION_STATE_FILE
+    policy = AdmissionPolicy(max_posts_per_author_per_hour=2,
+                             max_posts_per_author_per_day=None,
+                             max_new_authors_per_day=1)
+    key = author.public_key_hex
+    ledger = AdmissionLedger(policy, state_path=state, now=T0)
+    assert ledger.admit(key, is_new_author=True, now=T0)
+    assert ledger.admit(key, is_new_author=False, now=T0 + 60)
+    restarted = AdmissionLedger(policy, state_path=state, now=T0 + 120)
+    assert not restarted.admit(key, is_new_author=False, now=T0 + 120)
+    # The new-author budget survived too, and the established author
+    # is still known (never charged as new twice).
+    assert restarted.is_known(key, now=T0 + 120)
+    assert not restarted.admit(Identity.generate().public_key_hex,
+                               is_new_author=True, now=T0 + 120)
+    # A rollback is persisted as well: quota freed before a restart
+    # stays freed after it.
+    assert restarted.admit(key, is_new_author=False, now=T0 + 7200)
+    restarted.rollback(key, is_new_author=False, now=T0 + 7200)
+    again = AdmissionLedger(policy, state_path=state, now=T0 + 7260)
+    assert again.admit(key, is_new_author=False, now=T0 + 7260)
+
+
+def test_ledger_state_load_drops_expired_and_clamps_future(
+        tmp_path, author):
+    state = tmp_path / ADMISSION_STATE_FILE
+    key = author.public_key_hex
+    state.write_text(json.dumps({
+        "format": ADMISSION_STATE_FORMAT,
+        # One expired event (dropped) and one a year in the future
+        # (clamped to load time, so it counts now but cannot lock
+        # the author out past load time + the window).
+        "events": {key: [T0 - 90000, T0 + 365 * 86400]},
+        "new_author_events": [T0 - 90000],
+        "known": {key: T0 - 90000},
+    }), encoding="utf-8")
+    ledger = AdmissionLedger(
+        AdmissionPolicy(max_posts_per_author_per_hour=1,
+                        max_posts_per_author_per_day=None,
+                        max_new_authors_per_day=1),
+        state_path=state, now=T0)
+    assert not ledger.is_known(key, now=T0)  # expired known dropped
+    assert not ledger.admit(key, is_new_author=False, now=T0)
+    # The clamped event expires a day after load, not a year later.
+    assert ledger.admit(key, is_new_author=False, now=T0 + 90000)
+
+
+def test_ledger_corrupt_state_resets_and_bad_entries_drop(
+        tmp_path, author):
+    state = tmp_path / ADMISSION_STATE_FILE
+    policy = AdmissionPolicy(max_posts_per_author_per_hour=1,
+                             max_posts_per_author_per_day=None,
+                             max_new_authors_per_day=None)
+    key = author.public_key_hex
+    # Whole-file corruption resets instead of bricking the node.
+    state.write_text("{not json", encoding="utf-8")
+    ledger = AdmissionLedger(policy, state_path=state, now=T0)
+    assert ledger.admit(key, is_new_author=True, now=T0)
+    # Malformed entries drop individually; valid windows survive.
+    other = Identity.generate().public_key_hex
+    state.write_text(json.dumps({
+        "format": ADMISSION_STATE_FORMAT,
+        "events": {key: [T0], "not-a-key": [T0], other: ["soon", True]},
+        "new_author_events": [T0, "soon"],
+        "known": {key: T0, other: "soon"},
+    }), encoding="utf-8")
+    ledger = AdmissionLedger(policy, state_path=state, now=T0 + 60)
+    assert not ledger.admit(key, is_new_author=False, now=T0 + 60)
+    assert ledger.admit(other, is_new_author=True, now=T0 + 60)
+    assert ledger.tracked_authors == 2
+
+
+def test_node_quota_survives_restart(tmp_path, author):
+    policy = AdmissionPolicy(max_posts_per_author_per_hour=2,
+                             max_posts_per_author_per_day=None,
+                             max_new_authors_per_day=None)
+    node = _node(tmp_path, policy=policy)
+    assert node.publish_status(_post(author, "One")) == "new"
+    assert node.publish_status(_post(author, "Two")) == "new"
+    # Same data directory, new process object: the window is still
+    # full, so restarting in a loop buys no extra quota.
+    restarted = _node(tmp_path, policy=policy)
+    assert restarted.publish_status(_post(author, "Three")) == "quota"
+    assert (tmp_path / "n" / ADMISSION_STATE_FILE).exists()
+
+
 # ---------------------------------------------------------------------------
 # Node admission
 # ---------------------------------------------------------------------------
@@ -318,22 +410,22 @@ def test_concurrent_publishes_respect_the_cap(tmp_path, author):
 
 def test_restart_seeds_established_authors(tmp_path, author):
     policy = AdmissionPolicy(
-        max_posts_per_author_per_hour=1,
+        max_posts_per_author_per_hour=2,
         max_posts_per_author_per_day=None,
         max_new_authors_per_day=1)
     first = _node(tmp_path, policy=policy)
     assert first.publish_status(_post(author, "Before restart")) == "new"
     # Same data dir, new process state: the established author is not
-    # charged as new (so the one new-author slot remains for someone
-    # genuinely new), and the per-author window has reset — the
-    # documented restart limit.
+    # charged as new again, but neither window reset — the persisted
+    # per-author count still binds after two posts, and the one
+    # new-author slot spent before the restart stays spent.
     restarted = _node(tmp_path, policy=policy)
     assert restarted.publish_status(
         _post(author, "After restart")) == "new"
     assert restarted.publish_status(
-        _post(Identity.generate(), "Genuinely new")) == "new"
+        _post(author, "One too many")) == "quota"
     assert restarted.publish_status(
-        _post(Identity.generate(), "One too many")) == "quota"
+        _post(Identity.generate(), "Genuinely new")) == "quota"
 
 
 # ---------------------------------------------------------------------------
