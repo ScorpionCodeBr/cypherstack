@@ -46,6 +46,28 @@ field it hits in:
 Results are ordered by score (highest first), then newest first. The
 library exposes `search_scored()` when the caller wants the scores.
 
+## Locked posts are searchable by their teaser
+
+Encrypted envelopes carry a plaintext title and tags (the teaser —
+see `docs/ENCRYPTED_POSTS.md`), and search covers exactly those
+fields, with the same query language, weights, and ranking as open
+posts: `search_encrypted_posts()` / `search_encrypted_posts_scored()`
+in the Python library, `VolunteerNode.search_encrypted()` over the
+envelopes a node holds, and `searchEncryptedPosts()` in the reader,
+where the one search box now means the same thing for locked and
+open posts (accent-insensitive terms, quoted phrases, prefix terms —
+previously the reader matched locked posts by naive substring, so
+`cafe` missed a `café` title and `mesh*` searched for a literal
+asterisk). The ciphertext is never searched, folded, or tokenized:
+a word that exists only inside the locked body matches nothing, on
+either implementation, and search can neither leak nor pretend to
+know anything about the body. A locked post ranks exactly as an
+open post with the same title and tags would; it simply has no body
+field to score in. Python/TypeScript agreement for envelope search
+is proved by `scripts/search_check.py` (same ranked CIDs and scores
+for term, accent, phrase, prefix, AND, body-only, and empty
+queries).
+
 ## What the index holds
 
 The index is in-memory only. It maps each term to the CIDs that carry

@@ -21,7 +21,7 @@ import {
   sortByEffectiveTime,
   type FirstSeenRecord,
 } from './lib/timekeeping'
-import { searchPosts } from './lib/search'
+import { searchEncryptedPosts, searchPosts } from './lib/search'
 import {
   createEncryptedPost,
   decryptBody,
@@ -283,16 +283,17 @@ export default function App() {
 
   // Locked posts are listed separately, below the feed. Search never
   // touches a ciphertext: it matches the plaintext title and tags
-  // only, in this browser.
+  // only, in this browser, with the same query language and ranking
+  // as open posts (accent-insensitive terms, quoted phrases, prefix
+  // terms) — one search box, one meaning.
   const visibleLocked = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return encryptedPosts.filter((p) => {
+    const eligible = encryptedPosts.filter((p) => {
       if (blocked.has(p.author)) return false
       if (showFollowedOnly && !follows.has(p.author)) return false
-      if (!q) return true
-      const haystack = `${p.title} ${p.tags.join(' ')}`.toLowerCase()
-      return q.split(/\s+/).every((word) => haystack.includes(word))
+      return true
     })
+    if (!query.trim()) return eligible
+    return searchEncryptedPosts(eligible, query).map((r) => r.post)
   }, [encryptedPosts, blocked, follows, showFollowedOnly, query])
 
   const toggleFollow = (author: string) => {

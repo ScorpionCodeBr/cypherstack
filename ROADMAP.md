@@ -95,7 +95,16 @@
   `ContentStore.search()`, matching TypeScript implementation
   (`frontend/src/lib/search.ts`) with a search box in the Read tab,
   verified to agree with the Python side on a shared fixture,
-  24 tests, see `docs/SEARCH.md`.
+  24 tests, see `docs/SEARCH.md`. Extended 2026-12-16
+  (post-v1.0 hardening): encrypted envelopes are searchable by
+  their plaintext title/tags with the same query language and
+  ranking (`search_encrypted_posts`, `VolunteerNode.search_encrypted`,
+  reader `searchEncryptedPosts` replacing the naive substring match,
+  so `cafe` finds a locked `café` title and `mesh*` is a prefix, not
+  a literal asterisk); the ciphertext is never searched — a word
+  only inside the locked body matches nothing — and
+  Python/TypeScript agreement is proved by
+  `scripts/search_check.py`; 29 tests in `tests/test_search.py`.
 - [x] Publication pages: a stable, shareable page per author key.
   Implemented 2026-12-09: `cypherstack/publication.py`
   (`render_publication_page()`, `render_post_page()`, escaped HTML,

@@ -67,6 +67,7 @@ from .publication import (is_author_hex, render_atom,
                           render_publication_page, render_rss)
 from .status import (NetworkStatus, NodeSample, collect_status,
                      render_status_page)
+from .search import search_encrypted_posts
 from .store import ContentStore, is_valid_cid, is_valid_content_id
 from .timekeeping import TIMEKEEPING_POLICY
 from .tips import TipProfile, is_valid_tip_tid
@@ -1168,6 +1169,18 @@ class VolunteerNode:
     def encrypted_count(self) -> int:
         with self._state_lock:
             return len(self._encrypted)
+
+    def search_encrypted(self, query: str,
+                         limit: int | None = None) -> list[EncryptedPost]:
+        """Search held envelopes by plaintext title/tags, best first.
+
+        Same query language and ranking as plain-post search; the
+        ciphertext is never searched. Only envelopes this node
+        already holds (verified at the door) can match.
+        """
+        with self._state_lock:
+            envelopes = list(self._encrypted.values())
+        return search_encrypted_posts(envelopes, query, limit)
 
     def encrypted_by_author(self, author_pubkey_hex: str) -> list[EncryptedPost]:
         """This author's encrypted envelopes, newest first by

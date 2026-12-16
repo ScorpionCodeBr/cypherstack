@@ -11,6 +11,7 @@
 // ("exact phrase") and prefix terms ("mesh*" matches "mesh", "meshes").
 
 import type { Post } from './crypto'
+import type { EncryptedPost } from './encrypted'
 
 // Field weights: what one clause is worth when it hits in a field.
 // Keep in sync with cypherstack/search.py.
@@ -114,6 +115,74 @@ export function searchPosts(posts: Post[], query: string, limit?: number): Searc
     let matched = true
     for (const clause of clauses) {
       const hit = clauseMatches(post, clause)
+      if (hit === 0) {
+        matched = false
+        break
+      }
+      score += hit
+    }
+    if (matched) results.push({ post, score })
+  }
+  results.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.post.created_at - a.post.created_at ||
+      (a.post.cid < b.post.cid ? -1 : a.post.cid > b.post.cid ? 1 : 0),
+  )
+  return limit === undefined ? results : results.slice(0, limit)
+}
+
+// ---------------------------------------------------------------------------
+// Encrypted envelopes: title and tags only, never the ciphertext
+// ---------------------------------------------------------------------------
+
+export interface EncryptedSearchResult {
+  post: EncryptedPost
+  score: number
+}
+
+function envelopeClauseMatches(post: EncryptedPost, clause: Clause): number {
+  // Only the plaintext teaser fields are read — the ciphertext is
+  // never searched, folded, or tokenized. Same title/tag weights as
+  // plain posts, mirroring search_encrypted_posts in search.py.
+  if (clause.kind === 'phrase') {
+    let score = 0
+    if (fold(post.title).includes(clause.phrase)) score += PHRASE_TITLE_WEIGHT
+    if (post.tags.map((t) => fold(t)).join(' ').includes(clause.phrase)) {
+      score += PHRASE_TAG_WEIGHT
+    }
+    return score
+  }
+  let score = 0
+  const matchedTerms = (tokens: string[]): string[] => {
+    const distinct = [...new Set(tokens)]
+    return distinct.filter((t) =>
+      clause.prefix ? t.startsWith(clause.term) : t === clause.term,
+    )
+  }
+  score += matchedTerms(post.tags.flatMap((t) => tokenize(t))).length * TAG_WEIGHT
+  score += matchedTerms(tokenize(post.title)).length * TITLE_WEIGHT
+  return score
+}
+
+/**
+ * Search encrypted envelopes by plaintext title/tags, best match
+ * first. Same query language and ranking as searchPosts; the
+ * ciphertext is never searched. Empty query → [].
+ */
+export function searchEncryptedPosts(
+  posts: EncryptedPost[],
+  query: string,
+  limit?: number,
+): EncryptedSearchResult[] {
+  const clauses = parseQuery(query)
+  if (clauses.length === 0) return []
+  const results: EncryptedSearchResult[] = []
+  for (const post of posts) {
+    let score = 0
+    let matched = true
+    for (const clause of clauses) {
+      const hit = envelopeClauseMatches(post, clause)
       if (hit === 0) {
         matched = false
         break

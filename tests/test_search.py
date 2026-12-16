@@ -8,12 +8,16 @@ from pathlib import Path
 
 import pytest
 
+from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
+from cypherstack.node import VolunteerNode
 from cypherstack.post import Post
 from cypherstack.pruning import PrunePolicy
 from cypherstack.search import (
     SearchIndex,
     parse_query,
+    search_encrypted_posts,
+    search_encrypted_posts_scored,
     search_posts,
     tokenize,
 )
@@ -219,3 +223,54 @@ def test_pruned_posts_leave_the_search_index(author):
                              now=1_700_000_000)
         assert pruned == [old.cid]
         assert store.search("mesh") == [new]
+
+
+# ---------------------------------------------------------------------------
+# Encrypted envelopes: title/tags only, same query language as open posts
+# ---------------------------------------------------------------------------
+
+def _envelope(author, title, body="locked body", tags=None, created_at=1000):
+    envelope, _key = EncryptedPost.create(
+        author, title, body, tags=tags, created_at=created_at)
+    return envelope
+
+
+def test_encrypted_search_matches_title_and_tags(author):
+    tagged = _envelope(author, "Field notes", tags=["mesh"])
+    titled = _envelope(author, "Mesh diary")
+    other = _envelope(author, "Cooking", tags=["food"])
+    # Tag hit (4) outranks title hit (3), exactly as open posts rank.
+    assert search_encrypted_posts(
+        [titled, other, tagged], "mesh") == [tagged, titled]
+
+
+def test_encrypted_search_is_accent_phrase_and_prefix_aware(author):
+    env = _envelope(author, "Café mesh network", tags=["meshing"])
+    assert search_encrypted_posts([env], "CAFE") == [env]
+    assert search_encrypted_posts([env], '"mesh network"') == [env]
+    assert search_encrypted_posts([env], '"network mesh"') == []
+    assert search_encrypted_posts([env], "mesh*") == [env]
+    assert search_encrypted_posts([env], "cafe zebra") == []
+    assert search_encrypted_posts([env], "") == []
+
+
+def test_encrypted_search_never_searches_the_locked_body(author):
+    env = _envelope(author, "Field notes", body="zebra secrets inside")
+    assert search_encrypted_posts([env], "zebra") == []
+    assert search_encrypted_posts([env], "secrets") == []
+
+
+def test_encrypted_search_scores_and_limit(author):
+    older = _envelope(author, "Mesh one", created_at=1000)
+    newer = _envelope(author, "Mesh two", created_at=2000)
+    scored = search_encrypted_posts_scored([older, newer], "mesh")
+    assert [(r.post, r.score) for r in scored] == [(newer, 3), (older, 3)]
+    assert search_encrypted_posts([older, newer], "mesh", limit=1) == [newer]
+
+
+def test_node_search_encrypted_finds_held_envelopes(author, tmp_path):
+    node = VolunteerNode("search-enc", tmp_path / "n", port=0)
+    env = _envelope(author, "Café mesh diary", tags=["locked"])
+    assert node.publish_encrypted(env)
+    assert node.search_encrypted("cafe") == [env]
+    assert node.search_encrypted("zebra") == []

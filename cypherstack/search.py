@@ -28,8 +28,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .post import Post
+
+if TYPE_CHECKING:  # envelope search is duck-typed; keep nacl out of search
+    from .encrypted import EncryptedPost
 
 # Field weights: what one clause is worth when it hits in a field.
 TAG_WEIGHT = 4
@@ -240,3 +244,83 @@ def search_posts(posts: list[Post], query: str,
                  limit: int | None = None) -> list[Post]:
     """One-shot search over a list of posts, without keeping an index."""
     return SearchIndex(posts).search(query, limit)
+
+
+# ---------------------------------------------------------------------------
+# Encrypted envelopes: title and tags only, never the ciphertext
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EncryptedSearchResult:
+    """A matching encrypted envelope and why it ranked where it did."""
+
+    post: "EncryptedPost"
+    score: int
+
+
+def _envelope_clause_score(post: "EncryptedPost", clause: Clause) -> int:
+    """Score one clause against an envelope's plaintext teaser fields.
+
+    Only the title and tags are read — the ciphertext is never
+    searched, folded, or tokenized, so search can neither leak nor
+    pretend to know anything about the locked body. Weights are the
+    same title/tag weights plain posts get, so a locked post ranks
+    exactly as an open one with the same title and tags would.
+    """
+    if isinstance(clause, PhraseClause):
+        score = 0
+        if clause.phrase in fold(post.title):
+            score += PHRASE_TITLE_WEIGHT
+        if clause.phrase in " ".join(fold(tag) for tag in post.tags):
+            score += PHRASE_TAG_WEIGHT
+        return score
+    score = 0
+    # Score per distinct term matched, as the plain index does: a
+    # prefix matching several words scores once per word.
+    for tokens, weight in (
+        ([tok for tag in post.tags for tok in tokenize(tag)], TAG_WEIGHT),
+        (tokenize(post.title), TITLE_WEIGHT),
+    ):
+        if clause.prefix:
+            matched = {tok for tok in tokens
+                       if tok.startswith(clause.term)}
+        else:
+            matched = {tok for tok in tokens if tok == clause.term}
+        score += len(matched) * weight
+    return score
+
+
+def search_encrypted_posts_scored(
+        posts: list["EncryptedPost"], query: str,
+        limit: int | None = None) -> list[EncryptedSearchResult]:
+    """Search encrypted envelopes by plaintext title/tags, with scores.
+
+    Same query language, AND semantics, weights, and tie-breaking
+    (score, then newest, then CID) as plain-post search — a query
+    means the same thing for locked and open posts. The ciphertext
+    is never searched. An empty query returns [].
+    """
+    clauses = parse_query(query)
+    if not clauses:
+        return []
+    results: list[EncryptedSearchResult] = []
+    for post in posts:
+        score = 0
+        for clause in clauses:
+            hit = _envelope_clause_score(post, clause)
+            if hit == 0:
+                break
+            score += hit
+        else:
+            results.append(EncryptedSearchResult(post, score))
+    results.sort(key=lambda r: (-r.score, -r.post.created_at, r.post.cid))
+    if limit is not None:
+        results = results[:limit]
+    return results
+
+
+def search_encrypted_posts(
+        posts: list["EncryptedPost"], query: str,
+        limit: int | None = None) -> list["EncryptedPost"]:
+    """Search encrypted envelopes by title/tags, best match first."""
+    return [r.post for r in search_encrypted_posts_scored(posts, query, limit)]
