@@ -64,6 +64,22 @@ by node. Local callers can distinguish (`publish_status` returns
 `"quota"`), and `/info` reports the policy numbers plus an aggregate
 `quota_refused` count — never which authors were refused.
 
+The silent door cuts both ways: its response cannot tell the author
+"you are published" either. So no first-party publish path trusts
+it — the frontend reader and the Python helpers `publish_post()`,
+`publish_encrypted_post()` and `publish_tips()` in
+`cypherstack/node.py` all claim success only after reading the
+exact signed document back from the node (verified, same content
+ID and signature). An over-quota, operator-denied, pruned or
+superseded submission therefore reports `False`, and the author
+keeps their copy and can try another node, instead of believing a
+post, envelope, tip profile or tip retraction is live when the node
+silently dropped it. The revocation and retract doors answer a
+refusal with `400` — no silent drop — so their helpers need no
+read-back. Confirmation proves only that this one node served the
+document back at that moment, never that it reached any other node
+or will keep serving it.
+
 ## What this does not solve
 
 - **Sybil identities are bounded, not eliminated.** An attacker who

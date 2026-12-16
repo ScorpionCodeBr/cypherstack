@@ -366,7 +366,11 @@ def test_publish_post_to_onion_node_via_tor(proxy, tmp_path, author):
         assert publish_post(f"http://{ONION_HOST}:{a.port}", post,
                             tor_proxy=proxy.address)
         assert a.get_post(post.cid) is not None
-        assert proxy.requests == [(ONION_HOST, a.port)]
+        # Two CONNECTs, both to the .onion name through the proxy:
+        # the publish POST and the read-back that confirms the node
+        # holds the exact post (the door's answer alone cannot, as
+        # a silent local-policy drop answers the same).
+        assert proxy.requests == [(ONION_HOST, a.port)] * 2
     finally:
         a.stop()
 

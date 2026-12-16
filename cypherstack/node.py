@@ -3075,40 +3075,122 @@ class VolunteerNode:
         return new
 
 
-def publish_post(node_url: str, post: Post, timeout: int = 10,
-                 cafile: str | Path | None = None,
-                 tor_proxy: str | None = None) -> bool:
-    """Publish a post to a remote node over HTTP(S). Returns success.
+def _remote_request(node_url: str, path: str, *,
+                    timeout: int = 10,
+                    cafile: str | Path | None = None,
+                    tor_proxy: str | None = None,
+                    data: bytes | None = None,
+                    max_bytes: int = MAX_LISTING_BYTES,
+                    ) -> tuple[int, bytes] | None:
+    """One request to a remote node; ``(status, body)`` or None.
 
-    For an ``https://`` node the certificate is verified (system trust
-    store, or ``cafile`` for a self-signed peer); an untrusted node
-    returns False rather than publishing over an unverified channel.
-
-    For a ``.onion`` node, ``tor_proxy`` must be the Tor SOCKS5
-    address (``"127.0.0.1:9050"``); without it the publish fails
-    closed — a .onion name is never resolved on the clearnet.
+    The transport rules every publish helper shares: an
+    ``https://`` node's certificate is verified (system trust
+    store, or ``cafile`` for a self-signed peer), and a ``.onion``
+    node needs ``tor_proxy`` or the request fails closed — a
+    .onion name is never resolved on the clearnet. None means no
+    usable answer (unreachable, untrusted certificate, missing Tor
+    proxy); an HTTP error status is returned, not raised, with at
+    most ``max_bytes`` of body read.
     """
+    url = f"{node_url.rstrip('/')}{path}"
+    headers = {"Content-Type": "application/json"} if data else {}
+    method = "POST" if data is not None else "GET"
     try:
         if is_onion_url(node_url):
             proxy = parse_proxy(tor_proxy) if tor_proxy else None
             with open_onion_url(
-                    f"{node_url.rstrip('/')}/post", proxy=proxy,
-                    cafile=cafile, timeout=timeout,
-                    data=post.to_json().encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST") as resp:
-                return resp.status == 200
+                    url, proxy=proxy, cafile=cafile, timeout=timeout,
+                    data=data, headers=headers,
+                    method=method) as resp:
+                return resp.status, resp.read(max_bytes)
         kwargs: dict = {"timeout": timeout}
         if node_url.startswith("https://"):
             kwargs["context"] = load_client_context(cafile)
-        req = Request(f"{node_url.rstrip('/')}/post",
-                      data=post.to_json().encode("utf-8"),
-                      headers={"Content-Type": "application/json"},
-                      method="POST")
+        req = Request(url, data=data, headers=headers, method=method)
         with urlopen(req, **kwargs) as resp:
-            return resp.status == 200
-    except (URLError, OSError, ValueError):
+            return resp.status, resp.read(max_bytes)
+    except URLError as error:
+        # An HTTP error status is an answer (e.g. the 400 a forged
+        # document earns); anything else means no node answered.
+        status = getattr(error, "code", None)
+        if isinstance(status, int):
+            try:
+                return status, error.read(max_bytes)
+            except (OSError, ValueError):
+                return status, b""
+        return None
+    except (OSError, ValueError):
+        return None
+
+
+def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
+                       read_back_path: str, max_bytes: int,
+                       matches, *, timeout: int,
+                       cafile: str | Path | None,
+                       tor_proxy: str | None) -> bool:
+    """POST a document, then confirm by reading it back.
+
+    The post, envelope and tip-profile doors answer
+    ``{"stored": true}`` even for a valid document local policy
+    silently drops (anti-spam quota, operator denylist, pruning,
+    or a tip profile at least as new already stored), so nobody
+    can probe a node for what it deleted or whose quota is full.
+    That makes the POST response unable to tell the author "you
+    are published": only reading the exact signed document back
+    can — the same rule the frontend publish path follows
+    (``frontend/src/lib/api.ts``). ``matches(body)`` decides
+    whether the read-back body is that exact document, verified.
+    """
+    answer = _remote_request(node_url, post_path, timeout=timeout,
+                             cafile=cafile, tor_proxy=tor_proxy,
+                             data=payload)
+    if answer is None or answer[0] != 200:
         return False
+    back = _remote_request(node_url, read_back_path, timeout=timeout,
+                           cafile=cafile, tor_proxy=tor_proxy,
+                           max_bytes=max_bytes)
+    return back is not None and back[0] == 200 and matches(back[1])
+
+
+def publish_post(node_url: str, post: Post, timeout: int = 10,
+                 cafile: str | Path | None = None,
+                 tor_proxy: str | None = None) -> bool:
+    """Publish a post to a remote node over HTTP(S).
+
+    Returns True only when the node afterwards serves the exact
+    signed post (newly stored or already held, so retrying after
+    a timeout does not error), confirmed by reading it back: the
+    door answers ``{"stored": true}`` even for a valid post local
+    policy silently drops (anti-spam quota, operator denylist,
+    pruning), so the POST response alone must never be reported
+    as "published". False means the node refused it, dropped it
+    silently, serves something else for the CID, or did not
+    answer — try another node; nothing here proves the post
+    reached any other node.
+
+    For an ``https://`` node the certificate is verified (system
+    trust store, or ``cafile`` for a self-signed peer); an
+    untrusted node returns False rather than publishing over an
+    unverified channel. For a ``.onion`` node, ``tor_proxy`` must
+    be the Tor SOCKS5 address (``"127.0.0.1:9050"``); without it
+    the publish fails closed — a .onion name is never resolved on
+    the clearnet. The read-back follows the same transport rules.
+    """
+    def matches(body: bytes) -> bool:
+        try:
+            held = Post.from_json(body.decode("utf-8"))
+        except (ValueError, KeyError, TypeError,
+                json.JSONDecodeError):
+            return False
+        return (held.cid == post.cid
+                and held.signature == post.signature
+                and held.verify())
+
+    return _publish_confirmed(
+        node_url, "/post", post.to_json().encode("utf-8"),
+        f"/post/{post.cid}", MAX_POST_JSON_BYTES, matches,
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
 
 
 def publish_encrypted_post(node_url: str, post: EncryptedPost,
@@ -3117,67 +3199,67 @@ def publish_encrypted_post(node_url: str, post: EncryptedPost,
                            tor_proxy: str | None = None) -> bool:
     """Publish an encrypted envelope to a remote node over HTTP(S).
 
-    Same transport rules as :func:`publish_post`: ``https://`` peers
-    are certificate-verified (system trust store, or ``cafile`` for a
-    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
-    the publish fails closed. The decryption key is never sent: only
-    the signed envelope travels — the author shares the key through
-    their own channel.
+    Same transport rules as :func:`publish_post`: ``https://``
+    peers are certificate-verified (system trust store, or
+    ``cafile`` for a self-signed peer), and a ``.onion`` node
+    needs ``tor_proxy`` or the publish fails closed. The
+    decryption key is never sent: only the signed envelope
+    travels — the author shares the key through their own
+    channel. Like :func:`publish_post`, True is claimed only
+    after reading the exact signed envelope back, because
+    envelopes share the anti-spam quota and the denylist and the
+    door answers a silent drop exactly like a store.
     """
-    try:
-        if is_onion_url(node_url):
-            proxy = parse_proxy(tor_proxy) if tor_proxy else None
-            with open_onion_url(
-                    f"{node_url.rstrip('/')}/encrypted-post", proxy=proxy,
-                    cafile=cafile, timeout=timeout,
-                    data=post.to_json().encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST") as resp:
-                return resp.status == 200
-        kwargs: dict = {"timeout": timeout}
-        if node_url.startswith("https://"):
-            kwargs["context"] = load_client_context(cafile)
-        req = Request(f"{node_url.rstrip('/')}/encrypted-post",
-                      data=post.to_json().encode("utf-8"),
-                      headers={"Content-Type": "application/json"},
-                      method="POST")
-        with urlopen(req, **kwargs) as resp:
-            return resp.status == 200
-    except (URLError, OSError, ValueError):
-        return False
+    def matches(body: bytes) -> bool:
+        try:
+            held = EncryptedPost.from_json(body.decode("utf-8"))
+        except (ValueError, KeyError, TypeError,
+                json.JSONDecodeError):
+            return False
+        return (held.cid == post.cid
+                and held.signature == post.signature
+                and held.verify())
+
+    return _publish_confirmed(
+        node_url, "/encrypted-post", post.to_json().encode("utf-8"),
+        f"/encrypted/{post.cid}", MAX_ENVELOPE_JSON_BYTES, matches,
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
 
 
 def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
                  cafile: str | Path | None = None,
                  tor_proxy: str | None = None) -> bool:
-    """Publish a tip profile to a remote node over HTTP(S). Returns success.
+    """Publish a tip profile to a remote node over HTTP(S).
 
-    Same transport rules as :func:`publish_post`: ``https://`` peers
-    are certificate-verified (system trust store, or ``cafile`` for a
-    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
-    the publish fails closed.
+    Same transport rules as :func:`publish_post`: ``https://``
+    peers are certificate-verified (system trust store, or
+    ``cafile`` for a self-signed peer), and a ``.onion`` node
+    needs ``tor_proxy`` or the publish fails closed. Like
+    :func:`publish_post`, True is claimed only after reading the
+    exact signed profile back from the author's tip route: the
+    door answers a profile the operator deleted here, and one a
+    profile at least as new already supersedes (including a
+    replayed pre-retraction profile after the signed retraction),
+    exactly like a stored one, so the POST response alone must
+    never tell an author their addresses — or their retraction —
+    are what the node now serves.
     """
-    try:
-        if is_onion_url(node_url):
-            proxy = parse_proxy(tor_proxy) if tor_proxy else None
-            with open_onion_url(
-                    f"{node_url.rstrip('/')}/tips", proxy=proxy,
-                    cafile=cafile, timeout=timeout,
-                    data=profile.to_json().encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST") as resp:
-                return resp.status == 200
-        kwargs: dict = {"timeout": timeout}
-        if node_url.startswith("https://"):
-            kwargs["context"] = load_client_context(cafile)
-        req = Request(f"{node_url.rstrip('/')}/tips",
-                      data=profile.to_json().encode("utf-8"),
-                      headers={"Content-Type": "application/json"},
-                      method="POST")
-        with urlopen(req, **kwargs) as resp:
-            return resp.status == 200
-    except (URLError, OSError, ValueError):
-        return False
+    def matches(body: bytes) -> bool:
+        try:
+            held = TipProfile.from_json(body.decode("utf-8"))
+        except (ValueError, KeyError, TypeError,
+                json.JSONDecodeError):
+            return False
+        return (held.author == profile.author
+                and held.tid == profile.tid
+                and held.signature == profile.signature
+                and held.verify())
+
+    return _publish_confirmed(
+        node_url, "/tips", profile.to_json().encode("utf-8"),
+        f"/author/{profile.author}/tips", MAX_TIPS_JSON_BYTES,
+        matches, timeout=timeout, cafile=cafile,
+        tor_proxy=tor_proxy)
 
 
 def publish_revocation_statement(node_url: str,
@@ -3187,34 +3269,19 @@ def publish_revocation_statement(node_url: str,
                                  tor_proxy: str | None = None) -> bool:
     """Publish a revocation statement to a remote node over HTTP(S).
 
-    Same transport rules as :func:`publish_post`: ``https://`` peers
-    are certificate-verified (system trust store, or ``cafile`` for a
-    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
-    the publish fails closed. Returns True only when the node stored
-    the statement (a statement that does not advance the author's
-    state there answers 400, like a stale tip profile).
+    Same transport rules as :func:`publish_post`: ``https://``
+    peers are certificate-verified (system trust store, or
+    ``cafile`` for a self-signed peer), and a ``.onion`` node
+    needs ``tor_proxy`` or the publish fails closed. Returns True
+    only when the node stored the statement (a statement that
+    does not advance the author's state there answers 400 — this
+    door has no silent drop, so no read-back is needed).
     """
-    try:
-        if is_onion_url(node_url):
-            proxy = parse_proxy(tor_proxy) if tor_proxy else None
-            with open_onion_url(
-                    f"{node_url.rstrip('/')}/revocation", proxy=proxy,
-                    cafile=cafile, timeout=timeout,
-                    data=statement.to_json().encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST") as resp:
-                return resp.status == 200
-        kwargs: dict = {"timeout": timeout}
-        if node_url.startswith("https://"):
-            kwargs["context"] = load_client_context(cafile)
-        req = Request(f"{node_url.rstrip('/')}/revocation",
-                      data=statement.to_json().encode("utf-8"),
-                      headers={"Content-Type": "application/json"},
-                      method="POST")
-        with urlopen(req, **kwargs) as resp:
-            return resp.status == 200
-    except (URLError, OSError, ValueError):
-        return False
+    answer = _remote_request(
+        node_url, "/revocation", timeout=timeout, cafile=cafile,
+        tor_proxy=tor_proxy,
+        data=statement.to_json().encode("utf-8"))
+    return answer is not None and answer[0] == 200
 
 
 def publish_retract_statement(node_url: str,
@@ -3224,38 +3291,24 @@ def publish_retract_statement(node_url: str,
                               tor_proxy: str | None = None) -> bool:
     """Publish a retract tombstone to a remote node over HTTP(S).
 
-    Same transport rules as :func:`publish_post`: ``https://`` peers
-    are certificate-verified (system trust store, or ``cafile`` for a
-    self-signed peer), and a ``.onion`` node needs ``tor_proxy`` or
-    the publish fails closed — a ``.onion`` name is never resolved on
-    the clearnet. Returns True when the node holds the tombstone
-    afterwards, newly stored or already known, so retrying after a
-    timeout does not error; a forged tombstone, or a stranger's
-    tombstone naming a post or envelope the node holds, answers 400
-    and returns False, as does an unreachable node. Copies already
-    downloaded or archived elsewhere are not erased — the tombstone
-    only stops nodes that accept it from serving the post or
-    envelope again, and an older node rejects an envelope tombstone
-    as invalid and keeps serving the envelope.
+    Same transport rules as :func:`publish_post`: ``https://``
+    peers are certificate-verified (system trust store, or
+    ``cafile`` for a self-signed peer), and a ``.onion`` node
+    needs ``tor_proxy`` or the publish fails closed — a ``.onion``
+    name is never resolved on the clearnet. Returns True when the
+    node holds the tombstone afterwards, newly stored or already
+    known, so retrying after a timeout does not error; a forged
+    tombstone, or a stranger's tombstone naming a post or
+    envelope the node holds, answers 400 and returns False, as
+    does an unreachable node (this door has no silent drop, so no
+    read-back is needed). Copies already downloaded or archived
+    elsewhere are not erased — the tombstone only stops nodes
+    that accept it from serving the post or envelope again, and
+    an older node rejects an envelope tombstone as invalid and
+    keeps serving the envelope.
     """
-    try:
-        if is_onion_url(node_url):
-            proxy = parse_proxy(tor_proxy) if tor_proxy else None
-            with open_onion_url(
-                    f"{node_url.rstrip('/')}/retract", proxy=proxy,
-                    cafile=cafile, timeout=timeout,
-                    data=statement.to_json().encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST") as resp:
-                return resp.status == 200
-        kwargs: dict = {"timeout": timeout}
-        if node_url.startswith("https://"):
-            kwargs["context"] = load_client_context(cafile)
-        req = Request(f"{node_url.rstrip('/')}/retract",
-                      data=statement.to_json().encode("utf-8"),
-                      headers={"Content-Type": "application/json"},
-                      method="POST")
-        with urlopen(req, **kwargs) as resp:
-            return resp.status == 200
-    except (URLError, OSError, ValueError):
-        return False
+    answer = _remote_request(
+        node_url, "/retract", timeout=timeout, cafile=cafile,
+        tor_proxy=tor_proxy,
+        data=statement.to_json().encode("utf-8"))
+    return answer is not None and answer[0] == 200

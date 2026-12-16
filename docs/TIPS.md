@@ -170,7 +170,10 @@ compatible both ways. See `docs/WEBSOCKET_GOSSIP.md`.
   exact signed profile is read back from the node (the door answers
   every valid profile alike). A two-step "Retract all tip
   addresses" control publishes the signed empty profile the same
-  way, with the same read-back confirmation.
+  way, with the same read-back confirmation. The Python helper
+  `publish_tips()` follows the same rule, so a denied profile or a
+  replayed pre-retraction profile reports `False` instead of a
+  false success (see `docs/ANTI_SPAM.md`).
 
 The TypeScript module mirrors `cypherstack/tips.py` exactly — same
 canonical form, same content IDs, same signatures, same validation.

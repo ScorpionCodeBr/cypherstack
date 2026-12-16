@@ -545,7 +545,22 @@
   there is no global takedown. Windows persist across restarts
   since 2026-12-16 (`admission.json` in the data directory,
   rewritten atomically on every admission; a corrupt state file
-  resets the windows instead of bricking the node).
+  resets the windows instead of bricking the node). Extended
+  2026-12-16 (post-v1.0 hardening): the Python remote publish
+  helpers caught up with the frontend's read-back rule —
+  `publish_post`, `publish_encrypted_post` and `publish_tips`
+  claimed success on the door's HTTP 200 alone, but those doors
+  answer `{"stored": true}` for a valid document local policy
+  silently drops (quota, denylist, pruning, or a tip profile at
+  least as new already stored, including a replayed
+  pre-retraction profile), so a Python author was told "published"
+  for content the node never held; the helpers now return True
+  only after reading the exact signed document back (verified,
+  same content ID and signature, same TLS/Tor transport rules),
+  with the revocation/retract helpers unchanged because their
+  doors answer refusals with 400; confirmation proves only that
+  this node served it back then, never network-wide reach;
+  7 tests in `tests/test_publish_helpers.py`.
 
 - [x] Reliable time, local half (adversarial-review open question 4
   — the author-asserted `created_at` controlled feed order and
