@@ -49,14 +49,22 @@ served it.
 
 ```
 client → server   {"type": "hello", "cids": ["cs1-…", …],
-                   "revocations": [{author, kind, seq, rid}, …]}
+                   "revocations": [{author, kind, seq, rid}, …],
+                   "tips": [{author, updated_at, tid}, …],
+                   "encrypted": ["cs1-enc-…", …]}
 server → client   {"type": "have", "cids": ["cs1-…", …],
-                   "revocations": [{author, kind, seq, rid}, …]}
+                   "revocations": [{author, kind, seq, rid}, …],
+                   "tips": [{author, updated_at, tid}, …],
+                   "encrypted": ["cs1-enc-…", …]}
 server → client   {"type": "post", "post": {…}}             # each post I lack
 server → client   {"type": "revocation", "statement": {…}}  # each statement I lack
+server → client   {"type": "tip_profile", "profile": {…}}   # each profile I lack / hold older
+server → client   {"type": "encrypted_post", "envelope": {…}} # each envelope I lack
 server → client   {"type": "done"}
 client → server   {"type": "post", "post": {…}}             # each post it lacks
 client → server   {"type": "revocation", "statement": {…}}  # each statement it lacks
+client → server   {"type": "tip_profile", "profile": {…}}   # each profile it lacks / holds older
+client → server   {"type": "encrypted_post", "envelope": {…}} # each envelope it lacks
 client → server   {"type": "bye"}
 server → client   {"type": "stored", "new": N}              # posts it stored from me
 ```
@@ -70,8 +78,28 @@ revocation does not wait for the next polling round. One session
 carries at most 1,000 statements each way; the `stored` count still
 counts posts only. A peer that advertises no `revocations` summaries
 (an older version) is sent no statements, and a client that receives
-none sends none, so old and new versions gossip as before. Tip
-profiles and encrypted envelopes are still HTTP-gossip only.
+none sends none, so old and new versions gossip as before.
+
+Tip profiles and encrypted envelopes ride the same session the same
+way (2026-12-15): `hello`/`have` carry tip summaries (`author`,
+`updated_at`, `tid`) and envelope CIDs, each side sends the profiles
+the other lacks or holds an older `updated_at` of and the envelopes
+whose CIDs the other did not list, and a newly stored profile or
+envelope is pushed live to subscribers — only a state-advancing
+item pushes, so a replayed older profile or a duplicate envelope
+cannot re-flood subscribers. Summaries are validated (canonical
+author key, well-formed content ID, sane timestamp; malformed
+entries dropped, at most 2,000 read per kind) and are only hints:
+every profile and envelope is verified at the store door exactly as
+over HTTP, newer-wins and the local denylist apply, and envelopes
+count against the same per-author anti-spam quota, so WebSocket
+ingress is no quota bypass. One session carries at most 1,000
+profiles and 1,000 envelopes each way. A peer that advertises no
+`tips`/`encrypted` summaries (an older version) is sent none of
+that kind. One honest limit: an envelope near the 1 MiB ciphertext
+cap base64-expands past the 1 MiB WebSocket message limit, so it is
+skipped over WebSocket and still replicates over HTTP gossip, whose
+body bound is larger.
 
 The `stored` acknowledgement is what makes a finished sync mean
 something: without it, "sync returned" would not prove the peer
@@ -88,8 +116,9 @@ After the sync exchange, a client may send `{"type": "subscribe"}`
 instead of `bye`. The session then stays open, and every post
 published to that node afterwards is pushed to the subscriber as a
 `{"type": "post", …}` message (and every newly stored revocation
-statement as `{"type": "revocation", …}`), the moment it is
-published — no
+statement, tip profile and encrypted envelope as
+`{"type": "revocation", …}`, `{"type": "tip_profile", …}` and
+`{"type": "encrypted_post", …}`), the moment it is stored — no
 waiting for the next round. The subscriber keeps the connection
 alive; a quiet peer that never subscribes is dropped after 30 s so
 its thread is not held forever.
@@ -108,7 +137,9 @@ node.subscribe_to_peer("ws://127.0.0.1:8777",
 
 `subscribe_to_peer` first runs one sync round (so the subscriber
 starts with everything the peer holds), then calls `on_post` for
-each pushed post. Only verified posts reach the callback. It blocks
+each pushed post. Only verified posts reach the callback; pushed
+revocation statements, tip profiles and encrypted envelopes are
+stored through the same door without a callback. It blocks
 until `stop_event` is set or the connection drops.
 
 ## Limits, stated plainly
@@ -117,7 +148,8 @@ until `stop_event` is set or the connection drops.
 | ----- | ----- | --- |
 | Max single message | 1 MiB | Counted across all fragments of the message, not per frame; refused with close code 1009, not buffered. |
 | Posts per session | 1000 | One gossip session does bounded work in each direction; the next round continues. |
-| Subscriber queue | 100 posts | A subscriber that never reads is dropped when its queue fills, instead of accumulating in RAM. Only newly stored posts are pushed; re-publishing a known post does not re-push it. |
+| Revocations / tip profiles / envelopes per session | 1000 each | Same bounded-work rule per kind; summaries read per kind are capped at 2000, malformed entries dropped. |
+| Subscriber queue | 100 messages | A subscriber that never reads is dropped when its queue fills, instead of accumulating in RAM. Only newly stored, state-advancing items are pushed; re-publishing a known item does not re-push it. |
 | Binary frames | rejected (1002) | Gossip speaks JSON text only. |
 | Unmasked client frames | rejected (1002) | The RFC requires clients to mask; an unmasked frame is a protocol error. |
 | Idle, unsubscribed peer | dropped after 30 s | A quiet socket must not hold a server thread forever. |

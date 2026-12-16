@@ -20,8 +20,8 @@ mirrors the post's trust model instead:
   form, so any alteration changes the address of the document;
 - a node stores it **only after verification**, exactly like a post,
   and serves it at ``GET /encrypted/<cid>``; encrypted posts
-  replicate over HTTP gossip like tip profiles do (see
-  ``docs/ENCRYPTED_POSTS.md``).
+  replicate over HTTP and WebSocket gossip like tip profiles do
+  (see ``docs/ENCRYPTED_POSTS.md``).
 
 Encryption is XSalsa20-Poly1305 (``nacl.secret.SecretBox``), the
 authenticated-encryption primitive of the library the project already

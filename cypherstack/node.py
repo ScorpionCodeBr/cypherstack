@@ -49,7 +49,8 @@ from urllib.error import URLError
 from .antispam import AdmissionLedger, AdmissionPolicy
 from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
-from .post import Post, loads_strict_json, normalize_author_hex
+from .post import (Post, is_sane_timestamp, loads_strict_json,
+                   normalize_author_hex)
 from .pruning import PrunePolicy
 from .retract import RetractStatement
 from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
@@ -61,12 +62,12 @@ from .status import (NetworkStatus, NodeSample, collect_status,
                      render_status_page)
 from .store import ContentStore, is_valid_cid, is_valid_content_id
 from .timekeeping import TIMEKEEPING_POLICY
-from .tips import TipProfile
+from .tips import TipProfile, is_valid_tip_tid
 from .tls import is_loopback_host, load_client_context, load_server_context
 from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
-from .websocket import (WebSocketConnection, WebSocketError,
-                        client_connect, is_websocket_request,
-                        server_accept)
+from .websocket import (MAX_MESSAGE_BYTES, WebSocketConnection,
+                        WebSocketError, client_connect,
+                        is_websocket_request, server_accept)
 
 DEFAULT_PORT = 8777
 
@@ -103,6 +104,18 @@ MAX_WS_POSTS_PER_SESSION = 1000
 #: the next session continues (the HTTP sync bound, F1/F2).
 MAX_WS_REVOCATIONS_PER_SESSION = 1000
 MAX_WS_REVOCATION_SUMMARIES = 2000
+
+#: Same session/read bounds for tip profiles and encrypted
+#: envelopes over WebSocket gossip, for the same reason: one
+#: session is bounded work in each direction (the HTTP sync bound,
+#: F1/F2) and the next session continues. Envelopes are larger
+#: than statements, but each one is already bounded by the 1 MiB
+#: WebSocket message cap and the per-author admission quota, the
+#: same bounds that govern posts in a session.
+MAX_WS_TIPS_PER_SESSION = 1000
+MAX_WS_TIP_SUMMARIES = 2000
+MAX_WS_ENCRYPTED_PER_SESSION = 1000
+MAX_WS_ENCRYPTED_SUMMARIES = 2000
 
 #: Live-push queue per WebSocket subscriber. A subscriber that never
 #: reads is dropped when its queue fills instead of accumulating the
@@ -220,6 +233,75 @@ def _parse_revocation_summaries(value) -> dict[tuple[str, str], int]:
         if seq > out.get(key, 0):
             out[key] = seq
     return out
+
+
+def _tip_summaries(profiles) -> list[dict]:
+    """Wire summaries of stored tip profiles for a hello/have list:
+    enough for a peer to tell which profiles it lacks or holds an
+    older ``updated_at`` of, without sending every profile every
+    round (the revocation-summary pattern)."""
+    return [{"author": profile.author,
+             "updated_at": profile.updated_at,
+             "tid": profile.tid} for profile in profiles]
+
+
+def _parse_tip_summaries(value) -> dict[str, int]:
+    """Validated {author: updated_at} from a peer's summary list.
+
+    Peer JSON is untrusted: malformed entries are dropped, never
+    fatal, and only canonical author keys, well-formed TIDs and
+    sane integer timestamps survive. A summary is only a hint
+    about what to send — the profile itself is verified at the
+    door as always, so a lying summary can at worst make us send
+    (or withhold) a profile the next round corrects."""
+    out: dict[str, int] = {}
+    if not isinstance(value, list):
+        return out
+    for entry in value[:MAX_WS_TIP_SUMMARIES]:
+        if not isinstance(entry, dict):
+            continue
+        author = entry.get("author")
+        updated_at = entry.get("updated_at")
+        if (not isinstance(author, str)
+                or normalize_author_hex(author) != author
+                or not is_valid_tip_tid(entry.get("tid"))
+                or not is_sane_timestamp(updated_at)):
+            continue
+        if updated_at > out.get(author, -1):
+            out[author] = updated_at
+    return out
+
+
+def _parse_encrypted_summaries(value) -> set[str]:
+    """Validated envelope CIDs from a peer's summary list.
+
+    An envelope summary is the CID alone: unlike a tip profile
+    (one slot per author, newest wins) an envelope is immutable
+    content, so the CID by itself decides whether the peer lacks
+    it — no author mapping needs to travel in the summary.
+    Malformed entries are dropped, never fatal, and the read is
+    capped exactly like the revocation summaries."""
+    if not isinstance(value, list):
+        return set()
+    return set(_validated_unique(
+        _str_list(value[:MAX_WS_ENCRYPTED_SUMMARIES]),
+        is_valid_encrypted_cid, MAX_WS_ENCRYPTED_SUMMARIES))
+
+
+def _encrypted_ws_payload(post: EncryptedPost) -> str | None:
+    """The gossip message for one envelope, or None when it cannot
+    travel over WebSocket: an envelope near the 1 MiB ciphertext
+    cap base64-expands past the 1 MiB WebSocket message limit, and
+    sending it would make the peer refuse the message and close
+    the session. Such an envelope is skipped here and still
+    replicates over HTTP gossip, whose body bound is larger."""
+    if len(post.ciphertext) > MAX_MESSAGE_BYTES:
+        return None  # the payload only adds overhead on top
+    payload = json.dumps(
+        {"type": "encrypted_post", "envelope": post.to_dict()})
+    if len(payload.encode("utf-8")) > MAX_MESSAGE_BYTES:
+        return None
+    return payload
 
 
 def _write_json_atomic(path: Path, text: str) -> None:
@@ -663,7 +745,16 @@ class VolunteerNode:
                 self._tips_dir / f"{profile.author}.json",
                 profile.to_json())
             self._tips[profile.author] = profile
-            return "stored"
+        # A newly stored profile is pushed live to WebSocket
+        # subscribers, like a newly stored post. Only a
+        # state-advancing (strictly newer) profile reaches here,
+        # so a replayed older profile cannot re-push itself to
+        # everyone (F3); a profile deleted in the meantime is not
+        # pushed either.
+        if not self.store.is_denied(profile.tid):
+            self._notify_ws_payload(json.dumps(
+                {"type": "tip_profile", "profile": profile.to_dict()}))
+        return "stored"
 
     def get_tips(self, author_pubkey_hex: str) -> TipProfile | None:
         author = normalize_author_hex(author_pubkey_hex)
@@ -676,6 +767,29 @@ class VolunteerNode:
         """Author keys with a tip profile on this node, sorted."""
         with self._state_lock:
             return sorted(self._tips)
+
+    def _all_tip_profiles(self) -> list[TipProfile]:
+        """Every stored profile, sorted by author. A denied profile
+        is never advertised: deletion removes it from the store,
+        and the denylist itself is never gossiped (no deletion
+        oracle), so a peer may still offer it and be refused."""
+        with self._state_lock:
+            profiles = [self._tips[author]
+                        for author in sorted(self._tips)]
+        return [profile for profile in profiles
+                if not self.store.is_denied(profile.tid)]
+
+    def _tips_peer_lacks(
+            self, peer_summaries: dict[str, int]
+    ) -> list[TipProfile]:
+        """Stored profiles the peer lacks or holds an older
+        ``updated_at`` of, capped per session. An equal timestamp
+        is not sent: it could never replace the peer's profile
+        (newer-wins), so sending it would be pure waste."""
+        return [profile for profile in self._all_tip_profiles()
+                if profile.updated_at
+                > peer_summaries.get(profile.author, -1)
+                ][:MAX_WS_TIPS_PER_SESSION]
 
     # -- key revocation / rotation -------------------------------------------
     def _load_revocations(self) -> None:
@@ -938,7 +1052,18 @@ class VolunteerNode:
                     now=admitted_at)
                 raise
             self._author_content_counts[post.author] += 1
-            return "new"
+        # A newly stored envelope is pushed live to WebSocket
+        # subscribers, like a newly stored post. Only a "new"
+        # envelope reaches here, so a replay cannot re-push itself
+        # to everyone (F3); an envelope deleted in the meantime is
+        # not pushed, and one too large for a WebSocket message
+        # still replicates over HTTP gossip (see
+        # _encrypted_ws_payload).
+        if not self.store.is_denied(post.cid):
+            payload = _encrypted_ws_payload(post)
+            if payload is not None:
+                self._notify_ws_payload(payload)
+        return "new"
 
     def get_encrypted(self, cid: str) -> EncryptedPost | None:
         with self._state_lock:
@@ -963,6 +1088,36 @@ class VolunteerNode:
                      if p.author == author]
         return sorted(posts, key=lambda p: (p.created_at, p.cid),
                       reverse=True)
+
+    def _encrypted_summaries(self) -> list[str]:
+        """CIDs advertised in a hello/have list. A denied envelope
+        is never advertised: deletion removes it from the store,
+        and the denylist itself is never gossiped (no deletion
+        oracle), so a peer may still offer it and be refused."""
+        return [cid for cid in self.encrypted_cids()
+                if not self.store.is_denied(cid)]
+
+    def _encrypted_peer_lacks(
+            self, peer_cids: set[str]) -> list[EncryptedPost]:
+        """Stored envelopes the peer lacks, capped per session.
+        Denied envelopes are never sent, and neither are envelopes
+        too large for one WebSocket message (they still replicate
+        over HTTP gossip) — skipping them here, rather than at
+        send time, keeps them from consuming the session cap
+        round after round and starving smaller envelopes."""
+        out: list[EncryptedPost] = []
+        with self._state_lock:
+            envelopes = [self._encrypted[cid]
+                         for cid in sorted(self._encrypted)]
+        for envelope in envelopes:
+            if len(out) >= MAX_WS_ENCRYPTED_PER_SESSION:
+                break
+            if envelope.cid in peer_cids \
+                    or self.store.is_denied(envelope.cid) \
+                    or _encrypted_ws_payload(envelope) is None:
+                continue
+            out.append(envelope)
+        return out
 
     # -- storage pruning ------------------------------------------------------
     def prune(self, policy: PrunePolicy | None = None,
@@ -1186,7 +1341,7 @@ class VolunteerNode:
         # list the authors with a profile, fetch each profile, keep it
         # only if it verifies and is newer than ours. A failure here
         # syncs no tips, and never affects the post count returned.
-        # (WebSocket sync does not carry tips yet — see docs/TIPS.md.)
+        # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
             with self._open(f"{peer}/tips", timeout=10) as resp:
                 tip_listing = _json_object(
@@ -1213,8 +1368,9 @@ class VolunteerNode:
         # docs/ENCRYPTED_POSTS.md): list the CIDs, fetch each
         # envelope, keep it only if it verifies. A failure here
         # syncs no envelopes, and never affects the post count
-        # returned. (WebSocket sync does not carry encrypted posts
-        # yet — same limitation as tips.)
+        # returned. (WebSocket gossip carries them too, except an
+        # envelope too large for one WebSocket message — see
+        # _encrypted_ws_payload.)
         try:
             with self._open(f"{peer}/encrypted", timeout=10) as resp:
                 enc_listing = _json_object(
@@ -1253,8 +1409,7 @@ class VolunteerNode:
         # applied oldest-seq first, so a pre-commitment lands before
         # the revoke that relies on it. A failure here syncs no
         # statements, and never affects the post count returned.
-        # (WebSocket gossip carries them too — see _ws_sync_exchange;
-        # tips and encrypted posts are still HTTP-gossip only.)
+        # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
             with self._open(f"{peer}/revocations", timeout=10) as resp:
                 rev_listing = _json_object(
@@ -1360,14 +1515,16 @@ class VolunteerNode:
                           timeout: int = 10) -> int:
         """Run the hello/have/post exchange over an open connection.
 
-        Sends our CID list and revocation summaries, stores every
-        post and revocation statement the peer sends that we lack
-        (verified at the door, as always), then sends the posts and
-        statements the peer lacks. Returns new posts stored
-        (statements are not counted). Leaves the connection open for
-        the caller — for a live subscription, or to say bye and
-        close. A peer that advertises no revocation summaries (an
-        older version) is sent none: the exchange stays compatible
+        Sends our CID list and our revocation, tip-profile and
+        encrypted-envelope summaries, stores everything the peer
+        sends that we lack (verified at the door, as always —
+        envelopes through the same admission quota as HTTP), then
+        sends what the peer lacks. Returns new posts stored
+        (statements, profiles and envelopes are not counted).
+        Leaves the connection open for the caller — for a live
+        subscription, or to say bye and close. A peer that
+        advertises no summaries for a kind (an older version) is
+        sent none of that kind: the exchange stays compatible
         both ways.
         """
         conn.send_text(json.dumps({
@@ -1375,12 +1532,18 @@ class VolunteerNode:
             "cids": sorted(self.store.cids()),
             "revocations": _revocation_summaries(
                 self._all_revocation_statements()),
+            "tips": _tip_summaries(self._all_tip_profiles()),
+            "encrypted": self._encrypted_summaries(),
         }))
         peer_cids: set[str] | None = None
         peer_revocations: dict[tuple[str, str], int] | None = None
+        peer_tips: dict[str, int] | None = None
+        peer_encrypted: set[str] | None = None
         new = 0
         received = 0
         received_revocations = 0
+        received_tips = 0
+        received_encrypted = 0
         while True:
             raw = conn.recv_text(timeout=timeout)
             if raw is None:
@@ -1396,6 +1559,11 @@ class VolunteerNode:
                 if isinstance(message.get("revocations"), list):
                     peer_revocations = _parse_revocation_summaries(
                         message["revocations"])
+                if isinstance(message.get("tips"), list):
+                    peer_tips = _parse_tip_summaries(message["tips"])
+                if isinstance(message.get("encrypted"), list):
+                    peer_encrypted = _parse_encrypted_summaries(
+                        message["encrypted"])
             elif kind == "post":
                 received += 1
                 if received > MAX_WS_POSTS_PER_SESSION:
@@ -1416,6 +1584,30 @@ class VolunteerNode:
                 except (KeyError, TypeError, ValueError):
                     continue
                 self.publish_revocation(statement)
+            elif kind == "tip_profile":
+                received_tips += 1
+                if received_tips > MAX_WS_TIPS_PER_SESSION:
+                    break  # one session, bounded work (F1)
+                try:
+                    profile = TipProfile.from_dict(message["profile"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                # Verified at the door; newer-wins and the denylist
+                # apply exactly as over HTTP gossip.
+                self.publish_tips(profile)
+            elif kind == "encrypted_post":
+                received_encrypted += 1
+                if received_encrypted > MAX_WS_ENCRYPTED_PER_SESSION:
+                    break  # one session, bounded work (F1)
+                try:
+                    envelope = EncryptedPost.from_dict(
+                        message["envelope"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                # Same admission door as HTTP: verification, the
+                # denylist and the shared per-author quota all
+                # apply, so WebSocket ingress is no quota bypass.
+                self.publish_encrypted(envelope)
             elif kind == "done":
                 break
             # Any other message type is ignored: a peer may send
@@ -1438,6 +1630,20 @@ class VolunteerNode:
                 conn.send_text(json.dumps({
                     "type": "revocation",
                     "statement": statement.to_dict()}))
+        if peer_tips is not None:
+            for profile in self._tips_peer_lacks(peer_tips):
+                # Re-checked at send time: a deletion landing
+                # after selection still wins.
+                if not self.store.is_denied(profile.tid):
+                    conn.send_text(json.dumps({
+                        "type": "tip_profile",
+                        "profile": profile.to_dict()}))
+        if peer_encrypted is not None:
+            for envelope in self._encrypted_peer_lacks(peer_encrypted):
+                payload = _encrypted_ws_payload(envelope)
+                if payload is not None \
+                        and not self.store.is_denied(envelope.cid):
+                    conn.send_text(payload)
         return new
 
     def subscribe_to_peer(self, peer_url: str, on_post,
@@ -1481,6 +1687,27 @@ class VolunteerNode:
                         self.publish_revocation(
                             RevocationStatement.from_dict(
                                 message["statement"]))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                    continue
+                if message.get("type") == "tip_profile":
+                    # A tip profile pushed live is stored (verified
+                    # at the door, newer-wins); on_post is for posts
+                    # only.
+                    try:
+                        self.publish_tips(TipProfile.from_dict(
+                            message["profile"]))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                    continue
+                if message.get("type") == "encrypted_post":
+                    # An envelope pushed live is stored through the
+                    # same admission door as HTTP (verification,
+                    # denylist, shared quota); on_post is for posts
+                    # only.
+                    try:
+                        self.publish_encrypted(EncryptedPost.from_dict(
+                            message["envelope"]))
                     except (KeyError, TypeError, ValueError):
                         pass
                     continue
@@ -1558,15 +1785,17 @@ class VolunteerNode:
         """Run one server-side WebSocket gossip session (``GET /gossip``).
 
         The peer sends ``hello`` with its CIDs (and, in current
-        versions, revocation summaries); this node replies with its
-        own have-list, the posts and revocation statements the peer
-        lacks, and ``done``; then
-        it reads the posts the peer sends (each verified at the store
-        door) until the peer says ``bye`` or closes. When the peer
-        sends ``subscribe`` instead, the session stays open and every
-        post published here afterwards is pushed to it live. A peer
-        that sends nothing for 30 seconds without subscribing is
-        dropped — the thread is not held forever by a quiet socket.
+        versions, revocation, tip-profile and encrypted-envelope
+        summaries); this node replies with its own have-list, what
+        the peer lacks of each kind it advertised summaries for,
+        and ``done``; then it reads what the peer sends (each item
+        verified at the store door) until the peer says ``bye`` or
+        closes. When the peer sends ``subscribe`` instead, the
+        session stays open and every post, statement, profile and
+        envelope stored here afterwards is pushed to it live. A
+        peer that sends nothing for 30 seconds without subscribing
+        is dropped — the thread is not held forever by a quiet
+        socket.
         """
         subscriber: queue.Queue | None = None
         idle_since = time.monotonic()
@@ -1578,6 +1807,8 @@ class VolunteerNode:
         accepted_from_peer = 0
         received_posts = 0
         received_revocations = 0
+        received_tips = 0
+        received_encrypted = 0
         received_messages = 0
         try:
             raw = ws.recv_text(timeout=30)
@@ -1591,16 +1822,25 @@ class VolunteerNode:
             peer_cids = set(_validated_unique(
                 _str_list(hello["cids"]), is_valid_cid,
                 MAX_LISTING_BYTES // 64))
-            # None when the peer advertised no summaries (older
-            # version): it is sent no statements, exactly as before.
+            # None when the peer advertised no summaries for a kind
+            # (older version): it is sent none of that kind,
+            # exactly as before.
             peer_revocations = (
                 _parse_revocation_summaries(hello["revocations"])
                 if isinstance(hello.get("revocations"), list) else None)
+            peer_tips = (
+                _parse_tip_summaries(hello["tips"])
+                if isinstance(hello.get("tips"), list) else None)
+            peer_encrypted = (
+                _parse_encrypted_summaries(hello["encrypted"])
+                if isinstance(hello.get("encrypted"), list) else None)
             ws.send_text(json.dumps({
                 "type": "have",
                 "cids": sorted(self.store.cids()),
                 "revocations": _revocation_summaries(
                     self._all_revocation_statements()),
+                "tips": _tip_summaries(self._all_tip_profiles()),
+                "encrypted": self._encrypted_summaries(),
             }))
             sent = 0
             for cid in sorted(self.store.cids()):
@@ -1618,6 +1858,21 @@ class VolunteerNode:
                     ws.send_text(json.dumps({
                         "type": "revocation",
                         "statement": statement.to_dict()}))
+            if peer_tips is not None:
+                for profile in self._tips_peer_lacks(peer_tips):
+                    # Re-checked at send time: a deletion landing
+                    # after selection still wins.
+                    if not self.store.is_denied(profile.tid):
+                        ws.send_text(json.dumps({
+                            "type": "tip_profile",
+                            "profile": profile.to_dict()}))
+            if peer_encrypted is not None:
+                for envelope in self._encrypted_peer_lacks(
+                        peer_encrypted):
+                    payload = _encrypted_ws_payload(envelope)
+                    if payload is not None \
+                            and not self.store.is_denied(envelope.cid):
+                        ws.send_text(payload)
             ws.send_text(json.dumps({"type": "done"}))
             while True:
                 try:
@@ -1671,6 +1926,37 @@ class VolunteerNode:
                         # "stored" ack, which counts posts. A newly
                         # stored statement is pushed to subscribers.
                         self.publish_revocation(statement)
+                    elif kind == "tip_profile":
+                        received_tips += 1
+                        if received_tips > MAX_WS_TIPS_PER_SESSION:
+                            break
+                        try:
+                            profile = TipProfile.from_dict(
+                                message["profile"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        # Verified at the door (newer-wins, denylist
+                        # as over HTTP); not counted in the "stored"
+                        # ack, which counts posts. A newly stored
+                        # profile is pushed to subscribers.
+                        self.publish_tips(profile)
+                    elif kind == "encrypted_post":
+                        received_encrypted += 1
+                        if received_encrypted > \
+                                MAX_WS_ENCRYPTED_PER_SESSION:
+                            break
+                        try:
+                            envelope = EncryptedPost.from_dict(
+                                message["envelope"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        # Same admission door as HTTP: verification,
+                        # the denylist and the shared per-author
+                        # quota, so WebSocket ingress is no quota
+                        # bypass. Not counted in the "stored" ack,
+                        # which counts posts; a newly stored
+                        # envelope is pushed to subscribers.
+                        self.publish_encrypted(envelope)
                     elif kind == "subscribe":
                         if subscriber is None:
                             subscriber = self._subscribe_ws()

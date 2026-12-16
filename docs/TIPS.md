@@ -105,11 +105,17 @@ fetches the peer's `/tips` listing, then each profile, and keeps it
 only if it verifies and is newer than the local one. `push_to` (the
 in-process sync the demo uses) copies them the same way.
 
-**Known gap:** WebSocket gossip (`GET /gossip`, `ws://` / `wss://`
-peers) does not carry tips yet — a node that syncs with a peer only
-over WebSocket will not receive tip profiles in that round. HTTP
-sync covers it, and the gap is a follow-up, not a silent difference:
-this paragraph says so.
+**WebSocket gossip carries them too** (2026-12-15): the `hello`/`have`
+lists include per-profile summaries (`author`, `updated_at`, `tid`),
+each side sends the profiles the other lacks or holds an older
+`updated_at` of, a newly stored profile is pushed live to
+subscribers, and one session is capped at 1,000 profiles each way
+(summaries read are capped at 2,000, malformed entries dropped).
+Newer-wins and the local denylist apply exactly as over HTTP, and
+only a state-advancing profile pushes, so a replayed older profile
+cannot re-flood subscribers. A peer that advertises no summaries
+(an older version) is sent no profiles, so the exchange stays
+compatible both ways. See `docs/WEBSOCKET_GOSSIP.md`.
 
 ## Reader and writer
 

@@ -97,8 +97,20 @@ trusted — the same rule as the post store.
 
 Encrypted envelopes replicate over HTTP gossip the same way tip
 profiles do (list `/encrypted`, fetch each envelope, keep it only if
-it verifies); WebSocket gossip does not carry them yet. The key is
-never replicated, because the key is never on a node to replicate.
+it verifies). **WebSocket gossip carries them too** (2026-12-15):
+the `hello`/`have` lists include the envelope CIDs each side holds,
+each side sends the envelopes the other lacks, a newly stored
+envelope is pushed live to subscribers, and one session is capped
+at 1,000 envelopes each way (summaries read are capped at 2,000,
+malformed entries dropped). Verification, the local denylist and
+the shared per-author anti-spam quota apply exactly as over HTTP,
+so WebSocket ingress is no quota bypass, and only a newly stored
+envelope pushes. A peer that advertises no envelope CIDs (an older
+version) is sent none. One honest limit: an envelope near the
+1 MiB ciphertext cap base64-expands past the 1 MiB WebSocket
+message limit, so it is skipped over WebSocket and still replicates
+over HTTP gossip. The key is never replicated, because the key is
+never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
 
 ## Reader and writer
 
@@ -182,8 +194,8 @@ never replicated, because the key is never on a node to replicate.
 
 ## What is still missing
 
-- WebSocket gossip does not carry encrypted envelopes yet (HTTP gossip
-  does, like tips).
+- An envelope too large for one 1 MiB WebSocket message (near the
+  ciphertext cap, after base64) replicates over HTTP gossip only.
 - Locked envelopes are not cached for offline reading (the envelope
   is public data and could be; the decrypted body must never be).
 - No key-rotation or re-keying story: a compromised key cannot be

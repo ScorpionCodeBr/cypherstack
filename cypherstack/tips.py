@@ -19,7 +19,7 @@ post's trust model instead:
   form, so any alteration changes the address of the document;
 - a node stores it **only after verification**, exactly like a post,
   and serves it at ``GET /author/<hex>/tips``; tips replicate over
-  HTTP gossip like posts do (see ``docs/TIPS.md``).
+  HTTP and WebSocket gossip like posts do (see ``docs/TIPS.md``).
 
 Honest limits, stated up front (see ``docs/TIPS.md`` for the full
 list):
@@ -56,6 +56,16 @@ VERSION = 1
 TID_PREFIX = "cs1-tip-"
 
 _TID_RE = re.compile(r"^cs1-tip-[0-9a-f]{64}$")
+
+def is_valid_tip_tid(value: object) -> bool:
+    """True for a tip-profile TID: ``cs1-tip-`` + 64 lowercase hex.
+
+    Gossip validates summary entries with this before trusting them
+    as a hint about what a peer holds (F2), exactly as envelope
+    CIDs are validated in ``encrypted.py``.
+    """
+    return isinstance(value, str) and _TID_RE.match(value) is not None
+
 
 #: Exact wire fields of a tip profile (F9).
 TIP_FIELDS = frozenset({

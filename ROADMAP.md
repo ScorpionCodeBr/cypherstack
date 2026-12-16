@@ -140,8 +140,8 @@
   older never replaces), node storage under `<data_dir>/tips/` with
   reload at startup, HTTP routes `POST /tips`,
   `GET /author/<hex>/tips`, `GET /tips`, HTTP gossip replication
-  (WebSocket gossip does not carry tips yet), "Support this author"
-  section on the publication page (addresses as plain escaped text,
+  (WebSocket gossip carries tips too since 2026-12-15), "Support
+  this author" section on the publication page (addresses as plain escaped text,
   never links), matching TypeScript mirror
   (`frontend/src/lib/tips.ts`, `scripts/tips_check.py` +
   `scripts/tips_harness.mjs` proving byte-identical content IDs and
@@ -162,9 +162,10 @@
   envelope and never sent to a node), node storage under
   `<data_dir>/encrypted/` with reload at startup, HTTP routes
   `POST /encrypted-post`, `GET /encrypted`, `GET /encrypted/<cid>`,
-  HTTP gossip replication (WebSocket gossip does not carry encrypted
-  posts yet), locked entries on publication pages, locked post pages,
-  and locked items in RSS/Atom (never the ciphertext), matching
+  HTTP gossip replication (WebSocket gossip carries encrypted posts
+  too since 2026-12-15, except an envelope too large for one 1 MiB
+  WebSocket message), locked entries on publication pages, locked
+  post pages, and locked items in RSS/Atom (never the ciphertext), matching
   TypeScript mirror (`frontend/src/lib/encrypted.ts`, tweetnacl
   secretbox, byte-identical envelopes proved by
   `scripts/encrypted_check.py` + `scripts/encrypted_harness.mjs`),

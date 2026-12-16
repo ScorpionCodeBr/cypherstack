@@ -134,8 +134,9 @@ holds the key says so".
   a newly stored statement is pushed live to subscribers, and one
   session is capped at 1,000 statements each way. A peer that
   advertises no summaries (older version) is sent none, so the
-  exchange stays compatible both ways. Tips and encrypted posts
-  are still HTTP-gossip only.
+  exchange stays compatible both ways. Tip profiles and encrypted
+  posts ride the same session the same way (see `docs/TIPS.md` and
+  `docs/ENCRYPTED_POSTS.md`).
 - The publication page (`GET /author/<hex>`) shows an escaped banner
   when the key is revoked or rotated: what happened, a link to the
   successor key's publication page when there is one, and whether

@@ -235,11 +235,21 @@ tag hits outrank title hits, title hits outrank body hits). See
 
 Tip profiles replicate over HTTP gossip the same way posts do (list
 `/tips`, fetch each profile, keep it only if it verifies and is
-newer); WebSocket gossip does not carry tips yet. See `docs/TIPS.md`.
+newer), and over WebSocket gossip: `hello`/`have` carry per-profile
+summaries (`author`, `updated_at`, `tid`), each side sends what the
+other lacks or holds an older `updated_at` of, and a newly stored
+profile is pushed live to subscribers. See `docs/TIPS.md`.
 
 Encrypted envelopes replicate over HTTP gossip the same way (list
-`/encrypted`, fetch each envelope, keep it only if it verifies);
-WebSocket gossip does not carry them yet. The decryption key is never
+`/encrypted`, fetch each envelope, keep it only if it verifies),
+and over WebSocket gossip: `hello`/`have` carry the envelope CIDs
+each side holds, each side sends what the other lacks, and a newly
+stored envelope is pushed live to subscribers — except an envelope
+too large for one 1 MiB WebSocket message, which replicates over
+HTTP only. Like the revocation carriage above, both are
+backward-compatible extensions added after the v1 freeze: the
+summaries are optional, a peer that advertises none is sent none of
+that kind, and no v1 format changed. The decryption key is never
 replicated — it is never on a node. See `docs/ENCRYPTED_POSTS.md`.
 
 Key revocation/rotation statements replicate over HTTP gossip the
