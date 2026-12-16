@@ -52,7 +52,13 @@ from .directory import PeerDirectory
 from .encrypted import EncryptedPost, is_valid_encrypted_cid
 from .post import (Post, is_sane_timestamp, loads_strict_json,
                    normalize_author_hex)
-from .pruning import PrunePolicy, select_for_prune, write_archive
+from .pruning import (
+    PrunePolicy,
+    read_archive,
+    read_archive_envelopes,
+    select_for_prune,
+    write_archive,
+)
 from .retract import RetractStatement
 from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
                          KeyStatus, RevocationStatement, resolve_status)
@@ -1240,15 +1246,13 @@ class VolunteerNode:
         oldest-first order; the network keeps its copies. A node
         with no policy prunes nothing.
 
-        Selected plain posts are written to the community archive
-        first (when ``archive_path`` is given); envelopes are
-        pruned without an archive — the archive format is plain
-        posts, and other nodes and the author keep their copies of
-        the ciphertext (see docs/STORAGE_PRUNING.md). Every pruned
-        CID is remembered persistently before any file is
-        unlinked, so gossip and direct publication cannot
-        resurrect it; only an operator action (``forget_pruned``,
-        or restoring an archive for a post) lifts that memory.
+        Selected items of both kinds are written to the community
+        archive first (when ``archive_path`` is given) — envelopes
+        as ciphertext only, never a key. Every pruned CID is
+        remembered persistently before any file is unlinked, so
+        gossip and direct publication cannot resurrect it; only an
+        operator action (``forget_pruned``, or restoring an
+        archive) lifts that memory.
         """
         policy = policy if policy is not None else self.prune_policy
         if policy is None or policy.is_empty:
@@ -1269,8 +1273,8 @@ class VolunteerNode:
                      if is_valid_cid(item.cid)]
             sealed = [item for item in selected
                       if not is_valid_cid(item.cid)]
-            if archive_path is not None and plain:
-                write_archive(plain, archive_path, now)
+            if archive_path is not None:
+                write_archive(selected, archive_path, now)
             # Remember every pruned CID before unlinking anything.
             self.store.remember_pruned(item.cid for item in selected)
             authors = {item.cid: item.author for item in selected}
@@ -1288,6 +1292,49 @@ class VolunteerNode:
                 self.store.forget_first_seen(envelope.cid)
                 self._forget_stored_author(held.author)
             return [item.cid for item in selected]
+
+    def restore_archive(self, path: str | Path) -> int:
+        """Re-import a community archive: posts and envelopes.
+
+        Returns the number of items newly stored. Restoring is an
+        explicit operator action, so it lifts the pruned memory for
+        the items it brings back (that is how an archive volunteer
+        un-prunes) and bypasses the anti-spam admission quota, as
+        the plain-post restore always has. It never lifts an
+        operator deletion: a denied CID stays refused, post or
+        envelope. Unverified lines never enter; items already held
+        are a no-op. Restored envelopes are stored exactly as
+        published ones (file, first-seen receipt, author count) but
+        are not pushed live to subscribers — they arrived by file,
+        not by gossip; peers pick them up on the next sync.
+        """
+        new = 0
+        with self._admission_lock:
+            for post in read_archive(path):
+                if self.store.has(post.cid) \
+                        or self.store.is_denied(post.cid):
+                    continue
+                self.store.forget_pruned(post.cid)
+                if self.store.put(post):
+                    self._author_content_counts[post.author] = \
+                        self._author_content_counts.get(post.author, 0) + 1
+                    new += 1
+            for envelope in read_archive_envelopes(path):
+                if self.store.is_denied(envelope.cid):
+                    continue
+                with self._state_lock:
+                    if envelope.cid in self._encrypted:
+                        continue
+                    self.store.forget_pruned(envelope.cid)
+                    _write_json_atomic(
+                        self._encrypted_dir / f"{envelope.cid}.json",
+                        envelope.to_json())
+                    self._encrypted[envelope.cid] = envelope
+                    self.store.record_first_seen(envelope.cid)
+                self._author_content_counts[envelope.author] = \
+                    self._author_content_counts.get(envelope.author, 0) + 1
+                new += 1
+        return new
 
     def _forget_stored_author(self, author: str | None) -> None:
         """Drop one stored-content count (caller holds admission lock)."""

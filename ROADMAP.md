@@ -68,9 +68,13 @@
   total items, `max_bytes` = total JSON bytes, age from
   `first_seen` for both, pinned CIDs/authors protect both, pruned
   envelope CIDs remembered persistently and refused at every door,
-  `/info` `pruned_encrypted` + envelope-inclusive `disk_bytes`);
-  envelopes prune without a community archive (no envelope archive
-  format — honest limit). 24 tests in `tests/test_pruning.py`.
+  `/info` `pruned_encrypted` + envelope-inclusive `disk_bytes`).
+  Community archives carry both kinds since 2026-12-16 (same
+  JSON-lines format, CID prefix tells them apart, envelope lines
+  are ciphertext only and older readers skip them;
+  `VolunteerNode.restore_archive` re-imports both, lifting pruned
+  memory but never an operator deletion). 26 tests in
+  `tests/test_pruning.py`.
 - [x] Cross-implementation interop test: a post created by the Python
   library verifies in the TypeScript frontend and vice versa, in CI.
   Implemented 2026-12-08: `scripts/interop_check.py` + Node harness

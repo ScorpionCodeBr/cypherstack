@@ -23,15 +23,13 @@ archival.
    item keeps its copy; an item survives as long as one copy
    survives anywhere. There is no delete button that works across
    the network, and pruning does not create one.
-3. **Archive first, delete second — plain posts.** Before a plain
-   post is deleted it can be written to a community archive (see
-   below), so a pruned post is not lost — it moves from hot storage
-   to cold storage. Envelopes are pruned **without** an archive:
-   the archive format is plain posts and there is no envelope
-   archive format. That is an honest limit — a pruned envelope's
-   ciphertext survives only on other nodes and with its author,
-   so an operator who is the last holder should not prune it
-   (pin it instead).
+3. **Archive first, delete second.** Before an item — plain post
+   or encrypted envelope — is deleted it can be written to a
+   community archive (see below), so a pruned item is not lost: it
+   moves from hot storage to cold storage. An archived envelope is
+   ciphertext only; the archive never contains a decryption key
+   (the node never sees one), so cold storage leaks nothing the
+   network did not already carry.
 4. **Pins are absolute.** A pinned item (a post CID or an envelope
    CID, `--pin-cid`) or a pinned author is never pruned, whatever
    the limits say. An operator who cares about a particular author
@@ -73,22 +71,29 @@ explicit choice, not a bug.
 
 An archive is a plain JSON-lines file: a header line
 (`{"archive": "cypherstack-archive/1", ...}`), then one verified
-post per line. It is untrusted input like any peer's gossip — reading
-one verifies every post and skips malformed or forged lines.
+document per line — a plain post (`cs1-…`) or an encrypted envelope
+(`cs1-enc-…`, ciphertext only), told apart by CID prefix. The format
+string is unchanged from the posts-only era: an older reader skips
+envelope lines as unverified non-posts. It is untrusted input like
+any peer's gossip — reading one verifies every document and skips
+malformed or forged lines.
 
-- `write_archive(posts, path)` appends verified posts to an archive.
-- `read_archive(path)` returns the verified posts in an archive.
-- `restore_archive(store, path)` re-imports an archive into a store.
-  Posts already held are a no-op (content addressing).
+- `write_archive(items, path)` appends verified posts/envelopes.
+- `read_archive(path)` returns the verified plain posts;
+  `read_archive_envelopes(path)` the verified envelopes.
+- `restore_archive(store, path)` re-imports the plain posts into a
+  store; `VolunteerNode.restore_archive(path)` re-imports both
+  kinds into a node. Items already held are a no-op (content
+  addressing), restoring lifts the pruned memory for what it
+  brings back, and it never lifts an operator deletion.
 
 The intended shape is social, not technical: archive volunteers keep
 cold copies of the commons — a directory of dated `.jsonl` files,
 shared by whatever channel works — so that a small node can prune
 freely and the network still never forgets. `scripts/run_node.py
 --archive-dir` writes one archive file per day
-(`archive-YYYY-MM-DD.jsonl`) and archives every pruned plain post
-into it before deleting it. Pruned envelopes are not archived (no
-envelope archive format — see principle 3 above).
+(`archive-YYYY-MM-DD.jsonl`) and archives every pruned item, post
+or envelope, into it before deleting it.
 
 ## Running a node with pruning
 
@@ -111,9 +116,8 @@ the next gossip round does not simply download them again (HTTP
 gossip does not even fetch a pruned envelope) and direct
 republication is refused — without that memory, pruning on a
 connected node oscillated instead of bounding disk (adversarial
-review 2026-12-09, finding C2). Restoring a community archive (plain
-posts), or `forget_pruned` (either kind), lifts the memory; gossip
-cannot. Other flags: `--max-bytes-mb`, `--pin-cid` (repeatable),
+review 2026-12-09, finding C2). Restoring a community archive, or
+`forget_pruned` (either kind), lifts the memory; gossip cannot. Other flags: `--max-bytes-mb`, `--pin-cid` (repeatable),
 `--pin-author` (repeatable).
 
 ## What pruning is not
@@ -123,9 +127,7 @@ cannot. Other flags: `--max-bytes-mb`, `--pin-cid` (repeatable),
   feeds (see `docs/ARCHITECTURE.md`); operators curate only their
   own disk, and only by the mechanical rules above.
 - **Not a takedown.** A pruned item survives on every other node
-  that holds it; a pruned plain post also survives in every
-  community archive that recorded it. A pruned envelope has no
-  archive copy — see principle 3.
+  that holds it, and in every community archive that recorded it.
 - **Not a substitute for archives.** A network where every node sets
   a 30-day expiry and nobody archives is a network with a 30-day
   memory. Run an archive node — or volunteer as one — if you want the

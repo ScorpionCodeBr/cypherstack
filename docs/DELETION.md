@@ -40,7 +40,7 @@ of content IDs:
   are refused — so pruning bounds disk instead of oscillating.
   This memory is weaker than a denial by design: an explicit
   operator action lifts it (`forget_pruned` for either kind, or
-  restoring a community archive for a post — that is how an
+  restoring a community archive — that is how an
   archive volunteer un-prunes).
 
 The record is written atomically (temporary file + rename) and

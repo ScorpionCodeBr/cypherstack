@@ -19,6 +19,7 @@ from cypherstack.post import Post
 from cypherstack.pruning import (
     PrunePolicy,
     read_archive,
+    read_archive_envelopes,
     restore_archive,
     select_for_prune,
     write_archive,
@@ -288,10 +289,13 @@ def test_node_prune_max_posts_counts_posts_and_envelopes_together(author):
         assert not (Path(tmp) / "n" / "encrypted"
                     / f"{envelopes[0].cid}.json").exists()
         assert node.store.first_seen(envelopes[0].cid) is None
-        # The community archive holds the pruned plain posts only:
-        # there is no envelope archive format (honest limit).
+        # The community archive holds every pruned item: plain
+        # posts and the envelope (ciphertext only, never a key),
+        # told apart by CID prefix.
         assert {p.cid for p in read_archive(archive)} == {
             posts[0].cid, posts[1].cid}
+        assert {e.cid for e in read_archive_envelopes(archive)} == {
+            envelopes[0].cid}
 
 
 def test_node_prune_max_bytes_counts_envelope_bytes(author):
@@ -442,3 +446,62 @@ def test_copied_back_pruned_envelope_file_is_unlinked_at_startup(author):
         reopened = VolunteerNode("n", data, port=18808)
         assert reopened.encrypted_count() == 0
         assert not list((data / "encrypted").glob("*.json"))
+
+
+def test_archive_roundtrip_restores_posts_and_envelopes(author):
+    post = _posts(author, 1, start=1000)[0]
+    envelope = _envelope(author, 2000)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "archive.jsonl"
+        node = VolunteerNode("n", Path(tmp) / "n", port=_free_port())
+        assert node.publish(post)
+        assert node.publish_encrypted(envelope)
+        pruned = node.prune(PrunePolicy(max_posts=0),
+                            archive_path=archive)
+        assert set(pruned) == {post.cid, envelope.cid}
+        assert node.post_count() == 0 and node.encrypted_count() == 0
+        # Gossip/direct doors still refuse both as pruned...
+        assert node.publish_encrypted_status(envelope) == "pruned"
+        # ...but the operator restoring the archive un-prunes both.
+        assert node.restore_archive(archive) == 2
+        assert node.post_count() == 1
+        assert node.encrypted_cids() == [envelope.cid]
+        assert (Path(tmp) / "n" / "encrypted"
+                / f"{envelope.cid}.json").exists()
+        assert node.store.first_seen(envelope.cid) is not None
+        # Restoring again is a no-op (content addressing).
+        assert node.restore_archive(archive) == 0
+        # The archive never carried a decryption key: the envelope
+        # line is exactly the published envelope document.
+        lines = [json.loads(line) for line in
+                 archive.read_text(encoding="utf-8").splitlines()[1:]]
+        sealed = [d for d in lines
+                  if d["cid"].startswith("cs1-enc-")]
+        assert sealed == [envelope.to_dict()]
+
+
+def test_restore_archive_never_lifts_operator_deletion(author):
+    post = _posts(author, 1, start=1000)[0]
+    envelope = _envelope(author, 2000)
+    forged = EncryptedPost.from_dict(
+        {**_envelope(author, 3000).to_dict(), "title": "Forged"})
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / "archive.jsonl"
+        # write_archive itself refuses the unverified envelope.
+        assert write_archive([post, envelope, forged], archive) == 2
+        node = VolunteerNode("n", Path(tmp) / "n", port=_free_port())
+        node.delete_content(post.cid)
+        node.delete_content(envelope.cid)
+        # A deletion made on purpose is not undone by a file.
+        assert node.restore_archive(archive) == 0
+        assert node.post_count() == 0 and node.encrypted_count() == 0
+        # A forged envelope line hand-appended to the archive is
+        # skipped as untrusted input, like a peer's gossip.
+        with archive.open("a", encoding="utf-8") as fh:
+            fh.write(forged.to_json() + "\nnot json\n")
+        assert read_archive_envelopes(archive) == [envelope] or \
+            {e.cid for e in read_archive_envelopes(archive)} == {
+                envelope.cid}
+        fresh = VolunteerNode("m", Path(tmp) / "m", port=_free_port())
+        assert fresh.restore_archive(archive) == 2
+        assert fresh.encrypted_cids() == [envelope.cid]

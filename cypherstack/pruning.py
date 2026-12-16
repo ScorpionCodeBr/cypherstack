@@ -15,14 +15,14 @@ Pruning is therefore *local, opt-in, and archival*:
 - Pruning never deletes from the network. It removes items from
   *this node's* disk only. Every other node that replicated the item
   keeps its copy; the item survives as long as one copy survives.
-- Before a plain post is deleted it can be written to a community
-  archive: a plain JSON-lines file of verified posts that any node
-  can re-import later (`restore_archive`), or hand to an archive
-  volunteer who keeps cold copies of the commons. Envelopes are
-  pruned without an archive — the archive format is plain posts,
-  and there is no envelope archive format; other nodes and the
-  author keep their copies of the ciphertext (honest limit, see
-  ``docs/STORAGE_PRUNING.md``).
+- Before an item is deleted it can be written to a community
+  archive: a plain JSON-lines file of verified posts and encrypted
+  envelopes (one JSON document per line, told apart by CID prefix)
+  that any node can re-import later (``VolunteerNode.restore_archive``;
+  ``restore_archive`` here restores the plain posts), or hand to an
+  archive volunteer who keeps cold copies of the commons. The
+  archive holds ciphertext only for envelopes — never a decryption
+  key, which the node never sees.
 - Pinned items (a post CID or an envelope CID) and pinned authors
   are never pruned. An operator who cares about a particular author
   or item can keep them forever, regardless of age or disk budget.
@@ -89,6 +89,8 @@ class PrunableItem(Protocol):
     created_at: int
 
     def to_json(self) -> str: ...
+
+    def verify(self) -> bool: ...
 
 
 ItemT = TypeVar("ItemT", bound=PrunableItem)
@@ -212,18 +214,21 @@ def select_for_prune(items: Sequence[ItemT], policy: PrunePolicy,
 
 # ---------------------------------------------------------------------------
 # Community archives: plain JSON-lines files any node can re-import.
-# Plain posts only — there is no envelope archive format, so a pruned
-# envelope leaves no local archive copy (see the module docstring).
+# One verified document per line — a plain post (``cs1-…``) or an
+# encrypted envelope (``cs1-enc-…``, ciphertext only, never a key).
+# The header/format string is unchanged from the posts-only era:
+# an older reader skips envelope lines as unverified non-posts, and
+# this reader skips post lines when asked for envelopes.
 # ---------------------------------------------------------------------------
 
-def write_archive(posts: list["Post"], path: str | Path,
+def write_archive(items: Sequence[PrunableItem], path: str | Path,
                   now: int | None = None) -> int:
-    """Append verified posts to an archive file. Returns posts written.
+    """Append verified posts/envelopes to an archive. Returns written.
 
     The file is one JSON object per line: a header line first, then
-    one post per line. Appending keeps a long-running archive in a
-    single file an operator can copy, share, or hand to an archive
-    volunteer. Only posts that verify are written.
+    one document per line. Appending keeps a long-running archive in
+    a single file an operator can copy, share, or hand to an archive
+    volunteer. Only items that verify are written.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,23 +239,20 @@ def write_archive(posts: list["Post"], path: str | Path,
             fh.write(json.dumps(
                 {"archive": ARCHIVE_FORMAT, "created_at": now},
                 sort_keys=True) + "\n")
-        for post in posts:
-            if not post.verify():
+        for item in items:
+            if not item.verify():
                 continue
-            fh.write(post.to_json() + "\n")
+            fh.write(item.to_json() + "\n")
             written += 1
     return written
 
 
-def read_archive(path: str | Path) -> list["Post"]:
-    """Read the verified posts from an archive file.
+def _archive_documents(path: str | Path):
+    """Yield the JSON objects in an archive file, skipping junk lines.
 
-    Lines that are malformed, unverified, or not posts are skipped —
-    an archive is untrusted input, just like a peer's gossip.
+    An archive is untrusted input, just like a peer's gossip:
+    malformed lines and non-objects never reach the parsers.
     """
-    from .post import Post
-
-    posts: list[Post] = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
@@ -259,7 +261,21 @@ def read_archive(path: str | Path) -> list["Post"]:
             data = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(data, dict) or "cid" not in data:
+        if isinstance(data, dict) and "cid" in data:
+            yield data
+
+
+def read_archive(path: str | Path) -> list["Post"]:
+    """Read the verified plain posts from an archive file.
+
+    Envelope lines, malformed lines, and unverified posts are
+    skipped — an archive is untrusted input, just like gossip.
+    """
+    from .post import Post
+
+    posts: list[Post] = []
+    for data in _archive_documents(path):
+        if str(data.get("cid", "")).startswith("cs1-enc-"):
             continue
         try:
             post = Post.from_dict(data)
@@ -270,11 +286,35 @@ def read_archive(path: str | Path) -> list["Post"]:
     return posts
 
 
+def read_archive_envelopes(path: str | Path) -> list:
+    """Read the verified encrypted envelopes from an archive file.
+
+    Plain-post lines, malformed lines, and unverified envelopes
+    are skipped. What comes back is ciphertext with its public
+    teaser — an archive never contains a decryption key.
+    """
+    from .encrypted import EncryptedPost
+
+    envelopes = []
+    for data in _archive_documents(path):
+        if not str(data.get("cid", "")).startswith("cs1-enc-"):
+            continue
+        try:
+            envelope = EncryptedPost.from_dict(data)
+        except (ValueError, KeyError, TypeError):
+            continue
+        if envelope.verify():
+            envelopes.append(envelope)
+    return envelopes
+
+
 def restore_archive(store: "ContentStore", path: str | Path) -> int:
-    """Re-import an archive's verified posts into a store.
+    """Re-import an archive's verified plain posts into a store.
 
     Returns the number of posts newly stored. Posts already held are
     a no-op (content addressing); unverified lines never enter.
+    Envelopes in the same file are not this function's business —
+    a node restores both kinds with ``VolunteerNode.restore_archive``.
 
     Restoring is an explicit operator action, so it lifts the pruned
     memory for the posts it brings back — that is how an archive

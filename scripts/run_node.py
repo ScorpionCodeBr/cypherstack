@@ -92,7 +92,7 @@ def main() -> int:
     parser.add_argument("--pin-author", action="append", default=[],
                         help="pruning: never prune posts or envelopes by this author public key (repeatable)")
     parser.add_argument("--archive-dir", default=None,
-                        help="pruning: write pruned plain posts to a JSON-lines archive in this directory before deleting them (envelopes are pruned without an archive)")
+                        help="pruning: write pruned posts and encrypted envelopes (ciphertext only) to a JSON-lines archive in this directory before deleting them")
     parser.add_argument("--delete-cid", action="append", default=[],
                         help="local deletion: delete this content ID from this node and refuse it from now on, across restarts and gossip — a post CID (cs1-...), an encrypted-envelope CID (cs1-enc-...), or a tip-profile TID (cs1-tip-...) (repeatable; this node only, never network-wide)")
     parser.add_argument("--undelete-cid", action="append", default=[],
