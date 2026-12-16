@@ -266,3 +266,63 @@ def test_info_reports_policy_and_count_not_times(tmp_path, author):
         assert "50000" not in raw
     finally:
         node.stop()
+
+
+# ---------------------------------------------------------------------------
+# Reader side (Feed + TypeScript frontend)
+# ---------------------------------------------------------------------------
+
+def test_feed_future_dated_post_orders_by_receipt_not_claim(author):
+    from cypherstack.feed import Feed
+    feed = Feed()
+    future = _post(author, "Future", created_at=100_000)
+    honest = _post(author, "Honest", created_at=60_000)
+    assert feed.ingest(future, now=50_000)
+    assert feed.ingest(honest, now=60_000)
+    # The claim (100_000) would pin Future first on the reader's
+    # screen; the reader's own receipt record does not.
+    assert [p.title for p in feed.entries(followed_only=False)] \
+        == ["Honest", "Future"]
+    assert feed.first_seen(future.cid) == 50_000
+    assert feed.effective_time(future) == 50_000
+    assert feed.effective_time(honest) == 60_000
+
+
+def test_feed_honest_old_post_keeps_claim_and_reingest_never_refreshes(
+        author):
+    from cypherstack.feed import Feed
+    feed = Feed()
+    old = _post(author, "Old", created_at=10_000)
+    newer = _post(author, "Newer", created_at=20_000)
+    assert feed.ingest_many([newer, old], now=90_000) == 2
+    assert [p.title for p in feed.entries(followed_only=False)] \
+        == ["Newer", "Old"]
+    # Re-fetching a held post is not a new first sighting.
+    assert feed.ingest(old, now=99_000)
+    assert feed.first_seen(old.cid) == 90_000
+
+
+def test_reader_timekeeping_typescript_check():
+    """The frontend mirror: scripts/timekeeping_check.py in Node.
+
+    Skipped where node or the frontend toolchain is unavailable (the
+    record is a progressive enhancement — the reader still works
+    without it, ordering by the claim as before).
+    """
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    if shutil.which("node") is None:
+        pytest.skip("node is not on PATH")
+    if not (root / "frontend" / "node_modules" / ".bin" / "tsc").exists():
+        pytest.skip("frontend dependencies not installed (run `npm ci` in frontend/)")
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts" / "timekeeping_check.py")],
+        capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS: reader reliable time verified" in result.stdout
+    assert "[ok] future-dated post does not pin above earlier arrival" \
+        in result.stdout
+    assert "[ok] first sighting is never refreshed" in result.stdout

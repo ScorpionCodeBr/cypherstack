@@ -370,9 +370,14 @@
   open from open question 4: protocol-wide trustworthy time
   (transparency log) is a post-v1 option, not an undecided
   maintainer decision — different nodes order differently, the
-  claimed date is still displayed, the reader-side feed/frontend
-  and encrypted envelopes/tip profiles are not covered yet, and
-  there is no consensus time.
+  claimed date is still displayed, encrypted envelopes/tip
+  profiles are not covered yet, and there is no consensus time.
+  Reader side closed 2026-12-16: the Python `Feed` and the
+  TypeScript frontend keep their own local first-seen record and
+  order by effective time (frontend record in localStorage, capped
+  at 1,000 sightings; offline-cache eviction uses it too), 3 more
+  tests in `tests/test_reliable_time.py` (19 total), see
+  `docs/RELIABLE_TIME.md`.
 
 ## Principles that do not change
 

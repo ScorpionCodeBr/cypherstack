@@ -68,8 +68,23 @@ export function isValidPost(value: unknown): value is Post {
 }
 
 /** Newest first. Does not mutate the input. */
-export function sortNewestFirst(posts: Post[]): Post[] {
-  return [...posts].sort((a, b) => b.created_at - a.created_at)
+export function sortNewestFirst(
+  posts: Post[],
+  firstSeen?: Record<string, number>,
+): Post[] {
+  // Effective time mirrors lib/timekeeping.ts; kept inline so this
+  // module stays dependency-free for its Node harness.
+  const effective = (post: Post): number => {
+    const seen = firstSeen?.[post.cid]
+    return typeof seen === 'number' && Number.isSafeInteger(seen) && seen > 0
+      ? Math.min(post.created_at, seen)
+      : post.created_at
+  }
+  return [...posts].sort(
+    (a, b) =>
+      effective(b) - effective(a) ||
+      (a.cid < b.cid ? 1 : a.cid > b.cid ? -1 : 0),
+  )
 }
 
 /**
@@ -77,8 +92,11 @@ export function sortNewestFirst(posts: Post[]): Post[] {
  * the oldest first. A single post larger than the byte budget is
  * dropped too — one giant post must not evict the whole cache.
  */
-export function trimForCache(posts: Post[]): Post[] {
-  const sorted = sortNewestFirst(posts).slice(0, MAX_CACHED_POSTS)
+export function trimForCache(
+  posts: Post[],
+  firstSeen?: Record<string, number>,
+): Post[] {
+  const sorted = sortNewestFirst(posts, firstSeen).slice(0, MAX_CACHED_POSTS)
   while (sorted.length > 0 && JSON.stringify(sorted).length > MAX_CACHE_BYTES) {
     sorted.pop()
   }
@@ -91,20 +109,28 @@ export function trimForCache(posts: Post[]): Post[] {
  * survives (a node may have pruned it, but the reader already has
  * it). Result is newest-first and within cache bounds.
  */
-export function mergePosts(cached: Post[], fresh: Post[]): Post[] {
+export function mergePosts(
+  cached: Post[],
+  fresh: Post[],
+  firstSeen?: Record<string, number>,
+): Post[] {
   const byCid = new Map<string, Post>()
   for (const post of cached) byCid.set(post.cid, post)
   for (const post of fresh) byCid.set(post.cid, post)
-  return trimForCache([...byCid.values()])
+  return trimForCache([...byCid.values()], firstSeen)
 }
 
 /** Save posts to the cache. Returns false (never throws) on failure. */
-export function saveCachedPosts(storage: StorageLike, posts: Post[]): boolean {
+export function saveCachedPosts(
+  storage: StorageLike,
+  posts: Post[],
+  firstSeen?: Record<string, number>,
+): boolean {
   try {
     const payload = JSON.stringify({
       version: CACHE_VERSION,
       savedAt: Date.now(),
-      posts: trimForCache(posts),
+      posts: trimForCache(posts, firstSeen),
     })
     storage.setItem(OFFLINE_CACHE_KEY, payload)
     return true
@@ -118,7 +144,10 @@ export function saveCachedPosts(storage: StorageLike, posts: Post[]): boolean {
  * written by an older format, or it holds no valid post. A corrupt
  * entry is deleted so a bad cache cannot poison every later load.
  */
-export function loadCachedPosts(storage: StorageLike): CachedPosts | null {
+export function loadCachedPosts(
+  storage: StorageLike,
+  firstSeen?: Record<string, number>,
+): CachedPosts | null {
   let raw: string | null
   try {
     raw = storage.getItem(OFFLINE_CACHE_KEY)
@@ -143,7 +172,7 @@ export function loadCachedPosts(storage: StorageLike): CachedPosts | null {
   }
   const posts = parsed.posts.filter(isValidPost)
   if (posts.length === 0) return null
-  return { posts: sortNewestFirst(posts), savedAt: parsed.savedAt }
+  return { posts: sortNewestFirst(posts, firstSeen), savedAt: parsed.savedAt }
 }
 
 /** Delete the cache (e.g. when the reader wants a clean slate). */

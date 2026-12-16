@@ -103,12 +103,19 @@ metadata does not belong inside it.
 - **Archive restore and hand-copying reset `first_seen`** to the
   restore/load time (conservative for pruning, lossy for ordering history).
   Receipt history does not travel with an archive.
-- **The reader side is not covered yet.** The Python `Feed` class
-  and the TypeScript frontend still order fetched posts by claimed
-  `created_at`; they have no receipt record of their own. Node-side
-  listings order by effective time, but a reader re-sorting by the
-  claim re-opens the pinning gap on their own screen. Giving
-  readers a local first-seen record is a follow-up.
+- **The reader side keeps its own record** (implemented
+  2026-12-16, closing the recorded follow-up): the Python `Feed`
+  class records reader-observed receipt on first ingest and orders
+  `entries()` by effective time, and the TypeScript frontend keeps
+  the same record in localStorage (`frontend/src/lib/timekeeping.ts`,
+  `cypherstack.first_seen`, at most 1,000 sightings, oldest dropped
+  first; corrupt records reset empty instead of breaking the
+  reader), ordering the feed and the offline cache's eviction by
+  effective time. It is the same local policy: two readers who
+  first saw a post on different days order it differently, clearing
+  site data resets the record (posts re-stamp at next sighting),
+  search-result tie-breaking still uses the claim, and the record
+  is never sent anywhere.
 - **Encrypted envelopes and tip profiles are not covered.** They
   still order and age by their author-asserted timestamps, the same
   recorded gap as local deletion and revocation follow-ups.
@@ -125,7 +132,7 @@ metadata does not belong inside it.
 
 ## Tests
 
-`tests/test_reliable_time.py` (16 tests) pins the mechanism with
+`tests/test_reliable_time.py` (19 tests) pins the mechanism with
 injected receipt times (no sleeps): future-dated posts order by
 receipt, honest old posts keep their dates, ties break stably by
 CID across restarts, backdated posts are not age-pruned on receipt
@@ -134,4 +141,9 @@ pruned at receipt + `max_age`, the record persists and is never
 refreshed by re-put, pre-existing posts get load-time stamps that
 do not slide, a corrupt record resets conservatively instead of
 bricking the node, denied/pruned records are removed, and `/info`
-shows the policy and a count without per-post times.
+shows the policy and a count without per-post times. The reader
+tests pin the same ordering on the `Feed` class and drive
+`scripts/timekeeping_check.py`, which compiles the real TypeScript
+module and runs `scripts/timekeeping_harness.mjs` in Node (future
+claim cannot pin, sightings never refreshed, cap, corrupt and
+failing storage).

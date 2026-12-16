@@ -5,7 +5,14 @@ reader's node holds:
 
 - *Follow* a publication by its author's public key. Following is a
   local list — no server is told, no subscription is registered anywhere.
-- Entries are ordered newest first.
+- Entries are ordered newest first by *effective time*,
+  ``min(created_at, first_seen)`` — the same local reliable-time
+  rule nodes use (``docs/RELIABLE_TIME.md``). The feed records when
+  this reader first ingested each post, so a future-dated post
+  cannot pin itself above posts the reader actually received
+  earlier, while an honest old post keeps its claimed date. The
+  record is local to this reader, never sent anywhere, and never
+  refreshed by re-ingesting a post already held.
 - *Moderation is client-side only.* There is no global takedown switch
   in CypherStack, so filtering happens where it belongs: in the reader's
   hands. A reader can block an author (by public key) or hide posts
@@ -19,7 +26,10 @@ frontend uses the same rules in TypeScript.
 
 from __future__ import annotations
 
+import time
+
 from .post import Post, normalize_author_hex
+from .timekeeping import effective_time as _effective_time
 
 
 class Feed:
@@ -30,6 +40,9 @@ class Feed:
         self.blocked_authors: set[str] = set()
         self.blocked_keywords: set[str] = set()  # matched case-insensitively
         self._posts: dict[str, Post] = {}
+        # Reader-observed receipt time per CID (reliable time, local
+        # half): set on first ingest, never refreshed.
+        self._first_seen: dict[str, int] = {}
 
     # -- subscriptions (local only) -----------------------------------------
     # Author keys are normalised on the way in (F9): following or
@@ -66,15 +79,33 @@ class Feed:
             self.blocked_keywords.add(keyword.strip().lower())
 
     # -- ingestion ------------------------------------------------------------
-    def ingest(self, post: Post) -> bool:
-        """Add a verified post to the local pool. Unverified posts refused."""
+    def ingest(self, post: Post, now: int | None = None) -> bool:
+        """Add a verified post to the local pool. Unverified posts refused.
+
+        ``now`` is the reader-observed receipt time recorded as the
+        post's ``first_seen`` on first ingest (default: wall clock);
+        re-ingesting a held post never refreshes it.
+        """
         if not post.verify():
             return False
+        if post.cid not in self._posts:
+            self._first_seen[post.cid] = \
+                int(time.time()) if now is None else int(now)
         self._posts[post.cid] = post
         return True
 
-    def ingest_many(self, posts: list[Post]) -> int:
-        return sum(1 for p in posts if self.ingest(p))
+    def ingest_many(self, posts: list[Post],
+                    now: int | None = None) -> int:
+        return sum(1 for p in posts if self.ingest(p, now=now))
+
+    def first_seen(self, cid: str) -> int | None:
+        """When this reader first ingested ``cid``, or None."""
+        return self._first_seen.get(cid)
+
+    def effective_time(self, post: Post) -> int:
+        """Ordering time: ``min(created_at, first_seen)``."""
+        return _effective_time(post.created_at,
+                               self._first_seen.get(post.cid))
 
     # -- reading ---------------------------------------------------------------
     def _visible(self, post: Post) -> bool:
@@ -93,4 +124,7 @@ class Feed:
         if followed_only:
             posts = [p for p in posts
                      if normalize_author_hex(p.author) in self.follows]
-        return sorted(posts, key=lambda p: (p.created_at, p.cid), reverse=True)
+        return sorted(
+            posts,
+            key=lambda p: (self.effective_time(p), p.cid),
+            reverse=True)

@@ -14,6 +14,13 @@ import { defaultNodeUrl, NodeClient } from './lib/api'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
 import { loadCachedPosts, saveCachedPosts } from './lib/offline'
+import {
+  loadFirstSeen,
+  observePosts,
+  saveFirstSeen,
+  sortByEffectiveTime,
+  type FirstSeenRecord,
+} from './lib/timekeeping'
 import { searchPosts } from './lib/search'
 import {
   createEncryptedPost,
@@ -75,7 +82,16 @@ export default function App() {
   // Start from the offline cache, so already-fetched posts are readable
   // immediately — even before the node answers, and even with no
   // connection at all. The node refresh replaces them when it can.
-  const [posts, setPosts] = useState<Post[]>(() => loadCachedPosts(localStorage)?.posts ?? [])
+  // Reader-side reliable time: when this browser first saw each post.
+  // Ordering uses min(created_at, first_seen), so a future-dated post
+  // cannot pin itself above earlier arrivals on this screen either
+  // (docs/RELIABLE_TIME.md). Local only, never sent anywhere.
+  const [firstSeen, setFirstSeen] = useState<FirstSeenRecord>(() =>
+    loadFirstSeen(localStorage),
+  )
+  const [posts, setPosts] = useState<Post[]>(
+    () => loadCachedPosts(localStorage, loadFirstSeen(localStorage))?.posts ?? [],
+  )
   const [verified, setVerified] = useState<Map<string, boolean>>(new Map())
   // Encrypted envelopes (v0.4): signed, content-addressed, bodies
   // readable only by key-holders. They are fetched from the node like
@@ -129,12 +145,28 @@ export default function App() {
   // Identity import state
   const [importKey, setImportKey] = useState('')
 
+  // Stamp first sightings (never refreshed), persist the record, and
+  // order by effective time. Returns the ordered posts.
+  const applyPosts = useCallback(
+    (incoming: Post[]): Post[] => {
+      const record = observePosts(firstSeen, incoming)
+      if (record !== firstSeen) {
+        setFirstSeen(record)
+        saveFirstSeen(localStorage, record)
+      }
+      const ordered = sortByEffectiveTime(incoming, record)
+      setPosts(ordered)
+      return ordered
+    },
+    [firstSeen],
+  )
+
   const loadPosts = useCallback(async () => {
     const client = new NodeClient(nodeUrl)
     try {
       const fetched = await client.fetchAllPosts()
-      setPosts(fetched)
-      saveCachedPosts(localStorage, fetched)
+      const ordered = applyPosts(fetched)
+      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, fetched))
       // Encrypted envelopes ride along, verified like posts. They are
       // not cached offline: a locked post needs the node, and a
       // decrypted body must never be written to disk by the reader.
@@ -145,19 +177,19 @@ export default function App() {
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts are
       // still signature-verified before display, like fresh ones.
-      const cached = loadCachedPosts(localStorage)
+      const cached = loadCachedPosts(localStorage, firstSeen)
       if (cached) {
-        setPosts(cached.posts)
+        applyPosts(cached.posts)
         setNodeStatus(
           `offline — showing ${cached.posts.length} cached post(s) from ${formatDate(cached.savedAt / 1000)}`,
         )
       } else {
         const demo = await buildDemoPosts()
-        setPosts(demo)
+        applyPosts(demo)
         setNodeStatus('no node reachable — showing demo posts (run a volunteer node to go live)')
       }
     }
-  }, [nodeUrl])
+  }, [nodeUrl, applyPosts, firstSeen])
 
   useEffect(() => {
     void loadPosts()
@@ -344,11 +376,10 @@ export default function App() {
       )
       const client = new NodeClient(nodeUrl)
       const ok = await client.publish(post).catch(() => false)
-      const next = [post, ...posts]
-      setPosts(next)
+      const next = applyPosts([post, ...posts])
       // Your own post joins the offline cache too, so it stays readable
       // here even if the node never answers.
-      saveCachedPosts(localStorage, next)
+      saveCachedPosts(localStorage, next, observePosts(firstSeen, next))
       setVerified((prev) => new Map(prev).set(post.cid, true))
       setTitle('')
       setBody('')
