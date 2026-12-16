@@ -3570,6 +3570,55 @@ def test_credential_tokens_refuse_by_content(tmp_path: Path) -> None:
         assert token not in str(exc.value)
 
 
+def test_credentials_in_large_files_refuse_by_content(
+    tmp_path: Path,
+) -> None:
+    """Credentials refuse in large files too, not only small ones.
+
+    Regression guard for the gated credential search: above a
+    size threshold the content scan tries each pattern
+    alternative only where its derived gate literal occurs (or,
+    for the generic token shapes, inside runs of token
+    characters), instead of searching the whole pattern at every
+    byte. That must refuse exactly what the full pattern refuses
+    — prefixed tokens, tokens whose optional infix is absent,
+    generic dotted/colon shapes with no distinctive prefix, and
+    the case-insensitive password/authorization forms — while a
+    large innocent file still ships. Tokens are built by
+    concatenation so this shipped test file does not itself
+    carry one.
+    """
+    _fake_tree(tmp_path)
+    notes = tmp_path / "docs" / "notes.md"
+    filler = "lorem ipsum dolor sit amet\n" * 800
+    assert len(filler) > 8192
+    notes.write_text(filler + "ghp_" + "short\n")
+    build_manifest(tmp_path, "9.9.9", 0)
+
+    for token in (
+        "ghp_" + "A" * 36,
+        "sk-" + "A" * 32,
+        "sgp_" + "a" * 40,
+        "xoxe-" + "A" * 20,
+        "A" * 6 + "." + "B" * 6 + ":" + "C" * 20,
+        "a" * 24 + ":" + "b" * 64,
+        "A" * 24 + "." + "B" * 6 + "." + "C" * 27,
+        "ab:cd." + "a1" * 12,
+        ";PASS" + "WORD=hunter2x",
+        "AUTHORIZATION: Bearer " + "A" * 24,
+        "postgres://user:" + "pass@host/db",
+        "-----BEGIN " + "PRIVATE KEY-----",
+        "12345678:AA" + "A" * 33,
+        "AKIA" + "A" * 16,
+    ):
+        notes.write_text(filler + token + "\n")
+        with pytest.raises(
+            ValueError, match="private-key/credential material"
+        ) as exc:
+            build_manifest(tmp_path, "9.9.9", 0)
+        assert token not in str(exc.value)
+
+
 def test_service_credentials_refuse_by_content(tmp_path: Path) -> None:
     """Bot/mail/AI/cloud credentials and passworded DB URLs refuse.
 

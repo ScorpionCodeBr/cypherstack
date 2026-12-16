@@ -224,6 +224,13 @@
   his behalf, and its absence does not block the independent review
   (reviewers use throwaway test keys). Step-by-step guide, including backup, verification,
   and lost/compromised-key procedures: `docs/INIT_KEY_CEREMONY.md`.
+  Hardened 2026-12-15: the credential content scan's pattern search
+  is gated per alternative (gate literals and run restrictions
+  derived from the pattern itself, exact by construction, full
+  pattern as fallback), cutting the scan of the largest shipped
+  files several-fold without weakening detection — the naive
+  search tried dozens of lookbehind-led alternatives at every
+  byte and made whole-tree verification take minutes.
 - [x] A public, volunteer-run status page showing network health
   (copies per post, node count) — computed from public gossip, never
   from tracking readers.

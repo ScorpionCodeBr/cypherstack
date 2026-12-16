@@ -1855,6 +1855,653 @@ _PRIVATE_KEY_BLOCK_RE = re.compile(
 )
 
 
+# Searching the pattern above naively is the scan's dominant cost:
+# dozens of alternatives, most opening with a lookbehind, are tried
+# at every byte position, so one search of the minified frontend
+# bundle or the logo takes seconds and a whole-tree release cut
+# minutes. The search below therefore derives, from the pattern
+# itself, a gate for each alternative: a set of literal strings of
+# which a match must contain at least one, at a known offset range
+# from the match start (a token prefix, a header fragment, the
+# ``password`` of a connection string). Occurrences of the gate
+# literals are found with ``bytes.find`` and the alternative is
+# tried only at the match starts those occurrences allow, so the
+# result is exactly the full pattern's result — every real match
+# contains its gate literal and is tried at its own start — at a
+# fraction of the cost. Alternatives with no usable literal (the
+# generic token shapes) are searched only inside runs of the
+# characters a match can consist of, long enough to hold one, with
+# one context character either side for their lookarounds; that is
+# exact too, provided every lookaround's characters are a subset
+# of the run characters, which the derivation checks. If the
+# derivation cannot be made (an unfamiliar Python ``re`` internals
+# shape, a pattern shape it does not understand), the search falls
+# back to the full pattern: slower, never weaker. Adding a token
+# format above needs no gate bookkeeping — its gate is derived —
+# and a format the derivation cannot gate is simply searched in
+# full, as before.
+def _split_top_level_alternatives(pattern: bytes) -> list[bytes]:
+    parts = []
+    depth = 0
+    in_class = False
+    escaped = False
+    start = 0
+    for index, char in enumerate(pattern):
+        if escaped:
+            escaped = False
+        elif char == 0x5C:  # backslash
+            escaped = True
+        elif in_class:
+            if char == 0x5D:  # ]
+                in_class = False
+        elif char == 0x5B:  # [
+            in_class = True
+        elif char == 0x28:  # (
+            depth += 1
+        elif char == 0x29:  # )
+            depth -= 1
+        elif char == 0x7C and depth == 0:  # |
+            parts.append(pattern[start:index])
+            start = index + 1
+    parts.append(pattern[start:])
+    return parts
+
+
+def _build_credential_alternatives():
+    """Per-alternative (regex, gate, run regex) for the gated search.
+
+    ``gate`` is ``(literals, case_insensitive, anchored)`` where
+    ``literals`` holds ``(literal, min_offset, max_offset)`` — a
+    match contains at least one literal starting between those
+    offsets from the match start — or ``None`` when no gate could
+    be derived. Returns ``None`` altogether when the derivation is
+    unavailable, and the caller searches the full pattern instead.
+    """
+    try:
+        from re import _parser as parser
+    except ImportError:  # pragma: no cover - Python 3.10
+        try:
+            import sre_parse as parser
+        except ImportError:
+            return None
+    maxrepeat = parser.MAXREPEAT
+
+    def elem_minmax(op, av, ci=False):
+        if op in (parser.LITERAL, parser.IN):
+            return (1, 1)
+        if op == parser.SUBPATTERN:
+            return seq_minmax(av[3], ci or bool(av[1] & re.IGNORECASE))
+        if op == parser.BRANCH:
+            spans = [seq_minmax(branch, ci) for branch in av[1]]
+            return (
+                min(span[0] for span in spans),
+                max(span[1] for span in spans),
+            )
+        if op in (parser.MAX_REPEAT, parser.MIN_REPEAT):
+            low, high, inner = av
+            inner_low, inner_high = seq_minmax(inner, ci)
+            return (
+                low * inner_low,
+                maxrepeat
+                if high == maxrepeat and inner_high > 0
+                else high * inner_high,
+            )
+        if op in (parser.ASSERT, parser.ASSERT_NOT):
+            return (0, 0)
+        return (0, maxrepeat)
+
+    def seq_minmax(seq, ci=False):
+        low = high = 0
+        for op, av in seq:
+            elem_low, elem_high = elem_minmax(op, av, ci)
+            low += elem_low
+            high = (
+                maxrepeat
+                if maxrepeat in (high, elem_high)
+                else high + elem_high
+            )
+        return (low, high)
+
+    def class_chars(av):
+        chars = set()
+        for op, arg in av:
+            if op == parser.LITERAL:
+                chars.add(arg)
+            elif op == parser.RANGE:
+                if arg[1] - arg[0] > 64:
+                    return None
+                chars.update(range(arg[0], arg[1] + 1))
+            else:
+                return None
+        return chars
+
+    def exact_options_seq(seq, ci=False):
+        """The exact strings ``seq`` can match, or ``None``.
+
+        Bounded: at most 128 options of at most 40 bytes, and only
+        from literals, small classes, branches and short repeats —
+        the shape of a token prefix. Under a case-insensitive flag
+        the options are lowercased and the gate is checked against
+        a lowercased copy of the data.
+        """
+        options = {b""}
+        for op, av in seq:
+            elem = exact_options(op, av, ci)
+            if elem is None:
+                return None
+            options = {head + tail for head in options for tail in elem}
+            if len(options) > 128 or any(
+                len(option) > 40 for option in options
+            ):
+                return None
+        return options
+
+    def exact_options(op, av, ci=False):
+        if op == parser.LITERAL:
+            char = av + 32 if ci and 65 <= av <= 90 else av
+            return {bytes([char])}
+        if op == parser.IN:
+            chars = class_chars(av)
+            if chars is None or len(chars) > 8:
+                return None
+            if ci:
+                chars = {
+                    char + 32 if 65 <= char <= 90 else char
+                    for char in chars
+                }
+            return {bytes([char]) for char in chars}
+        if op == parser.SUBPATTERN:
+            if av[1] & re.IGNORECASE and not ci:
+                # A case-insensitive island inside a sensitive
+                # sequence: its gate is derived separately, with
+                # its own flag, not folded into an exact window.
+                return None
+            return exact_options_seq(
+                av[3], ci or bool(av[1] & re.IGNORECASE)
+            )
+        if op == parser.BRANCH:
+            options = set()
+            for branch in av[1]:
+                branch_options = exact_options_seq(branch, ci)
+                if branch_options is None:
+                    return None
+                options |= branch_options
+                if len(options) > 128:
+                    return None
+            return options
+        if op in (parser.MAX_REPEAT, parser.MIN_REPEAT):
+            low, high, inner = av
+            if low == 0 and high == 1:
+                inner_options = exact_options_seq(inner, ci)
+                return (
+                    None
+                    if inner_options is None
+                    else inner_options | {b""}
+                )
+            if low == high and low <= 4:
+                inner_options = exact_options_seq(inner, ci)
+                if inner_options is None:
+                    return None
+                options = {b""}
+                for _ in range(low):
+                    options = {
+                        head + tail
+                        for head in options
+                        for tail in inner_options
+                    }
+                    if len(options) > 128:
+                        return None
+                return options
+            return None
+        if op in (parser.ASSERT, parser.ASSERT_NOT):
+            return {b""}
+        return None
+
+    def seq_candidates(seq, ci=False):
+        """Gate candidates for a sequence.
+
+        Each candidate is ``(literals, case_insensitive)`` with
+        ``literals`` a tuple of ``(literal, min_offset,
+        max_offset)``: a match of the sequence contains at least
+        one of the literals starting in that offset range.
+        """
+        candidates = []
+        prefixes = []
+        low = high = 0
+        for op, av in seq:
+            prefixes.append((low, high))
+            elem_low, elem_high = elem_minmax(op, av, ci)
+            low += elem_low
+            high = (
+                maxrepeat
+                if maxrepeat in (high, elem_high)
+                else high + elem_high
+            )
+        # Windows of consecutive exact elements: the window's text
+        # is one of its exact options, at the window's offset.
+        for start in range(len(seq)):
+            options = {b""}
+            for end in range(start, len(seq)):
+                elem = exact_options(seq[end][0], seq[end][1], ci)
+                if elem is None:
+                    break
+                options = {
+                    head + tail for head in options for tail in elem
+                }
+                if len(options) > 128 or any(
+                    len(option) > 40 for option in options
+                ):
+                    break
+                if all(options) and min(
+                    len(option) for option in options
+                ) >= 2:
+                    candidates.append(
+                        (
+                            tuple(
+                                sorted(
+                                    (
+                                        option,
+                                        prefixes[start][0],
+                                        prefixes[start][1],
+                                    )
+                                    for option in options
+                                )
+                            ),
+                            ci,
+                        )
+                    )
+        # Candidates from a single element: a branch contributes
+        # the union of its branches' gates, a subpattern or a
+        # repeat's first iteration its inner gate, each shifted by
+        # the length of what precedes the element.
+        for (op, av), (prefix_low, prefix_high) in zip(seq, prefixes):
+
+            def shifted(literals):
+                return tuple(
+                    sorted(
+                        (
+                            literal,
+                            prefix_low + offset_low,
+                            maxrepeat
+                            if maxrepeat in (prefix_high, offset_high)
+                            else prefix_high + offset_high,
+                        )
+                        for literal, offset_low, offset_high in literals
+                    )
+                )
+
+            if op == parser.BRANCH:
+                parts = []
+                for branch in av[1]:
+                    branch_candidates = seq_candidates(branch, ci)
+                    if not branch_candidates:
+                        parts = None
+                        break
+                    parts.append(pick_candidate(branch_candidates))
+                if parts and len({part_ci for _l, part_ci in parts}) == 1:
+                    candidates.append(
+                        (
+                            shifted(
+                                [
+                                    literal
+                                    for part, _ci in parts
+                                    for literal in part
+                                ]
+                            ),
+                            parts[0][1],
+                        )
+                    )
+            elif op == parser.SUBPATTERN:
+                inner_ci = ci or bool(av[1] & re.IGNORECASE)
+                for literals, cand_ci in seq_candidates(av[3], inner_ci):
+                    candidates.append((shifted(literals), cand_ci))
+            elif op in (parser.MAX_REPEAT, parser.MIN_REPEAT) and av[0] >= 1:
+                for literals, cand_ci in seq_candidates(av[2], ci):
+                    candidates.append((shifted(literals), cand_ci))
+        return candidates
+
+    def pick_candidate(candidates):
+        def score(candidate):
+            literals, _ci = candidate
+            shortest = min(len(literal) for literal, _l, _h in literals)
+            span = max(high - low for _lit, low, high in literals)
+            anchored = (
+                all(high != maxrepeat for _lit, _l, high in literals)
+                and span <= 64
+            )
+            return (
+                anchored and shortest >= 3,
+                shortest,
+                anchored,
+                -span if span != maxrepeat else -(10**9),
+                -len(literals),
+            )
+
+        return max(candidates, key=score)
+
+    def charset_minlen(seq, ci=False):
+        """(characters a match can consist of, minimum length).
+
+        ``None`` when some consumed element is unbounded (a negated
+        class, a category): no run restriction is then possible.
+        Lookarounds consume nothing and contribute no characters;
+        their own character sets are checked separately.
+        """
+        charset = set()
+        minlen = 0
+        for op, av in seq:
+            elem = elem_charset(op, av, ci)
+            if elem is None:
+                return None
+            charset |= elem[0]
+            minlen += elem[1]
+        return (charset, minlen)
+
+    def elem_charset(op, av, ci=False):
+        if op == parser.LITERAL:
+            chars = {av}
+            if ci and (65 <= av <= 90 or 97 <= av <= 122):
+                chars.add(av ^ 32)
+            return (chars, 1)
+        if op == parser.IN:
+            chars = class_chars(av)
+            if chars is None:
+                return None
+            if ci:
+                chars |= {
+                    char ^ 32
+                    for char in list(chars)
+                    if 65 <= char <= 90 or 97 <= char <= 122
+                }
+            return (chars, 1)
+        if op == parser.SUBPATTERN:
+            return charset_minlen(
+                av[3], ci or bool(av[1] & re.IGNORECASE)
+            )
+        if op == parser.BRANCH:
+            charset = set()
+            minlen = None
+            for branch in av[1]:
+                branch_charset = charset_minlen(branch, ci)
+                if branch_charset is None:
+                    return None
+                charset |= branch_charset[0]
+                minlen = (
+                    branch_charset[1]
+                    if minlen is None
+                    else min(minlen, branch_charset[1])
+                )
+            return (charset, minlen)
+        if op in (parser.MAX_REPEAT, parser.MIN_REPEAT):
+            inner = charset_minlen(av[2], ci)
+            if inner is None:
+                return None
+            return (inner[0], av[0] * inner[1])
+        if op in (parser.ASSERT, parser.ASSERT_NOT):
+            return (set(), 0)
+        return None
+
+    def assert_charsets(seq, ci=False):
+        """Character sets of every lookaround in ``seq``."""
+        found = []
+        for op, av in seq:
+            if op in (parser.ASSERT, parser.ASSERT_NOT):
+                inner = charset_minlen(av[1], ci)
+                if inner is None:
+                    return None
+                found.append(inner[0])
+            elif op == parser.SUBPATTERN:
+                nested = assert_charsets(
+                    av[3], ci or bool(av[1] & re.IGNORECASE)
+                )
+                if nested is None:
+                    return None
+                found.extend(nested)
+            elif op == parser.BRANCH:
+                for branch in av[1]:
+                    nested = assert_charsets(branch, ci)
+                    if nested is None:
+                        return None
+                    found.extend(nested)
+            elif op in (parser.MAX_REPEAT, parser.MIN_REPEAT):
+                nested = assert_charsets(av[2], ci)
+                if nested is None:
+                    return None
+                found.extend(nested)
+        return found
+
+    def run_regex(branch):
+        derived = charset_minlen(branch)
+        if derived is None:
+            return None
+        charset, minlen = derived
+        if minlen < 12 or not charset:
+            return None
+        lookarounds = assert_charsets(branch)
+        if lookarounds is None or any(
+            not chars <= charset for chars in lookarounds
+        ):
+            return None
+        class_body = b"".join(
+            re.escape(bytes([char])) for char in sorted(charset)
+        )
+        return re.compile(rb"[" + class_body + rb"]{%d,}" % minlen)
+
+    try:
+        parsed = parser.parse(_PRIVATE_KEY_BLOCK_RE.pattern)
+        if len(parsed) != 1 or parsed[0][0] != parser.BRANCH:
+            return None
+        branches = parsed[0][1][1]
+        parts = _split_top_level_alternatives(
+            _PRIVATE_KEY_BLOCK_RE.pattern
+        )
+        if len(parts) != len(branches):
+            return None
+        alternatives = []
+        for part, branch in zip(parts, branches):
+            candidates = seq_candidates(branch)
+            gate = None
+            if candidates:
+                literals, ci = pick_candidate(candidates)
+                anchored = all(
+                    high != maxrepeat and high - low <= 64
+                    for _lit, low, high in literals
+                )
+                gate = (literals, ci, anchored)
+            alternatives.append(
+                (re.compile(part), gate, run_regex(branch))
+            )
+        return tuple(alternatives)
+    except Exception:  # pragma: no cover - derivation is best-effort
+        return None
+
+
+_CREDENTIAL_ALTERNATIVES = _build_credential_alternatives()
+
+
+def _build_gate_trigram_index():
+    """Gate literals indexed by their first three bytes.
+
+    Checking every gate literal with ``bytes.find`` costs a scan
+    of the data per literal — hundreds of scans per search, and
+    the scan searches thousands of small decoded candidates. A
+    literal can only occur where its first trigram occurs, so the
+    search builds the data's trigram set once and only checks the
+    literals that set admits. Literals shorter than a trigram are
+    always checked. Case-insensitive literals are indexed by
+    their lowercased trigram and checked against a lowercased
+    copy, exactly as their gate requires.
+    """
+    if _CREDENTIAL_ALTERNATIVES is None:
+        return None
+    index: dict[tuple[int, int, int], list] = {}
+    always = []
+    for alt_index, (_regex, gate, _run) in enumerate(
+        _CREDENTIAL_ALTERNATIVES
+    ):
+        if gate is None:
+            continue
+        literals, case_insensitive, anchored = gate
+        for literal, offset_low, offset_high in literals:
+            entry = (
+                alt_index,
+                literal,
+                offset_low,
+                offset_high,
+                case_insensitive,
+                anchored,
+            )
+            if len(literal) < 3:
+                always.append(entry)
+            else:
+                key = (literal[0], literal[1], literal[2])
+                index.setdefault(key, []).append(entry)
+    return (index, tuple(always))
+
+
+_CREDENTIAL_GATE_INDEX = _build_gate_trigram_index()
+
+
+def _private_key_block_search_large(data: bytes) -> bool:
+    """The gated search for large inputs.
+
+    Same gates, checked with ``bytes.find`` per literal: building
+    a trigram set of a megabyte binary costs more than the finds
+    it saves, while for the thousands of small decoded candidates
+    the trigram index below is the cheaper check.
+    """
+    lowered = None
+    for regex, gate, run in _CREDENTIAL_ALTERNATIVES:
+        if gate is not None:
+            literals, case_insensitive, anchored = gate
+            haystack = data
+            if case_insensitive:
+                if lowered is None:
+                    lowered = data.lower()
+                haystack = lowered
+            if anchored:
+                tried = set()
+                for literal, offset_low, offset_high in literals:
+                    start = 0
+                    while True:
+                        found = haystack.find(literal, start)
+                        if found < 0:
+                            break
+                        start = found + 1
+                        for match_start in range(
+                            max(0, found - offset_high),
+                            found - offset_low + 1,
+                        ):
+                            if match_start in tried:
+                                continue
+                            tried.add(match_start)
+                            if regex.match(data, match_start):
+                                return True
+                continue
+            if not any(
+                literal in haystack for literal, _l, _h in literals
+            ):
+                continue
+        if run is not None:
+            for match in run.finditer(data):
+                window = data[
+                    max(0, match.start() - 1) : match.end() + 1
+                ]
+                if regex.search(window):
+                    return True
+        elif regex.search(data):
+            return True
+    return False
+
+def _private_key_block_search(data: bytes) -> bool:
+    """True if ``data`` matches ``_PRIVATE_KEY_BLOCK_RE``.
+
+    The gated search derived above, exact by construction; any
+    derivation failure takes the full pattern instead.
+    """
+    if _CREDENTIAL_ALTERNATIVES is None or len(data) < 3:
+        return _PRIVATE_KEY_BLOCK_RE.search(data) is not None
+    if len(data) >= 32768:
+        return _private_key_block_search_large(data)
+    index, always = _CREDENTIAL_GATE_INDEX
+    # Gate literals whose first trigram occurs in the data (the
+    # lowercased copy for the case-insensitive gates), plus the
+    # always-checked short literals, grouped by alternative.
+    candidates: dict[int, list] = {}
+    for entry in always:
+        candidates.setdefault(entry[0], []).append(entry)
+    trigrams = set(zip(data, data[1:], data[2:]))
+    for trigram in trigrams:
+        for entry in index.get(trigram, ()):
+            if not entry[4]:
+                candidates.setdefault(entry[0], []).append(entry)
+    lowered = data.lower()
+    if lowered != data:
+        trigrams = set(zip(lowered, lowered[1:], lowered[2:]))
+    for trigram in trigrams:
+        for entry in index.get(trigram, ()):
+            if entry[4]:
+                candidates.setdefault(entry[0], []).append(entry)
+    for alt_index, (regex, gate, run) in enumerate(
+        _CREDENTIAL_ALTERNATIVES
+    ):
+        if gate is not None:
+            entries = candidates.get(alt_index)
+            if not entries:
+                continue
+            _literals, _ci, anchored = gate
+            if anchored:
+                tried = set()
+                for (
+                    _alt,
+                    literal,
+                    offset_low,
+                    offset_high,
+                    case_insensitive,
+                    _anchored,
+                ) in entries:
+                    haystack = lowered if case_insensitive else data
+                    start = 0
+                    while True:
+                        found = haystack.find(literal, start)
+                        if found < 0:
+                            break
+                        start = found + 1
+                        for match_start in range(
+                            max(0, found - offset_high),
+                            found - offset_low + 1,
+                        ):
+                            if match_start in tried:
+                                continue
+                            tried.add(match_start)
+                            if regex.match(data, match_start):
+                                return True
+                continue
+            if not any(
+                literal
+                in (lowered if case_insensitive else data)
+                for (
+                    _alt,
+                    literal,
+                    _low,
+                    _high,
+                    case_insensitive,
+                    _anchored,
+                ) in entries
+            ):
+                continue
+        if run is not None:
+            for match in run.finditer(data):
+                window = data[
+                    max(0, match.start() - 1) : match.end() + 1
+                ]
+                if regex.search(window):
+                    return True
+        elif regex.search(data):
+            return True
+    return False
+
+
 # The same material base64- or hex-encoded refuses too. That is
 # how credentials routinely travel outside a password manager: a
 # container-orchestrator secret manifest or a CI secret dump carries every
@@ -3250,7 +3897,7 @@ def _separator_hex_candidates(window: bytes):
 
 
 def _decoded_carries_credential(data: bytes, depth: int) -> bool:
-    if _PRIVATE_KEY_BLOCK_RE.search(data):
+    if _private_key_block_search(data):
         return True
     # A base64 value that decodes to a Unicode-folded token (the
     # fullwidth form below) is one decode from raw the same way;
@@ -3297,7 +3944,7 @@ def _decoded_carries_credential(data: bytes, depth: int) -> bool:
     # escape-decoded view is searched the same way, so a base64
     # value that decodes to a percent-escaped token refuses.
     if any(
-        _PRIVATE_KEY_BLOCK_RE.search(view)
+        _private_key_block_search(view)
         or _unicode_folded_carries_credential(view, depth)
         or _rot13_carries_credential(view, depth + 1)
         or _rot47_carries_credential(view, depth + 1)
@@ -3402,7 +4049,7 @@ def _escape_carries_credential(
 ) -> bool:
     """True if an escape-decoded region carries a credential."""
     return any(
-        _PRIVATE_KEY_BLOCK_RE.search(view) is not None
+        _private_key_block_search(view)
         or _encoded_carries_credential(view, depth)
         # Percent-escaped UTF-8 of a fullwidth token decodes to
         # the folded form, one more mechanical step from raw.
@@ -3528,7 +4175,7 @@ def _unicode_folded_carries_credential(
     bounded by ``depth`` so nested encodings terminate.
     """
     for view in _unicode_folded_regions(window):
-        if _PRIVATE_KEY_BLOCK_RE.search(view):
+        if _private_key_block_search(view):
             return True
         # A fullwidth ROT13/ROT47/Atbash or
         # keyboard-shifted token folds to the substituted
@@ -3620,10 +4267,10 @@ def _reversed_carries_credential(
     view = window[::-1]
     if not _mostly_printable(view):
         return any(
-            _PRIVATE_KEY_BLOCK_RE.search(run)
+            _private_key_block_search(run)
             for run in _ROTATED_RUN_RE.findall(view)
         )
-    if _PRIVATE_KEY_BLOCK_RE.search(view):
+    if _private_key_block_search(view):
         return True
     if depth >= 2:
         return False
@@ -3667,10 +4314,10 @@ def _rotated_carries_credential(
         # rotated forms in binary were already not searched
         # (the mostly-printable gate below).
         return any(
-            _PRIVATE_KEY_BLOCK_RE.search(run)
+            _private_key_block_search(run)
             for run in _ROTATED_RUN_RE.findall(view)
         )
-    if _PRIVATE_KEY_BLOCK_RE.search(view):
+    if _private_key_block_search(view):
         return True
     if depth >= 2:
         return False
@@ -4078,7 +4725,7 @@ def _redact_escape_credentials(data: bytes) -> bytes:
         ):
             return run
         if any(
-            _PRIVATE_KEY_BLOCK_RE.search(view)
+            _private_key_block_search(view)
             or _encoded_carries_credential(view)
             for view in _escape_decoded_views(run)
         ):
@@ -4193,7 +4840,7 @@ def _window_carries_credential(window: bytes) -> bool:
 
 
 def _window_carries_credential_uncached(window: bytes) -> bool:
-    if _PRIVATE_KEY_BLOCK_RE.search(window):
+    if _private_key_block_search(window):
         return True
     if _encoded_carries_credential(window):
         return True
@@ -4216,7 +4863,7 @@ def _window_carries_credential_uncached(window: bytes) -> bool:
     return any(
         _PRINTABLE_RUN_RE.search(view)
         and (
-            _PRIVATE_KEY_BLOCK_RE.search(view)
+            _private_key_block_search(view)
             or _rot13_carries_credential(view)
             or _rot47_carries_credential(view)
             or _atbash_carries_credential(view)
@@ -4273,7 +4920,7 @@ def _path_carries_private_key_material(path: str) -> bool:
     """
     encoded = _path_bytes(path)
     return (
-        _PRIVATE_KEY_BLOCK_RE.search(encoded) is not None
+        _private_key_block_search(encoded)
         or _encoded_carries_credential(encoded)
         or _escape_carries_credential(encoded)
         or _unicode_folded_carries_credential(encoded)
