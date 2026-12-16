@@ -66,32 +66,44 @@ by node. Local callers can distinguish (`publish_status` returns
 
 The silent door cuts both ways: its response cannot tell the author
 "you are published" either. So no first-party publish path trusts
-it — the frontend reader and the Python helpers `publish_post()`,
-`publish_encrypted_post()` and `publish_tips()` in
-`cypherstack/node.py` all claim success only after reading the
-exact signed document back from the node (verified, same content
-ID and signature). An over-quota, operator-denied, pruned or
-superseded submission therefore reports `False`, and the author
-keeps their copy and can try another node, instead of believing a
-post, envelope, tip profile or tip retraction is live when the node
-silently dropped it. The revocation helper
-(`publish_revocation_statement`, and the frontend's
-`publishRevocation`) reads back too, for the opposite failure: an
-older node answers an exact replay `400` even though it holds and
-serves that statement, so trusting the POST alone told the author
-"no node accepted it" about a live revoke on a retry; the
-read-back is the whole verdict there, and a forged or superseded
-statement confirms nothing. The retract helpers
-(`publish_retract_statement`, and the frontend's
-`publishRetract`) read back as well: the retract door answers a
-refusal with `400`, but a node holding a stranger's pre-tombstone
-for content it has never seen answers the author's own tombstone
-`200` ("present" — one tombstone per CID) while holding only the
-stranger's, which retracts nothing. They claim success only when
-the node serves back a verified tombstone for the same CID signed
-by the same author. Confirmation proves only that this one node served the document
+the POST answer in either direction, for any kind — the frontend
+reader (`publish`, `publishEncrypted`, `publishTips`,
+`publishRevocation`, `publishRetract` in `frontend/src/lib/api.ts`)
+and the Python helpers (`publish_post()`,
+`publish_encrypted_post()`, `publish_tips()`,
+`publish_revocation_statement()`, `publish_retract_statement()`
+in `cypherstack/node.py`) all claim success only after reading
+the exact signed document back from the node (verified, same
+content ID and signature; for a retract, a verified tombstone
+for the same CID signed by the same author). An over-quota,
+operator-denied, pruned or superseded submission therefore
+reports failure, and the author keeps their copy and can try
+another node, instead of believing a post, envelope, tip profile
+or tip retraction is live when the node silently dropped it.
+The read-back runs whatever the POST answered, because the
+opposite failure is just as real: a POST whose answer was lost
+(timeout, connection drop after the node stored it) may still
+have landed, and an older or stricter node may answer non-`200`
+while already holding the exact document — an older node answers
+an exact revocation replay `400` even though it holds and serves
+that statement. Reporting "not published" then is a false
+negative: for a tip-profile retraction it tells the author their
+old, possibly compromised addresses are still served when the
+node already serves the retraction, and for an encrypted post it
+sends the author back to republish the draft into a fresh
+envelope and key. The read-back is the whole verdict: a forged,
+superseded or silently dropped document confirms nothing, and a
+lying node answering `200` while holding nothing confirms
+nothing either (the retract door makes that concrete: a node
+holding a stranger's pre-tombstone for content it has never seen
+answers the author's own tombstone `200`, "present", while
+holding only the stranger's, which retracts nothing).
+Confirmation proves only that this one node served the document
 back at that moment, never that it reached any other node or
-will keep serving it.
+will keep serving it. Pinned by `tests/test_publish_helpers.py`
+and, for the frontend paths, `scripts/publish_check.py` +
+`scripts/publish_harness.mjs` (23 assertions against a fake
+fetch).
 
 ## What this does not solve
 

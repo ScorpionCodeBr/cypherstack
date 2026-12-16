@@ -601,10 +601,25 @@
   same day, for the opposite failure — see the key revocation
   item above — and the retract helpers joined it too, because a
   stranger's pre-tombstone makes its door answer 200 without
-  holding the author's tombstone — see the deletion item above);
-  confirmation proves only that this node
+  holding the author's tombstone — see the deletion item above).
+  Extended again 2026-12-16 (post-v1.0 hardening) to the
+  opposite failure for posts, envelopes and tip profiles: both
+  publish paths read back only after a `200`, so a document that
+  landed before its POST answer was lost — or that an
+  older/stricter node answered non-`200` while already holding
+  it — was falsely reported "not published", for a tip-profile
+  retraction a safety-relevant false negative and for an
+  encrypted post an invitation to republish into a fresh
+  envelope and key. The read-back is now the whole verdict for
+  every kind in both paths (the frontend `publishTips` owns its
+  confirmation in `lib/api.ts` like `publishRevocation` /
+  `publishRetract`, returning the exact verified profile served
+  back, which is also the only profile the reader remembers);
+  a forged, superseded or silently dropped document still
+  confirms nothing. Confirmation proves only that this node
   served it back then, never network-wide reach; tests in
-  `tests/test_publish_helpers.py`.
+  `tests/test_publish_helpers.py`, frontend paths pinned by
+  `scripts/publish_check.py` (23 assertions).
 
 - [x] Reliable time, local half (adversarial-review open question 4
   — the author-asserted `created_at` controlled feed order and

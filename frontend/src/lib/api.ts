@@ -13,6 +13,8 @@
  *                   GET  /retracts      -> { cids: [...] } retracted CIDs
  *                   GET  /retract/<cid> -> a signed retract tombstone
  *                   POST /retract       -> publish a signed tombstone
+ *                   GET  /author/<hex>/tips -> a signed tip profile
+ *                   POST /tips          -> publish a signed tip profile
  *                   GET  /info          -> node metadata
  *
  * The frontend never sends an identity, a private key, or any
@@ -21,17 +23,26 @@
  * typed in by readers who hold it, locally.
  */
 
-import type { Post } from './crypto'
-import type { EncryptedPost } from './encrypted'
-import type { TipProfile } from './tips'
+// NOTE: the ".js" suffixes on the relative imports are deliberate,
+// like in lib/tips.ts: scripts/publish_check.py compiles this
+// module with tsc and runs it under plain Node ESM, where a
+// relative import without an extension does not resolve.
+// TypeScript maps "./crypto.js" back to crypto.ts, so the Vite
+// build is unaffected.
+import { verifyPost, type Post } from './crypto.js'
+import {
+  verifyEncryptedPost,
+  type EncryptedPost,
+} from './encrypted.js'
+import { verifyTipProfile, type TipProfile } from './tips.js'
 import {
   verifyRevocationStatement,
   type RevocationStatement,
-} from './revocation'
+} from './revocation.js'
 import {
   verifyRetractStatement,
   type RetractStatement,
-} from './retract'
+} from './retract.js'
 
 export interface NodeInfo {
   node: string
@@ -48,9 +59,16 @@ export interface NodeInfo {
  *  operator-denied, pruned), so that nobody can probe a node for
  *  what it deleted or whose quota is full. That means the POST
  *  response cannot tell the author "you are published": only a
- *  successful read-back of the exact CID can. `status` is the POST
- *  status, or null when no node answered at all; `error` carries the
- *  node's own error message when it sent one. */
+ *  successful read-back of the exact signed document can. The
+ *  opposite failure counts too: a POST whose answer was lost may
+ *  still have landed, and a node answering non-200 may already
+ *  hold the exact document, so the read-back runs whatever the
+ *  POST answered and it is the whole verdict — `confirmed` can be
+ *  true with an error `status`, or with `status` null. When not
+ *  confirmed, `status` is the POST status (null when no answer
+ *  arrived) and `error` carries the node's own error message when
+ *  it sent one. Confirmation proves only that this node served
+ *  the document back then. */
 export interface PublishResult {
   confirmed: boolean
   status: number | null
@@ -102,33 +120,39 @@ export class NodeClient {
   }
 
   /** Publish a post and confirm by read-back: `confirmed` is true
-   *  only when this node now serves the exact signed post. A node
-   *  that answered the POST but does not hold the post refused it
-   *  under local policy (quota, denylist, pruning) — the caller must
-   *  keep the author's draft and say so, not claim success. */
+   *  only when this node now serves the exact signed post,
+   *  verified here. The read-back runs whatever the POST
+   *  answered — a lost answer may still have landed, and a
+   *  non-200 answer may come from a node already holding the
+   *  exact post — so neither is reported as "not published"
+   *  when the node serves the post back. A node that does not
+   *  serve it refused it under local policy (quota, denylist,
+   *  pruning) or never got it: the caller must keep the author's
+   *  draft and say so, not claim success. */
   async publish(post: Post): Promise<PublishResult> {
-    let res: Response
+    let status: number | null = null
+    let error: string | undefined
     try {
-      res = await fetch(`${this.baseUrl}/post`, {
+      const res = await fetch(`${this.baseUrl}/post`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(post),
       })
+      status = res.status
+      if (!res.ok) error = await nodeError(res)
     } catch {
-      return { confirmed: false, status: null }
+      // The POST may still have landed; the read-back decides.
     }
-    if (!res.ok) {
-      return { confirmed: false, status: res.status, error: await nodeError(res) }
+    const back = await this.fetchPost(post.cid).catch(() => null)
+    if (
+      back &&
+      back.cid === post.cid &&
+      back.signature === post.signature &&
+      (await verifyPost(back))
+    ) {
+      return { confirmed: true, status }
     }
-    try {
-      const back = await this.fetchPost(post.cid)
-      if (back.cid === post.cid && back.signature === post.signature) {
-        return { confirmed: true, status: res.status }
-      }
-    } catch {
-      // Answered the POST, does not serve the post: not published.
-    }
-    return { confirmed: false, status: res.status }
+    return { confirmed: false, status, ...(error ? { error } : {}) }
   }
 
   /** List the encrypted envelopes held by the node. */
@@ -162,30 +186,35 @@ export class NodeClient {
 
   /** Publish an encrypted envelope, confirmed by read-back exactly
    *  like a plain post: envelopes share the anti-spam quota, so the
-   *  POST response alone cannot prove the node kept this one. */
+   *  POST response alone cannot prove the node kept this one, and
+   *  the read-back runs whatever the POST answered so an envelope
+   *  that landed before its answer was lost still confirms — the
+   *  author is not told to republish the draft into a fresh
+   *  envelope and key for one the node already serves. */
   async publishEncrypted(post: EncryptedPost): Promise<PublishResult> {
-    let res: Response
+    let status: number | null = null
+    let error: string | undefined
     try {
-      res = await fetch(`${this.baseUrl}/encrypted-post`, {
+      const res = await fetch(`${this.baseUrl}/encrypted-post`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(post),
       })
+      status = res.status
+      if (!res.ok) error = await nodeError(res)
     } catch {
-      return { confirmed: false, status: null }
+      // The POST may still have landed; the read-back decides.
     }
-    if (!res.ok) {
-      return { confirmed: false, status: res.status, error: await nodeError(res) }
+    const back = await this.fetchEncrypted(post.cid).catch(() => null)
+    if (
+      back &&
+      back.cid === post.cid &&
+      back.signature === post.signature &&
+      (await verifyEncryptedPost(back))
+    ) {
+      return { confirmed: true, status }
     }
-    try {
-      const back = await this.fetchEncrypted(post.cid)
-      if (back.cid === post.cid && back.signature === post.signature) {
-        return { confirmed: true, status: res.status }
-      }
-    } catch {
-      // Answered the POST, does not serve the envelope: not published.
-    }
-    return { confirmed: false, status: res.status }
+    return { confirmed: false, status, ...(error ? { error } : {}) }
   }
 
   /** Fetch an author's signed tip profile, or null when they have none. */
@@ -196,13 +225,44 @@ export class NodeClient {
     return (await res.json()) as TipProfile
   }
 
-  async publishTips(profile: TipProfile): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/tips`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(profile),
-    })
-    return res.ok
+  /** Publish a tip profile and confirm by read-back, like every
+   *  other kind: returns the exact signed profile this node now
+   *  serves (same author, TID and signature, verified here), or
+   *  null when it does not serve that profile. The door answers
+   *  every valid profile alike — stored, operator-deleted, or
+   *  already superseded by a profile at least as new, including
+   *  a replayed pre-retraction profile after the signed
+   *  retraction — so the POST answer alone must never tell an
+   *  author their addresses, or their retraction, are what the
+   *  node now serves. And the read-back runs whatever the POST
+   *  answered: a retraction that landed before its answer was
+   *  lost still confirms, instead of falsely reporting that the
+   *  old (possibly compromised) addresses are still served. A
+   *  superseded profile confirms nothing. The caller remembers
+   *  only the returned profile, never the locally signed one on
+   *  its own. Confirmation proves only that this node served it
+   *  back then. */
+  async publishTips(profile: TipProfile): Promise<TipProfile | null> {
+    try {
+      await fetch(`${this.baseUrl}/tips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile),
+      })
+    } catch {
+      // The POST may still have landed; the read-back decides.
+    }
+    const held = await this.fetchTips(profile.author).catch(() => null)
+    if (
+      held &&
+      held.author === profile.author &&
+      held.tid === profile.tid &&
+      held.signature === profile.signature &&
+      (await verifyTipProfile(held))
+    ) {
+      return held
+    }
+    return null
   }
 
   /** Fetch an author's revocation statements, or null when this node

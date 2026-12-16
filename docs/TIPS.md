@@ -170,7 +170,10 @@ compatible both ways. See `docs/WEBSOCKET_GOSSIP.md`.
   exact signed profile is read back from the node (the door answers
   every valid profile alike). A two-step "Retract all tip
   addresses" control publishes the signed empty profile the same
-  way, with the same read-back confirmation. The Python helper
+  way, with the same read-back confirmation. The read-back runs
+  whatever the POST answered: a retraction that landed before its
+  answer was lost still confirms, instead of falsely reporting
+  that the old addresses are still served. The Python helper
   `publish_tips()` follows the same rule, so a denied profile or a
   replayed pre-retraction profile reports `False` instead of a
   false success (see `docs/ANTI_SPAM.md`).

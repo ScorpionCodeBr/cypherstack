@@ -3153,39 +3153,36 @@ def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
                        read_back_path: str, max_bytes: int,
                        matches, *, timeout: int,
                        cafile: str | Path | None,
-                       tor_proxy: str | None,
-                       read_back_despite_refusal: bool = False) -> bool:
+                       tor_proxy: str | None) -> bool:
     """POST a document, then confirm by reading it back.
 
-    The post, envelope and tip-profile doors answer
+    The POST answer cannot be trusted in either direction, for
+    any kind. The post, envelope and tip-profile doors answer
     ``{"stored": true}`` even for a valid document local policy
     silently drops (anti-spam quota, operator denylist, pruning,
     or a tip profile at least as new already stored), so nobody
-    can probe a node for what it deleted or whose quota is full.
-    That makes the POST response unable to tell the author "you
-    are published": only reading the exact signed document back
-    can — the same rule the frontend publish path follows
-    (``frontend/src/lib/api.ts``). ``matches(body)`` decides
-    whether the read-back body is that exact document, verified.
-
-    With ``read_back_despite_refusal`` (revocation and retract
-    statements) the read-back runs even when the POST did not
-    answer 200: an older node refuses an exact replay with 400
-    even though it holds and serves that statement, and a POST
-    whose answer was lost may still have landed. The read-back is
-    then the whole verdict — True only when the node serves a
-    verified document ``matches`` accepts, so a forged or
-    superseded statement still confirms nothing. A 200 alone
-    confirms nothing either: a retract door answers "present" for
-    a CID whose one tombstone slot a stranger's pre-tombstone
-    already occupies, without holding the author's tombstone.
+    can probe a node for what it deleted or whose quota is full;
+    a retract door answers "present" for a CID whose one
+    tombstone slot a stranger's pre-tombstone already occupies,
+    without holding the author's tombstone. And the opposite
+    failure is just as real: a POST whose answer was lost
+    (timeout, connection drop after the node stored it) may
+    still have landed, and an older or stricter node may answer
+    non-200 while already holding the exact document — telling
+    the author "not published" then is a false negative, for a
+    tip-profile retraction a safety-relevant one. So the
+    read-back runs whatever the POST answered, and it is the
+    whole verdict for every kind — the same rule the frontend
+    publish path follows (``frontend/src/lib/api.ts``). True
+    only when the node serves a verified document ``matches``
+    accepts: a forged, superseded or silently dropped document
+    confirms nothing. Confirmation proves only that this node
+    served it back then, never that it reached any other node
+    or will keep serving it.
     """
-    answer = _remote_request(node_url, post_path, timeout=timeout,
-                             cafile=cafile, tor_proxy=tor_proxy,
-                             data=payload)
-    if (answer is None or answer[0] != 200) \
-            and not read_back_despite_refusal:
-        return False
+    _remote_request(node_url, post_path, timeout=timeout,
+                    cafile=cafile, tor_proxy=tor_proxy,
+                    data=payload)
     back = _remote_request(node_url, read_back_path, timeout=timeout,
                            cafile=cafile, tor_proxy=tor_proxy,
                            max_bytes=max_bytes)
@@ -3203,9 +3200,14 @@ def publish_post(node_url: str, post: Post, timeout: int = 10,
     door answers ``{"stored": true}`` even for a valid post local
     policy silently drops (anti-spam quota, operator denylist,
     pruning), so the POST response alone must never be reported
-    as "published". False means the node refused it, dropped it
-    silently, serves something else for the CID, or did not
-    answer — try another node; nothing here proves the post
+    as "published". The read-back runs whatever the POST
+    answered: a POST whose answer was lost may still have
+    landed, and a node answering non-200 may already hold the
+    exact post, so neither is reported as a refusal when the
+    node serves the post back. False means the node does not
+    serve the exact post — it refused it, dropped it silently,
+    serves something else for the CID, or did not answer at
+    all — try another node; nothing here proves the post
     reached any other node.
 
     For an ``https://`` node the certificate is verified (system
@@ -3247,7 +3249,11 @@ def publish_encrypted_post(node_url: str, post: EncryptedPost,
     channel. Like :func:`publish_post`, True is claimed only
     after reading the exact signed envelope back, because
     envelopes share the anti-spam quota and the denylist and the
-    door answers a silent drop exactly like a store.
+    door answers a silent drop exactly like a store. The
+    read-back runs whatever the POST answered, so an envelope
+    that landed before its answer was lost still confirms —
+    the author is not told to republish the draft into a fresh
+    envelope and key for one the node already serves.
     """
     def matches(body: bytes) -> bool:
         try:
@@ -3281,7 +3287,12 @@ def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
     replayed pre-retraction profile after the signed retraction),
     exactly like a stored one, so the POST response alone must
     never tell an author their addresses — or their retraction —
-    are what the node now serves.
+    are what the node now serves. The read-back runs whatever
+    the POST answered, so a retraction that landed before its
+    answer was lost still confirms instead of falsely reporting
+    that the old (possibly compromised) addresses are still
+    served; a profile the node has superseded — including by
+    the signed retraction — still confirms nothing.
     """
     def matches(body: bytes) -> bool:
         try:
@@ -3354,8 +3365,7 @@ def publish_revocation_statement(node_url: str,
         statement.to_json().encode("utf-8"),
         f"/author/{statement.author}/revocation",
         4 * MAX_REVOCATION_JSON_BYTES, matches,
-        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy,
-        read_back_despite_refusal=True)
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
 
 
 def publish_retract_statement(node_url: str,
@@ -3413,4 +3423,4 @@ def publish_retract_statement(node_url: str,
         statement.to_json().encode("utf-8"),
         f"/retract/{statement.cid}", MAX_RETRACT_JSON_BYTES,
         matches, timeout=timeout, cafile=cafile,
-        tor_proxy=tor_proxy, read_back_despite_refusal=True)
+        tor_proxy=tor_proxy)

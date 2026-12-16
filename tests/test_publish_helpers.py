@@ -21,6 +21,19 @@ about a live revoke on a retry after a timeout. The read-back is
 the whole verdict there — True only for the exact verified
 statement served back, whatever the POST answered.
 
+The read-back is the whole verdict for every kind, not only
+revocation and retract: a post, envelope or tip profile whose
+POST answer was lost (timeout, connection drop after the node
+stored it), or that an older/stricter node answers non-200
+while already holding the exact document, must not be reported
+"not published" — for a tip-profile retraction that false
+negative tells the author their old, possibly compromised
+addresses are still served when the node already serves the
+retraction, and for an encrypted post it sends the author back
+to republish the draft into a fresh envelope and key. So all
+five helpers read back whatever the POST answered; a forged,
+superseded or silently dropped document still confirms nothing.
+
 ``publish_retract_statement`` was the last helper trusting the
 POST alone, on the theory that its door has no silent drop. It
 has a quieter one: a node holding a stranger's pre-tombstone for
@@ -35,10 +48,14 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 """
 
 import json
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -451,3 +468,151 @@ def test_publish_retract_lying_and_older_nodes():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _document_stub(post_status, served):
+    """A stub node answering a document POST with ``post_status``
+    (an int, or None to drop the connection without answering —
+    the lost-answer case, where the document may still have
+    landed) and the read-back GET with ``served`` (a document
+    dict, or None for a 404)."""
+    class StubHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # keep the test output clean
+            pass
+
+        def _answer(self, status, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802 - http.server naming
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if post_status is None:
+                # Stored, then the answer was lost on the way back.
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+            self._answer(post_status,
+                         {"stored": post_status == 200})
+
+        def do_GET(self):  # noqa: N802 - http.server naming
+            if served is None:
+                self._answer(404, {"error": "not held"})
+            else:
+                self._answer(200, served)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def _stub_result(post_status, served, helper, document):
+    server, url = _document_stub(post_status, served)
+    try:
+        return helper(url, document)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_publish_post_lost_or_refused_answer_confirms_when_held():
+    author = Identity.generate()
+    post = Post.create(author, "Hello", "body")
+    tampered = {**post.to_dict(), "signature": "00" * 64}
+
+    # The exact post is served back: a refused answer and a lost
+    # answer both confirm — it landed, or was already held.
+    for post_status in (400, 500, None):
+        assert _stub_result(post_status, post.to_dict(),
+                            publish_post, post)
+    # But a refused/lost answer with nothing, or only a tampered
+    # document, served back confirms nothing.
+    for post_status, served in ((400, None), (None, None),
+                                (400, tampered), (200, None)):
+        assert not _stub_result(post_status, served,
+                                publish_post, post)
+
+
+def test_publish_encrypted_lost_or_refused_answer_confirms_when_held():
+    author = Identity.generate()
+    envelope, _key = EncryptedPost.create(author, "Locked", "secret")
+    tampered = {**envelope.to_dict(), "signature": "00" * 64}
+
+    # The exact envelope is served back: a refused answer and a
+    # lost answer both confirm, so the author is not told to
+    # republish the draft into a fresh envelope and key.
+    for post_status in (400, None):
+        assert _stub_result(post_status, envelope.to_dict(),
+                            publish_encrypted_post, envelope)
+    # A lying node (200 with nothing or a tampered envelope
+    # served back) and a refused answer holding nothing confirm
+    # nothing.
+    for post_status, served in ((200, None), (200, tampered),
+                                (400, None), (None, tampered)):
+        assert not _stub_result(post_status, served,
+                                publish_encrypted_post, envelope)
+
+
+def test_publish_tips_lost_or_refused_answer_confirms_when_held():
+    author = Identity.generate()
+    profile = TipProfile.create(author, [BTC], updated_at=1000)
+    retraction = TipProfile.create(author, [], updated_at=2000)
+    tampered = {**retraction.to_dict(), "signature": "00" * 64}
+
+    # The exact retraction is served back: a refused answer and
+    # a lost answer both confirm — the author is not falsely
+    # told the old addresses are still served.
+    for post_status in (400, None):
+        assert _stub_result(post_status, retraction.to_dict(),
+                            publish_tips, retraction)
+    # Superseded: the node holds the newer retraction, so the
+    # replayed pre-retraction profile confirms nothing whatever
+    # the POST answered.
+    for post_status in (200, 400, None):
+        assert not _stub_result(post_status, retraction.to_dict(),
+                                publish_tips, profile)
+    # A lying node (200 with nothing or a tampered profile
+    # served back) and a refused answer holding nothing confirm
+    # nothing.
+    for post_status, served in ((200, None), (200, tampered),
+                                (400, None)):
+        assert not _stub_result(post_status, served,
+                                publish_tips, retraction)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_frontend_publish_confirmation_check_script():
+    """The frontend publish paths follow the same rule: the
+    read-back is the whole verdict for post, envelope and tip
+    profile, whatever the POST answered. Drives
+    ``scripts/publish_check.py``, which compiles the real
+    ``frontend/src/lib/api.ts`` and runs it in Node against a
+    fake fetch. Skipped where node or the frontend toolchain is
+    unavailable."""
+    if shutil.which("node") is None:
+        pytest.skip("node is not on PATH")
+    if not (ROOT / "frontend" / "node_modules" / ".bin"
+            / "tsc").exists():
+        pytest.skip("frontend dependencies not installed "
+                    "(run `npm ci` in frontend/)")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "publish_check.py")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS: publish confirmation verified" in result.stdout
+    assert ("[ok] post: lost POST answer + exact read-back "
+            "confirms") in result.stdout
+    assert ("[ok] envelope: refused POST + exact read-back "
+            "confirms") in result.stdout
+    assert ("[ok] tips: lost POST answer + exact retraction "
+            "read-back confirms") in result.stdout
+    assert ("[ok] tips: superseded profile confirms nothing "
+            "(lost)") in result.stdout

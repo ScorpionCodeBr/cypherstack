@@ -1056,25 +1056,22 @@ export default function App() {
 
   // The node answers every valid profile alike (no oracle for a
   // deletion or for the stored profile's age), so "published" is
-  // only claimed after reading the exact signed profile back.
-  // That read-back is also the only path that remembers your own
-  // profile (or retraction) in the tip cache: signing locally is
-  // never remembered on its own, only what a node accepted and
-  // this browser read back and verified — the same rule as your
-  // own revocation statement and retract tombstone. So an
-  // unaccepted retraction never hides your old addresses here
-  // while nodes still serve them.
+  // only claimed after reading the exact signed profile back —
+  // publishTips does that read-back whatever the POST answered,
+  // so a retraction that landed before its answer was lost
+  // still confirms instead of falsely reporting the old
+  // addresses as still served. That read-back is also the only
+  // path that remembers your own profile (or retraction) in
+  // the tip cache: signing locally is never remembered on its
+  // own, only the exact profile a node served back and this
+  // browser verified — the same rule as your own revocation
+  // statement and retract tombstone. So an unaccepted
+  // retraction never hides your old addresses here while nodes
+  // still serve them.
   const publishTipsConfirmed = async (profile: TipProfile): Promise<boolean> => {
     const client = new NodeClient(nodeUrl)
-    const ok = await client.publishTips(profile).catch(() => false)
-    if (!ok) return false
-    const held = await client.fetchTips(profile.author).catch(() => null)
-    const verified = await verifiedTipProfileForAuthor(
-      held,
-      profile.author,
-      verifyTipProfile,
-    )
-    if (verified === null || verified.tid !== profile.tid) return false
+    const verified = await client.publishTips(profile).catch(() => null)
+    if (verified === null) return false
     rememberCachedTipProfiles(localStorage, [verified])
     applyTipProfiles([[profile.author, verified] as const])
     return true
