@@ -272,6 +272,26 @@ browser profile, including a draft meant for an encrypted post
 (the envelope's key is still never stored). Clearing site data
 forgets it, and a maximal draft may not fit beside full caches.
 
+## Followed and blocked authors
+
+The followed/blocked author sets (`cypherstack.follows`,
+`cypherstack.blocked`, `frontend/src/lib/authorSets.ts`) persist
+in the same plain JSON array format as always, so existing lists
+keep working — but they are no longer loaded with a bare cast or
+saved with an unguarded `setItem`. Loading keeps only well-formed
+author keys (64 lowercase hex), deduplicated and capped at 2,000
+entries; a non-array or corrupt entry is deleted, and an entry
+carrying junk is rewritten cleaned instead of being re-saved
+forever. Saving writes only well-formed keys, refuses an over-cap
+set without clobbering the stored one, and never throws: with
+storage full (the caches and a maximal draft can approach the
+per-origin quota), following or blocking still applies in memory
+for the session instead of the toggle failing outright.
+
+Honest limits: both sets are per-browser, a toggle that could not
+persist may not survive a reload, and clearing site data forgets
+them. Neither set is ever sent anywhere.
+
 ## Files
 
 - `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
@@ -322,6 +342,13 @@ forgets it, and a maximal draft may not fit beside full caches.
   author binding, corrupt/extra-field refusal, byte cap, failing
   storage).
 - `tests/test_draft.py` — pytest wrapper, same skip rule.
+- `frontend/src/lib/authorSets.ts` — followed/blocked author
+  sets: `loadAuthorSet`, `saveAuthorSet`, `isAuthorKey`, validated
+  and bounded, same stored format as before.
+- `scripts/author_sets_check.py` + `scripts/author_sets_harness.mjs`
+  — the check (26 assertions: round-trip in the plain-array format,
+  junk/non-array refusal and healing, entry cap, failing storage).
+- `tests/test_author_sets.py` — pytest wrapper, same skip rule.
 
 ## What is still missing
 

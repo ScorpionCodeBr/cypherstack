@@ -49,6 +49,12 @@ import {
 import { searchEncryptedPosts, searchPosts } from './lib/search'
 import { loadDraft, saveDraft } from './lib/draft'
 import {
+  BLOCKED_KEY,
+  FOLLOWS_KEY,
+  loadAuthorSet,
+  saveAuthorSet,
+} from './lib/authorSets'
+import {
   MAX_CIPHERTEXT_BYTES,
   createEncryptedPost,
   decryptBody,
@@ -80,21 +86,6 @@ import {
 } from './lib/retract'
 
 type Tab = 'read' | 'write' | 'identity'
-
-const FOLLOWS_KEY = 'cypherstack.follows'
-const BLOCKED_KEY = 'cypherstack.blocked'
-
-function loadSet(key: string): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(key) ?? '[]') as string[])
-  } catch {
-    return new Set()
-  }
-}
-
-function saveSet(key: string, set: Set<string>): void {
-  localStorage.setItem(key, JSON.stringify([...set]))
-}
 
 function formatDate(ts: number): string {
   return new Date(ts * 1000).toLocaleString(undefined, {
@@ -282,8 +273,8 @@ export default function App() {
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
   const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
   const [selected, setSelected] = useState<Post | null>(null)
-  const [follows, setFollows] = useState<Set<string>>(() => loadSet(FOLLOWS_KEY))
-  const [blocked, setBlocked] = useState<Set<string>>(() => loadSet(BLOCKED_KEY))
+  const [follows, setFollows] = useState<Set<string>>(() => loadAuthorSet(localStorage, FOLLOWS_KEY))
+  const [blocked, setBlocked] = useState<Set<string>>(() => loadAuthorSet(localStorage, BLOCKED_KEY))
   const [showFollowedOnly, setShowFollowedOnly] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -914,7 +905,7 @@ export default function App() {
       const next = new Set(prev)
       if (next.has(author)) next.delete(author)
       else next.add(author)
-      saveSet(FOLLOWS_KEY, next)
+      saveAuthorSet(localStorage, FOLLOWS_KEY, next)
       return next
     })
   }
@@ -924,7 +915,7 @@ export default function App() {
       const next = new Set(prev)
       if (next.has(author)) next.delete(author)
       else next.add(author)
-      saveSet(BLOCKED_KEY, next)
+      saveAuthorSet(localStorage, BLOCKED_KEY, next)
       return next
     })
   }

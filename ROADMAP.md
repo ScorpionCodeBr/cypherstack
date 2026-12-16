@@ -214,6 +214,20 @@
   identity key, never sent anywhere), one draft slot, clearing
   site data forgets it; 20 assertions in
   `scripts/draft_check.py`, see `docs/MOBILE_AND_OFFLINE.md`.
+  Followed/blocked author sets joined 2026-12-16 (post-v1.0
+  hardening): they were the last reader state loaded with a bare
+  cast and saved with an unguarded `setItem` inside the toggle, so
+  a planted or corrupt entry loaded as-is and was re-saved forever,
+  and a full storage made blocking an author throw instead of
+  applying for the session. `frontend/src/lib/authorSets.ts` keeps
+  the same keys and plain-array format (existing follows/blocks
+  keep working), loads only well-formed author keys deduplicated
+  and capped at 2,000, deletes non-array entries, rewrites cleaned
+  ones, refuses an over-cap save without clobbering, and never
+  throws — a failing save still applies in memory. Limits:
+  per-browser, a toggle that could not persist may not survive a
+  reload, clearing site data forgets both sets; 26 assertions in
+  `scripts/author_sets_check.py`, see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation
