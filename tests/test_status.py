@@ -9,6 +9,7 @@ from urllib.request import urlopen
 
 import pytest
 
+from cypherstack.encrypted import EncryptedPost
 from cypherstack.identity import Identity
 from cypherstack.node import VolunteerNode
 from cypherstack.post import Post
@@ -24,6 +25,8 @@ from cypherstack.status import (
 CID_A = "cs1-" + "a" * 64
 CID_B = "cs1-" + "b" * 64
 CID_C = "cs1-" + "c" * 64
+ENC_A = "cs1-enc-" + "a" * 64
+ENC_B = "cs1-enc-" + "b" * 64
 
 
 def _fetch(listings):
@@ -103,8 +106,10 @@ def test_page_escapes_peer_urls_and_tracks_nobody():
     assert "&lt;script&gt;" in page
     assert "not a census" in page
     assert "No reader data" in page
-    assert "http://" not in page.split("Sampled nodes")[0].split(
-        "<body>")[1].replace("<code>GET /posts</code>", "")
+    intro = page.split("Sampled nodes")[0].split("<body>")[1]
+    intro = intro.replace("<code>GET /posts</code>", "")
+    intro = intro.replace("<code>GET /encrypted</code>", "")
+    assert "http://" not in intro
 
 
 def _free_port() -> int:
@@ -161,3 +166,101 @@ def test_status_is_cached_so_requests_do_not_repoll(two_nodes):
     refreshed = node.network_status(force=True)
     assert refreshed is not first
     assert refreshed.to_dict()["distinct_posts"] == 3
+
+
+def test_encrypted_copies_counted_once_per_node():
+    status = collect_status(
+        ["http://one", "http://two"],
+        _fetch({
+            "http://one": {"cids": [CID_A],
+                           "encrypted_cids": [ENC_A, ENC_A, ENC_B]},
+            "http://two": {"cids": [],
+                           "encrypted_cids": [ENC_A, "cs1-enc-XYZ", 123]},
+        }),
+        now=1)
+    assert status.copies_per_encrypted_post() == {ENC_A: 2, ENC_B: 1}
+    data = status.to_dict()
+    assert data["distinct_encrypted_posts"] == 2
+    assert data["encrypted_copies_histogram"] == {"1": 1, "2": 1}
+    # Least-copied first: the fragile envelope leads.
+    assert data["encrypted_posts"][0] == {"cid": ENC_B, "copies": 1}
+    assert data["encrypted_posts_truncated"] is False
+    assert [node["encrypted_posts"] for node in data["nodes"]] == [2, 1]
+    assert "GET /encrypted" in data["basis"]
+    page = render_status_page(status)
+    assert "Copies per encrypted post (least-copied first)" in page
+    assert ENC_B in page and "2 distinct encrypted posts" in page
+
+
+def test_encrypted_unknown_is_not_zero_and_node_stays_reachable():
+    # Absent key (older peer/fetcher) and malformed value both mean
+    # unknown, never zero; the posts listing still counts.
+    for listing in ({"cids": [CID_A]},
+                    {"cids": [CID_A], "encrypted_cids": "nope"},
+                    {"cids": [CID_A], "encrypted_cids": None}):
+        sample = sample_from_listing("http://x", listing)
+        assert sample.reachable and sample.cids == frozenset({CID_A})
+        assert sample.encrypted_cids is None
+    status = collect_status(
+        ["http://old", "http://empty"],
+        _fetch({
+            "http://old": {"cids": [CID_A]},
+            "http://empty": {"cids": [], "encrypted_cids": []},
+        }),
+        now=1)
+    data = status.to_dict()
+    assert data["nodes_reachable"] == 2
+    assert data["distinct_encrypted_posts"] == 0
+    by_url = {node["url"]: node for node in data["nodes"]}
+    assert by_url["http://old"]["encrypted_posts"] is None
+    # Known-empty is a real zero claimed, distinct from unknown.
+    assert by_url["http://empty"]["encrypted_posts"] == 0
+    page = render_status_page(status)
+    assert "unknown is not the same as holding none" in page
+    assert "No encrypted posts seen in this sample." in page
+
+
+def test_encrypted_listing_truncation_reported_separately():
+    many = [f"cs1-enc-{i:064x}"
+            for i in range(MAX_STATUS_CIDS_PER_PEER + 5)]
+    sample = sample_from_listing(
+        "http://big", {"cids": [CID_A], "encrypted_cids": many})
+    assert sample.reachable and not sample.truncated
+    assert sample.encrypted_truncated
+    assert len(sample.encrypted_cids) == MAX_STATUS_CIDS_PER_PEER
+    status = collect_status(
+        ["http://big"],
+        _fetch({"http://big": {"cids": [], "encrypted_cids": many}}),
+        now=1)
+    node = status.to_dict()["nodes"][0]
+    assert node["encrypted_listing_truncated"] is True
+    assert node["listing_truncated"] is False
+    assert "(encrypted listing truncated)" in render_status_page(status)
+
+
+def test_node_status_counts_encrypted_envelope_copies(two_nodes):
+    node, shared, only_one = two_nodes
+    author = Identity.generate()
+    envelope, _key = EncryptedPost.create(
+        author, "Sealed", "secret body", created_at=1000)
+    assert node.publish_encrypted(envelope)
+    with urlopen(f"{node.base_url}/status.json") as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    # Only this node holds the envelope; the peer was sampled over
+    # GET /encrypted and honestly claims none, the dead peer is
+    # unknown/unreachable.
+    assert data["distinct_encrypted_posts"] == 1
+    assert data["encrypted_posts"] == [
+        {"cid": envelope.cid, "copies": 1}]
+    assert data["encrypted_copies_histogram"] == {"1": 1}
+    claimed = sorted(
+        (node_row["encrypted_posts"] for node_row in data["nodes"]),
+        key=lambda value: (value is None, value))
+    assert claimed == [0, 1, None]
+    with urlopen(f"{node.base_url}/status") as resp:
+        page = resp.read().decode("utf-8")
+    assert "Copies per encrypted post (least-copied first)" in page
+    assert envelope.cid in page
+    # Envelope CID only: no title or ciphertext on the status page.
+    assert "Sealed" not in page
+    assert envelope.ciphertext not in page

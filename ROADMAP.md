@@ -255,7 +255,14 @@
   so requests cannot amplify into polling storms, plus
   `scripts/status_page.py` for a volunteer to regenerate and host a
   static page anywhere; 8 tests in `tests/test_status.py`, see
-  `docs/STATUS_PAGE.md`. Honest limits stated on the page itself:
+  `docs/STATUS_PAGE.md`. Extended 2026-12-16 (post-v1.0 hardening):
+  the page also polls each peer's public `GET /encrypted` listing
+  best-effort and counts copies per encrypted envelope (CID only —
+  never ciphertext, title, or key), least-copied first, so a fragile
+  single-copy envelope is no longer invisible; a failed or absent
+  encrypted listing is reported as unknown coverage, never as zero,
+  and never marks the node unreachable for posts; 12 tests in
+  `tests/test_status.py`. Honest limits stated on the page itself:
   a sample of configured peers, not a network census; listings are
   self-reported, so a lying or Sybil peer can inflate copy counts;
   unreachable nodes are counted, not hidden; no reader data exists

@@ -188,6 +188,9 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
 - `scripts/encrypted_check.py` + `scripts/encrypted_harness.mjs` —
   Python↔TypeScript agreement (ciphertext, CID, signature,
   cross-decryption, tampering, wrong keys).
+- `cypherstack/status.py` — the network-status page counts envelope
+  CIDs from `GET /encrypted` (copies per encrypted post; CID only,
+  never ciphertext, title, or key; unknown coverage is not zero).
 - `tests/test_encrypted.py` — 30 tests.
 - `scripts/demo.py` — step 9: encrypted post replicates, a reader
   without the key reads nothing, a reader with the key reads the body.

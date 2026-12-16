@@ -1967,8 +1967,12 @@ class VolunteerNode:
 
         Polls each operator-configured peer's public ``GET /posts``
         listing (the same listing gossip uses; ws/wss peers are
-        sampled over their http/https equivalent) and counts copies
-        per post among reachable sampled nodes, this node included.
+        sampled over their http/https equivalent), then best-effort
+        its ``GET /encrypted`` envelope-CID listing, and counts
+        copies per post and per encrypted post among reachable
+        sampled nodes, this node included. A failed encrypted fetch
+        leaves that node's encrypted coverage unknown (never zero)
+        without marking it unreachable for posts.
         The peer list is never requester-supplied, polling is bounded
         (peer cap, listing byte cap, short timeout), and the result
         is cached so /status cannot amplify into a polling storm.
@@ -1989,18 +1993,39 @@ class VolunteerNode:
                     peer_url = "https://" + peer_url[len("wss://"):]
                 elif scheme not in ("http", "https"):
                     raise ValueError(f"unsupported peer scheme: {scheme}")
-                with self._open(f"{peer_url.rstrip('/')}/posts",
-                                timeout=5) as resp:
+                base = peer_url.rstrip("/")
+                with self._open(f"{base}/posts", timeout=5) as resp:
                     listing = _json_object(
                         _read_limited(resp, MAX_LISTING_BYTES)
                         .decode("utf-8"))
                 if listing is None:
                     raise ValueError("peer listing is not a JSON object")
+                # Never trust an encrypted_cids key smuggled into
+                # the posts listing itself.
+                listing = {key: value for key, value in listing.items()
+                           if key != "encrypted_cids"}
+                # Best-effort second listing: envelope CIDs only.
+                # Any failure (older peer without the route, bad
+                # JSON, timeout) leaves encrypted coverage unknown
+                # for this node; it stays reachable for posts.
+                try:
+                    with self._open(f"{base}/encrypted",
+                                    timeout=5) as resp:
+                        encrypted = _json_object(
+                            _read_limited(resp, MAX_LISTING_BYTES)
+                            .decode("utf-8"))
+                    if encrypted is not None and isinstance(
+                            encrypted.get("cids"), list):
+                        listing = {**listing,
+                                   "encrypted_cids": encrypted["cids"]}
+                except Exception:
+                    pass
                 return listing
 
             local = NodeSample(
                 url=self.base_url, reachable=True,
-                cids=frozenset(self.store.cids()))
+                cids=frozenset(self.store.cids()),
+                encrypted_cids=frozenset(self.encrypted_cids()))
             status = collect_status(list(self.peers), fetch_listing,
                                     local=local)
             self._status_cache = (time.monotonic(), status)

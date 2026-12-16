@@ -5,9 +5,11 @@ Any volunteer can run this on a schedule (cron/systemd timer) and
 publish the resulting static HTML wherever they like — that is the
 "public, volunteer-run status page" of the v1.0 roadmap. It polls
 each given peer's public ``GET /posts`` listing (the same listing
-gossip sync uses), counts copies per post among reachable sampled
-nodes, and writes a page with no JavaScript and no external
-resources. No reader data is collected: readers never touch this
+gossip sync uses), then best-effort its ``GET /encrypted``
+envelope-CID listing (a failure leaves that node's encrypted
+coverage unknown, never zero), counts copies per post and per
+encrypted post among reachable sampled nodes, and writes a page
+with no JavaScript and no external resources. No reader data is collected: readers never touch this
 script, and the page it writes tracks nobody.
 
 The result is a sample, not a census: only the peers you pass are
@@ -44,12 +46,30 @@ def fetch_listing(peer_url: str):
         peer_url = "https://" + peer_url[len("wss://"):]
     elif scheme not in ("http", "https"):
         raise ValueError(f"unsupported peer scheme: {scheme}")
-    request = Request(f"{peer_url.rstrip('/')}/posts")
+    base = peer_url.rstrip("/")
+    request = Request(f"{base}/posts")
     with urlopen(request, timeout=10) as resp:
         listing = _json_object(
             _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
     if listing is None:
         raise ValueError("peer listing is not a JSON object")
+    # Never trust an encrypted_cids key smuggled into
+    # the posts listing itself.
+    listing = {key: value for key, value in listing.items()
+               if key != "encrypted_cids"}
+    # Best-effort second listing: envelope CIDs only. Any failure
+    # leaves encrypted coverage unknown for this node; it stays
+    # reachable for posts.
+    try:
+        request = Request(f"{base}/encrypted")
+        with urlopen(request, timeout=10) as resp:
+            encrypted = _json_object(
+                _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
+        if encrypted is not None and isinstance(
+                encrypted.get("cids"), list):
+            listing = {**listing, "encrypted_cids": encrypted["cids"]}
+    except Exception:
+        pass
     return listing
 
 
