@@ -7,6 +7,9 @@
  *                   GET  /encrypted     -> { cids: [...] }
  *                   GET  /encrypted/<cid> -> a signed encrypted envelope
  *                   POST /encrypted-post -> publish a signed envelope
+ *                   GET  /author/<hex>/revocation
+ *                                       -> { author, status, statements }
+ *                   POST /revocation    -> publish a signed revocation
  *                   GET  /info          -> node metadata
  *
  * The frontend never sends an identity, a private key, or any
@@ -18,6 +21,7 @@
 import type { Post } from './crypto'
 import type { EncryptedPost } from './encrypted'
 import type { TipProfile } from './tips'
+import type { RevocationStatement } from './revocation'
 
 export interface NodeInfo {
   node: string
@@ -121,6 +125,30 @@ export class NodeClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(profile),
+    })
+    return res.ok
+  }
+
+  /** Fetch an author's revocation statements, or null when this node
+   *  knows none for that key (404 — which is not proof none exists
+   *  elsewhere). Only the statements are returned: the node's own
+   *  resolved `status` is deliberately not handed to the reader,
+   *  which re-verifies the statements and resolves the status
+   *  itself (see lib/revocation.ts). A node is a witness, not an
+   *  authority. */
+  async fetchRevocation(author: string): Promise<RevocationStatement[] | null> {
+    const res = await fetch(`${this.baseUrl}/author/${author}/revocation`)
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`revocation for ${author} failed: ${res.status}`)
+    const data = (await res.json()) as { statements?: RevocationStatement[] }
+    return Array.isArray(data.statements) ? data.statements : null
+  }
+
+  async publishRevocation(statement: RevocationStatement): Promise<boolean> {
+    const res = await fetch(`${this.baseUrl}/revocation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(statement),
     })
     return res.ok
   }

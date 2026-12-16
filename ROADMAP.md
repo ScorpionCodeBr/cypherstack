@@ -300,14 +300,27 @@
   holds an older `seq` of, live push to subscribers, 1,000-statement
   session cap, older peers without summaries sent none), escaped
   revoked/rotated banner with successor link and
-  committed/uncommitted label on the publication page, 28 tests in
-  `tests/test_revocation.py`, see `docs/REVOCATION.md`. Posts from a
-  revoked key are not refused or deleted — revocation is a queryable
-  status, never a takedown. Honest limits stated in the doc: a thief
-  holding the key can also revoke/rotate (that is why pre-commitment
-  exists), revocation never proves theft, `seq`/timestamps are
-  author-asserted with no trusted time or transparency log, and the
-  frontend does not handle revocation yet (follow-up).
+  committed/uncommitted label on the publication page, and — since
+  2026-12-15 — frontend handling: `frontend/src/lib/revocation.ts`
+  mirrors the Python module exactly (byte-identical statements and
+  agreeing status resolution proven by
+  `scripts/revocation_check.py`), the reader resolves each feed
+  author's status in the browser from the verified statements
+  (never trusting the node's own resolved status) and banners
+  posts by revoked/rotated keys with the committed/uncommitted
+  label, the successor key, and a reader-chosen follow-successor
+  button (no hiding, no auto-follow), and the writer can publish a
+  pre-commitment or revoke/rotate with a two-step confirm. 29 tests
+  in `tests/test_revocation.py`, see `docs/REVOCATION.md`. Posts
+  from a revoked key are not refused or deleted — revocation is a
+  queryable status, never a takedown. Honest limits stated in the
+  doc: a thief holding the key can also revoke/rotate (that is why
+  pre-commitment exists), revocation never proves theft,
+  `seq`/timestamps are author-asserted with no trusted time or
+  transparency log, the reader's check is bounded to the loaded
+  feed's authors against one node (no banner is not proof a key is
+  active), and the frontend refuses non-safe-integer `seq` values
+  Python would accept.
 - [x] Anti-spam, local half (adversarial review finding C1 — free
   identities plus gossip amplification meant one spammer could fill
   every volunteer's disk). Implemented 2026-12-15, local policy

@@ -40,6 +40,10 @@ standalone. See [`docs/MOBILE_AND_OFFLINE.md`](../docs/MOBILE_AND_OFFLINE.md).
 - `src/lib/encrypted.ts` — optional encrypted posts (signed envelopes,
   XSalsa20-Poly1305 via tweetnacl secretbox, byte-identical to the
   Python library) — see `docs/ENCRYPTED_POSTS.md`.
+- `src/lib/revocation.ts` — key revocation and rotation (signed
+  pre-commitment/revoke statements, status resolved in the browser
+  from the verified statements, byte-identical to the Python
+  library) — see `docs/REVOCATION.md`.
 - `src/lib/offline.ts` — offline cache of already-fetched posts
   (localStorage, 200 posts / ~1 MiB, newest first).
 - `src/lib/demoPosts.ts` — runtime-generated demo posts for offline use.

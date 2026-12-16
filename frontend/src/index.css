@@ -218,6 +218,28 @@ label input, label textarea { margin-top: 6px; font-weight: 400; }
   font-size: 14px;
 }
 
+/* --- Key revocation and rotation ------------------------------------ */
+/* The banner on a post from a revoked/rotated key: a warning the
+ * reader acts on, never a takedown — the post stays readable below
+ * it. A published pre-commitment (key still active) is only a note. */
+.revocation-banner {
+  background: #2a1c08;
+  border: 1px solid var(--amber);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.revocation-banner p { margin: 4px 0; }
+.revocation-banner code { word-break: break-all; font-size: 12px; }
+.revocation-banner .author { font-family: var(--mono); color: var(--cyan); }
+.revocation-banner .btn.tiny { margin-top: 6px; }
+.revocation-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0;
+}
+
 /* --- Optional encrypted posts (ROADMAP.md v0.4) ----------------------- */
 /* A locked card shows the plaintext title and a key form; the
  * decrypted body is rendered only in memory, never stored. The

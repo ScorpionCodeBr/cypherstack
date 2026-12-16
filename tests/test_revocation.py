@@ -14,9 +14,13 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 
 import hashlib
 import json
+import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -593,3 +597,35 @@ def test_live_publication_page_shows_banner(live_node, author, successor):
     status, page = _get(live_node, f"/author/{lonely.public_key_hex}")
     assert status == 200
     assert "revoked and rotated" in page
+
+
+# ---------------------------------------------------------------------------
+# TypeScript mirror check
+# ---------------------------------------------------------------------------
+
+def test_revocation_typescript_check_script():
+    """End-to-end check of frontend/src/lib/revocation.ts against Python.
+
+    The check compiles the real module with the project's own ``tsc``
+    and runs it in Node: same content IDs and signatures as Python
+    for a fixed identity, statements verify in both directions,
+    tampered/forged/malformed statements rejected, and key-status
+    resolution agrees case by case. Skipped where node or the
+    frontend toolchain is unavailable.
+    """
+    root = Path(__file__).resolve().parent.parent
+    if shutil.which("node") is None:
+        pytest.skip("node is not on PATH")
+    if not (root / "frontend" / "node_modules" / ".bin" / "tsc").exists():
+        pytest.skip("frontend dependencies not installed (run `npm ci` in frontend/)")
+    result = subprocess.run(
+        [sys.executable, str(root / "scripts" / "revocation_check.py")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS: revocation verified" in result.stdout
+    assert "[ok] commit content ID matches Python" in result.stdout
+    assert "[ok] forged signature rejected" in result.stdout
+    assert "[ok] resolveKeyStatus agrees with Python (committed rotation" in result.stdout
+    assert "[ok] TypeScript statements verify in Python" in result.stdout

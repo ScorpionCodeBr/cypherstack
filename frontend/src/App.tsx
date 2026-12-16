@@ -31,6 +31,12 @@ import {
   type TipAddress,
   type TipProfile,
 } from './lib/tips'
+import {
+  createCommitStatement,
+  createRevokeStatement,
+  resolveKeyStatus,
+  type KeyStatus,
+} from './lib/revocation'
 
 type Tab = 'read' | 'write' | 'identity'
 
@@ -77,6 +83,11 @@ export default function App() {
   // decrypted body — decryption happens in memory, per card.
   const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>([])
   const [encryptedVerified, setEncryptedVerified] = useState<Map<string, boolean>>(new Map())
+  // Revocation status per author key, resolved in this browser from
+  // the signed statements themselves (never from the node's own
+  // resolved status — a node is a witness, not an authority).
+  // Authors with no statement on the node are simply absent.
+  const [keyStatuses, setKeyStatuses] = useState<Map<string, KeyStatus>>(new Map())
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
   const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
   const [selected, setSelected] = useState<Post | null>(null)
@@ -106,6 +117,14 @@ export default function App() {
   const [tipLabel, setTipLabel] = useState('')
   const [tipList, setTipList] = useState<TipAddress[]>([])
   const [publishingTips, setPublishingTips] = useState(false)
+
+  // Revocation/rotation state: the successor's PUBLIC key (never a
+  // private key), the next sequence number, and a two-step confirm
+  // for revoking — a revoke is terminal and cannot be undone.
+  const [successorKey, setSuccessorKey] = useState('')
+  const [revocationSeq, setRevocationSeq] = useState('1')
+  const [publishingRevocation, setPublishingRevocation] = useState(false)
+  const [revokeArmed, setRevokeArmed] = useState(false)
 
   // Identity import state
   const [importKey, setImportKey] = useState('')
@@ -171,6 +190,49 @@ export default function App() {
       cancelled = true
     }
   }, [encryptedPosts])
+
+  // When the feed loads, ask the node for revocation statements for
+  // the distinct authors on screen (bounded, best-effort) and
+  // resolve each key's status here, from the verified statements.
+  // Failures are ignored — the node may not know, or may not answer
+  // at all — and never block the feed: no banner is shown for a key
+  // whose status could not be checked, which is not proof the key
+  // is active. Keyed on the posts, not the node URL, so typing a
+  // node address does not refetch per keystroke; a refresh reloads
+  // the posts and this runs again against the new node.
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const authors = [
+        ...new Set([...posts, ...encryptedPosts].map((p) => p.author)),
+      ].slice(0, 50)
+      if (authors.length === 0) return
+      const client = new NodeClient(nodeUrl)
+      const entries = await Promise.all(
+        authors.map(async (author) => {
+          try {
+            const statements = await client.fetchRevocation(author)
+            if (!statements || statements.length === 0) return null
+            return [author, await resolveKeyStatus(statements, author)] as const
+          } catch {
+            return null
+          }
+        }),
+      )
+      if (cancelled) return
+      setKeyStatuses((prev) => {
+        const next = new Map(prev)
+        for (const entry of entries) {
+          if (entry) next.set(entry[0], entry[1])
+        }
+        return next
+      })
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posts, encryptedPosts])
 
   const visiblePosts = useMemo(() => {
     return posts.filter((p) => {
@@ -346,6 +408,92 @@ export default function App() {
     }
   }
 
+  // After publishing a statement, re-read our own status from the
+  // node and resolve it locally, so the banner state shown here is
+  // the verified one. Best-effort: a failure leaves the old state.
+  const refreshOwnKeyStatus = async (author: string) => {
+    try {
+      const client = new NodeClient(nodeUrl)
+      const statements = await client.fetchRevocation(author)
+      if (statements && statements.length > 0) {
+        const status = await resolveKeyStatus(statements, author)
+        setKeyStatuses((prev) => new Map(prev).set(author, status))
+      }
+    } catch {
+      // The statement may still be replicating; the next feed load
+      // checks again.
+    }
+  }
+
+  const parseRevocationSeq = (): number | null => {
+    const seq = Number(revocationSeq)
+    if (!Number.isSafeInteger(seq) || seq < 1) {
+      setNotice('Sequence number must be a whole number starting at 1, higher than any you have used before for this key.')
+      return null
+    }
+    return seq
+  }
+
+  const handlePublishCommitment = async () => {
+    if (!identity) {
+      setNotice('Create an identity first (Identity tab).')
+      return
+    }
+    const seq = parseRevocationSeq()
+    if (seq === null) return
+    setPublishingRevocation(true)
+    try {
+      const statement = await createCommitStatement(identity, successorKey, seq)
+      const client = new NodeClient(nodeUrl)
+      const ok = await client.publishRevocation(statement).catch(() => false)
+      if (ok) await refreshOwnKeyStatus(identity.publicKeyHex)
+      setNotice(
+        ok
+          ? `Successor pre-commitment published (seq ${seq}). Only the hash of the successor key was revealed. Back up the successor private key offline — if you lose it, a later rotation points readers to a dead identity.`
+          : 'Signed locally, but no node accepted it — check the sequence number is higher than any you used before, then try again when a node answers.',
+      )
+    } catch (error) {
+      setNotice(`Pre-commitment rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+    } finally {
+      setPublishingRevocation(false)
+    }
+  }
+
+  const handleRevokeKey = async () => {
+    if (!identity) {
+      setNotice('Create an identity first (Identity tab).')
+      return
+    }
+    // Two-step confirm: the first click arms, the second signs and
+    // publishes. A revoke is terminal — no statement can undo it.
+    if (!revokeArmed) {
+      setRevokeArmed(true)
+      return
+    }
+    const seq = parseRevocationSeq()
+    if (seq === null) return
+    setPublishingRevocation(true)
+    try {
+      const successor = successorKey.trim() ? successorKey : null
+      const statement = await createRevokeStatement(identity, successor, seq)
+      const client = new NodeClient(nodeUrl)
+      const ok = await client.publishRevocation(statement).catch(() => false)
+      if (ok) await refreshOwnKeyStatus(identity.publicKeyHex)
+      setNotice(
+        ok
+          ? successor
+            ? `Key revoked and rotated (seq ${seq}). Readers will see the banner and may choose to follow the successor — followers do not transfer automatically. Publish under the successor key from now on (import it in the Identity tab).`
+            : `Key revoked with no successor (seq ${seq}). Readers will see this key as retired. This cannot be undone.`
+          : 'Signed locally, but no node accepted it — check the sequence number is higher than any you used before, then try again when a node answers.',
+      )
+    } catch (error) {
+      setNotice(`Revocation rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+    } finally {
+      setPublishingRevocation(false)
+      setRevokeArmed(false)
+    }
+  }
+
   return (
     <div className="app">
       <header className="header">
@@ -433,6 +581,11 @@ export default function App() {
                 onBlock={toggleBlock}
                 nodeUrl={nodeUrl}
               />
+              <RevocationBanner
+                status={keyStatuses.get(selected.author)}
+                follows={follows}
+                onFollow={toggleFollow}
+              />
               <div
                 className="post-body"
                 dangerouslySetInnerHTML={{ __html: renderMarkdown(selected.body) }}
@@ -458,6 +611,11 @@ export default function App() {
                     onFollow={toggleFollow}
                     onBlock={toggleBlock}
                     nodeUrl={nodeUrl}
+                  />
+                  <RevocationBanner
+                    status={keyStatuses.get(post.author)}
+                    follows={follows}
+                    onFollow={toggleFollow}
                   />
                   <p className="excerpt">{post.body.slice(0, 200)}{post.body.length > 200 ? '…' : ''}</p>
                   <div className="tags">
@@ -486,6 +644,7 @@ export default function App() {
                     follows={follows}
                     onFollow={toggleFollow}
                     onBlock={toggleBlock}
+                    status={keyStatuses.get(post.author)}
                   />
                 ))}
               </ul>
@@ -624,6 +783,98 @@ export default function App() {
             </button>
             {tipList.length > 0 && <span className="as">{tipList.length} address(es)</span>}
           </div>
+          <h2>Key revocation &amp; rotation</h2>
+          <p className="hint">
+            If this key is ever lost or stolen, a signed revocation is how you tell readers
+            &ldquo;that key is no longer me&rdquo;. The strong form is planned ahead: generate a
+            successor identity offline, back up its private key, and publish a{' '}
+            <strong>pre-commitment</strong> now — only the hash of the successor public key is
+            revealed. A later rotation to that successor is then a <em>committed</em> rotation.
+            Without a pre-commitment, a rotation is <em>uncommitted</em>: anyone holding this key
+            could have signed it, and readers are told to verify the successor out-of-band.
+            Revoking is <strong>irreversible</strong> — no statement can un-revoke a key — and it
+            is not a takedown: your posts stay readable, with a banner. Followers, tip profiles,
+            and reputation do not transfer to the successor automatically.
+          </p>
+          {identity && keyStatuses.get(identity.publicKeyHex) && (
+            <p className="hint">
+              This key&rsquo;s current status on the node:{' '}
+              <strong>{keyStatuses.get(identity.publicKeyHex)?.state}</strong>
+              {keyStatuses.get(identity.publicKeyHex)?.seq != null
+                ? ` (seq ${keyStatuses.get(identity.publicKeyHex)?.seq})`
+                : ''}
+              . Your next statement needs a higher sequence number.
+            </p>
+          )}
+          <div className="tips-form">
+            <input
+              value={successorKey}
+              onChange={(e) => {
+                setSuccessorKey(e.target.value)
+                setRevokeArmed(false)
+              }}
+              placeholder="successor PUBLIC key (64 hex chars) — never a private key"
+              spellCheck={false}
+              style={{ flex: '1 1 320px' }}
+            />
+            <label className="node-url">
+              seq:
+              <input
+                value={revocationSeq}
+                onChange={(e) => {
+                  setRevocationSeq(e.target.value)
+                  setRevokeArmed(false)
+                }}
+                inputMode="numeric"
+                spellCheck={false}
+                style={{ width: '70px' }}
+              />
+            </label>
+          </div>
+          <p className="hint">
+            The sequence number must increase with every statement for this key (first statement:
+            1; pre-commitment first, then a higher number to revoke). Paste only the
+            successor&rsquo;s <strong>public</strong> key here. For a plain retirement with no
+            successor, leave the successor field empty and revoke.
+          </p>
+          <div className="writer-actions">
+            <button
+              className="btn"
+              onClick={() => void handlePublishCommitment()}
+              disabled={publishingRevocation || !identity || !successorKey.trim()}
+            >
+              {publishingRevocation ? 'Signing & publishing…' : 'Sign & publish pre-commitment'}
+            </button>
+            <button
+              className="btn danger"
+              onClick={() => void handleRevokeKey()}
+              disabled={publishingRevocation || !identity}
+            >
+              {publishingRevocation
+                ? 'Signing & publishing…'
+                : revokeArmed
+                  ? successorKey.trim()
+                    ? 'Confirm: revoke this key and rotate — irreversible'
+                    : 'Confirm: revoke this key with no successor — irreversible'
+                  : successorKey.trim()
+                    ? 'Revoke this key & rotate to successor…'
+                    : 'Revoke this key (retire, no successor)…'}
+            </button>
+            {revokeArmed && (
+              <button className="btn" onClick={() => setRevokeArmed(false)}>
+                Cancel
+              </button>
+            )}
+          </div>
+          {revokeArmed && (
+            <p className="warn-box">
+              <strong>Last check before this becomes permanent.</strong> Make sure the successor
+              private key is backed up offline and that you can import it — rotating to a key
+              whose backup is lost points readers to a dead identity. After revoking, publish
+              under the successor key; this key stays retired forever, and anyone holding it can
+              still sign posts that readers will see under the revoked banner.
+            </p>
+          )}
           {body && (
             <div className="preview">
               <h3>Preview</h3>
@@ -691,9 +942,73 @@ export default function App() {
           Voluntary tips are live: authors publish signed payment addresses and readers tip them
           directly — no processor, no cut. Encrypted posts are live too: an author can lock a
           post's body behind a key they sell or share through their own channel, while the title
-          stays public. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
+          stays public. Key revocation is live too: authors can pre-commit to a successor key
+          and later revoke or rotate, and readers see a verified banner on posts from a retired
+          key — a warning, never a takedown. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
         </p>
       </footer>
+    </div>
+  )
+}
+
+function RevocationBanner({
+  status,
+  follows,
+  onFollow,
+}: {
+  status: KeyStatus | undefined
+  follows: Set<string>
+  onFollow: (author: string) => void
+}) {
+  // The status was resolved in this browser from the author's
+  // signed statements (see lib/revocation.ts) — the node's own
+  // resolved status is never trusted. The wording never claims the
+  // key was stolen: revocation proves a statement was signed by the
+  // key, not who held it, which is why committed and uncommitted
+  // rotations are labelled differently. Posts stay readable and
+  // nothing is hidden or auto-followed: revocation is a warning to
+  // the reader, not a takedown, and following the successor is the
+  // reader's choice. A published pre-commitment (key still active)
+  // gets only a small note, mirroring the publication page.
+  if (!status || status.state === 'active') return null
+  if (status.state === 'committed') {
+    return (
+      <p className="revocation-note" onClick={(e) => e.stopPropagation()}>
+        Key pre-commitment published: this author has committed to a successor key (hash only;
+        the successor is not yet revealed). The key itself is not revoked.
+      </p>
+    )
+  }
+  const successor = status.successor
+  return (
+    <div className="revocation-banner" onClick={(e) => e.stopPropagation()}>
+      {status.state === 'rotated' && successor ? (
+        <>
+          <p>
+            <strong>This key has been revoked and rotated.</strong> The author key is retired;
+            the successor key is <span className="author">anon-{successor.slice(0, 12)}</span>{' '}
+            (<code>{successor}</code>).{' '}
+            {status.committed
+              ? 'This rotation matches a successor commitment the author published with an earlier sequence number — a committed rotation.'
+              : 'This rotation does not match any earlier successor commitment — an uncommitted rotation. Anyone holding this key could have signed it, so verify the successor out-of-band before trusting it.'}
+          </p>
+          <p>
+            Posts from the old key remain readable: revocation is not a takedown, and post
+            timestamps are author-asserted. Following the successor is your choice — nothing
+            transfers automatically.
+          </p>
+          <button className="btn tiny" onClick={() => onFollow(successor)}>
+            {follows.has(successor) ? '✓ following successor' : '+ follow successor'}
+          </button>
+        </>
+      ) : (
+        <p>
+          <strong>This key has been revoked.</strong> The author key is retired with no successor
+          named. Anyone holding the key could have signed the revocation, so treat new posts
+          from this key with suspicion. Posts remain readable: revocation is not a takedown, and
+          post timestamps are author-asserted.
+        </p>
+      )}
     </div>
   )
 }
@@ -704,12 +1019,14 @@ function LockedPostCard({
   follows,
   onFollow,
   onBlock,
+  status,
 }: {
   post: EncryptedPost
   verified: boolean | undefined
   follows: Set<string>
   onFollow: (author: string) => void
   onBlock: (author: string) => void
+  status: KeyStatus | undefined
 }) {
   // Unlock state lives only in this component's memory: the decrypted
   // body is never written to localStorage, never cached, never sent
@@ -746,6 +1063,7 @@ function LockedPostCard({
           block author
         </button>
       </div>
+      <RevocationBanner status={status} follows={follows} onFollow={onFollow} />
       <p className="excerpt">
         This post is encrypted — only readers with the decryption key can read it. The author
         sells or shares the key through their own channel; the node hosts only the envelope.

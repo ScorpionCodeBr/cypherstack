@@ -146,6 +146,37 @@ holds the key says so".
   page, so readers following the old key learn where the author
   went.
 
+## Frontend
+
+The React reader/writer handles revocation end to end
+(`frontend/src/lib/revocation.ts` mirrors
+`cypherstack/revocation.py` exactly — same canonical form, content
+IDs, signatures, and validation; `scripts/revocation_check.py`
+proves byte-identical statements and agreeing status resolution
+against the Python library):
+
+- **Reader.** When the feed loads, the reader fetches revocation
+  statements for the distinct post/encrypted-post authors on screen
+  (bounded, best-effort, never blocking the feed) and resolves each
+  key's status in the browser from the verified statements — the
+  node's own resolved `status` is deliberately not trusted; a node
+  is a witness, not an authority. Posts (plain and locked) by a
+  revoked or rotated key carry a banner: retired vs rotated,
+  committed vs uncommitted with the honest wording above, the
+  successor pseudonym and full key, and a button to follow the
+  successor. Nothing is hidden and nobody is auto-followed:
+  revocation is not a takedown, and following the successor is the
+  reader's choice. A published pre-commitment (key not yet revoked)
+  shows only a small note, mirroring the publication page.
+- **Writer.** The Write tab has a revocation section: publish a
+  pre-commitment for a successor public key, or revoke/rotate the
+  current key (two-step confirm, since a revoke is terminal), with
+  an explicit sequence number and warnings to back up the successor
+  first and to paste only its public key. The successor identity
+  itself is still generated and backed up by the author — the
+  frontend does not generate or store it; after rotating, the
+  author imports it in the Identity tab and publishes under it.
+
 ## Author workflow
 
 1. Generate a successor identity offline and back it up like the
@@ -193,7 +224,18 @@ holds the key says so".
   canonical form and difference from the author key, not for proof
   that anyone holds its private key. Committing to a key whose
   backup is then lost rotates readers to a dead identity.
-- **No frontend yet.** The Python reference core, node routes,
-  gossip, and the publication-page banner are implemented; the
-  React reader/writer does not create, display, or follow revocation
-  statements yet. That is the follow-up.
+- **Frontend coverage is feed-bounded.** The reader checks the
+  authors whose posts it has loaded (at most 50 distinct keys per
+  load) against the one node it is talking to. No banner therefore
+  means "no statement seen here", never "this key is active": a
+  node that has not received the statement, or an author outside
+  the loaded feed, shows nothing. The writer's sequence number is
+  entered by hand (the current status on the node is shown as a
+  hint when known); a reused or lower `seq` is refused by the node
+  rather than silently replacing a newer statement.
+- **JavaScript sequence numbers.** The Python library accepts
+  `seq` up to 2^63 - 1; a JavaScript number cannot represent
+  integers above 2^53 - 1 exactly, so the frontend refuses a
+  non-safe-integer `seq` instead of verifying a rounded number the
+  author never signed. Not a practical limit on rotations, but a
+  real divergence between the two implementations.

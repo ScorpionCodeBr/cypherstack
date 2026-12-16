@@ -135,12 +135,17 @@ Local deletion that sticks is implemented too: an operator-deleted
 post, encrypted envelope, or tip profile (and any pruned post) is
 remembered persistently and gossip cannot resurrect it
 (see [`docs/DELETION.md`](docs/DELETION.md)).
+Key revocation and rotation are implemented end to end too: an
+author can pre-commit to a successor key while safe and later
+revoke or rotate, readers see a verified committed/uncommitted
+banner on posts from a retired key, and revocation is a warning,
+never a takedown (see [`docs/REVOCATION.md`](docs/REVOCATION.md)).
 A public network-status page is implemented too: any node serves
 `GET /status` (copies per post and sampled node count, computed from
 public gossip listings, never from tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-498 Python tests passing; the frontend production build passes. The
+499 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a
