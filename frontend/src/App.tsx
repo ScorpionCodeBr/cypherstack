@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  MAX_BODY_BYTES,
+  MAX_TAGS,
+  MAX_TAG_CHARS,
+  MAX_TITLE_CHARS,
   createPost,
   forgetIdentity,
   generateIdentity,
@@ -29,6 +33,7 @@ import {
 } from './lib/timekeeping'
 import { searchEncryptedPosts, searchPosts } from './lib/search'
 import {
+  MAX_CIPHERTEXT_BYTES,
   createEncryptedPost,
   decryptBody,
   keyToHex,
@@ -164,8 +169,13 @@ export default function App() {
   const [retractArmedCid, setRetractArmedCid] = useState<string | null>(null)
   const [retractingCid, setRetractingCid] = useState<string | null>(null)
 
-  // Identity import state
+  // Identity import state. Forgetting the current identity and
+  // importing over it are both one-way doors when the private key
+  // was never backed up, so both take two clicks: the first arms
+  // and states the consequence, the second does it.
   const [importKey, setImportKey] = useState('')
+  const [forgetArmed, setForgetArmed] = useState(false)
+  const [importArmed, setImportArmed] = useState(false)
 
   // Stamp first sightings (never refreshed), persist the record, and
   // order by effective time. Returns the ordered posts.
@@ -403,14 +413,38 @@ export default function App() {
     setNotice('Identity created locally. Your private key never leaves this browser — back it up below.')
   }
 
+  const handleForgetIdentity = () => {
+    // Two-step confirm: forgetting is irreversible in this browser,
+    // and without an offline backup the pseudonym is gone for good.
+    if (!forgetArmed) {
+      setForgetArmed(true)
+      return
+    }
+    forgetIdentity()
+    setIdentity(null)
+    setForgetArmed(false)
+    setNotice('Identity forgotten in this browser. The key still exists wherever you backed it up.')
+  }
+
   const handleImportIdentity = () => {
+    // Importing over an existing identity replaces it in this
+    // browser — the same one-way door as forgetting — so that case
+    // takes a second, confirming click. With no identity loaded,
+    // there is nothing to lose and one click imports.
+    if (identity && !importArmed) {
+      setImportArmed(true)
+      return
+    }
     try {
       const imported = identityFromSecretHex(importKey.trim())
       saveIdentity(imported)
       setIdentity(imported)
       setImportKey('')
+      setImportArmed(false)
+      setForgetArmed(false)
       setNotice(`Identity imported: ${imported.pseudonym}`)
     } catch {
+      setImportArmed(false)
       setNotice('Invalid key — expected 64 hex characters (32 bytes).')
     }
   }
@@ -424,33 +458,71 @@ export default function App() {
       setNotice('A post needs a title and a body.')
       return
     }
+    // Protocol limits are checked here, in the open, before signing —
+    // never discovered as a silent refusal after the draft is gone.
+    const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+    const bodyBytes = new TextEncoder().encode(body).length
+    const bodyLimit = encryptPost ? MAX_CIPHERTEXT_BYTES : MAX_BODY_BYTES
+    if (title.trim().length > MAX_TITLE_CHARS) {
+      setNotice(`Not published: the title is ${title.trim().length} characters and the protocol limit is ${MAX_TITLE_CHARS}. Shorten it — your draft is untouched.`)
+      return
+    }
+    if (bodyBytes > bodyLimit) {
+      setNotice(`Not published: the body is ${bodyBytes.toLocaleString()} bytes and the limit is ${bodyLimit.toLocaleString()} bytes${encryptPost ? ' of ciphertext (about 1 MiB of text)' : ' (256 KiB)'}. Shorten it — your draft is untouched.`)
+      return
+    }
+    if (tagList.length > MAX_TAGS || tagList.some((t) => t.length > MAX_TAG_CHARS)) {
+      setNotice(`Not published: at most ${MAX_TAGS} tags, each at most ${MAX_TAG_CHARS} characters. Fix the tags — your draft is untouched.`)
+      return
+    }
+    if (new Set(tagList).size !== tagList.length) {
+      setNotice('Not published: tags must be unique — remove the duplicate. Your draft is untouched.')
+      return
+    }
     setPublishing(true)
     try {
-      const tagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
       if (encryptPost) {
         // The body is encrypted locally with a fresh random key; only
         // the signed envelope travels to the node. The key is shown
         // once below — save it now, it is never stored or sent.
         const { post, key } = await createEncryptedPost(identity, title, body, tagList)
         const client = new NodeClient(nodeUrl)
-        const ok = await client.publishEncrypted(post).catch(() => false)
-        // Your own envelope joins the offline cache too (ciphertext
-        // only — the key below is still shown once and stored
-        // nowhere), so it stays unlockable here offline.
-        const nextLocked = mergeEncryptedPosts(encryptedPosts, [post], firstSeen)
-        setEncryptedPosts(nextLocked)
-        saveCachedEncryptedPosts(localStorage, nextLocked, firstSeen)
-        setEncryptedVerified((prev) => new Map(prev).set(post.cid, true))
+        // Confirmed means read back from the node: a node answers
+        // "stored" even when its quota silently drops the envelope,
+        // so anything less than a read-back keeps the draft.
+        const result = await client.publishEncrypted(post)
+        // The key is shown either way — it is the only copy, and the
+        // envelope may exist on the node even when confirmation
+        // failed on the way back.
         setPublishedKey(keyToHex(key))
         setKeyCopied(false)
-        setTitle('')
-        setBody('')
-        setTags('')
-        setNotice(
-          ok
-            ? `Encrypted post published. CID: ${post.cid.slice(0, 24)}… — save the key below now: it is shown once and never sent to the node.`
-            : `Encrypted locally (CID ${post.cid.slice(0, 24)}…), but no node was reachable — save the key below now, then publish again when a node answers.`,
-        )
+        if (result.confirmed) {
+          // Your own confirmed envelope joins the offline cache too
+          // (ciphertext only — the key below is still shown once
+          // and stored nowhere), so it stays unlockable here offline.
+          const nextLocked = mergeEncryptedPosts(encryptedPosts, [post], firstSeen)
+          setEncryptedPosts(nextLocked)
+          saveCachedEncryptedPosts(localStorage, nextLocked, firstSeen)
+          setEncryptedVerified((prev) => new Map(prev).set(post.cid, true))
+          setTitle('')
+          setBody('')
+          setTags('')
+          setNotice(
+            `Encrypted post published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — save the key below now: it is shown once and never sent to the node.`,
+          )
+        } else if (result.status === null) {
+          setNotice(
+            `Not published: no node answered at ${nodeUrl}. Your draft is kept below — check the node address or run a volunteer node, then publish again. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…); publishing the draft again creates a fresh envelope with a fresh key.`,
+          )
+        } else if (result.error) {
+          setNotice(
+            `Not published: the node refused it (HTTP ${result.status}: ${result.error}). Your draft is kept below. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…); publishing the draft again creates a fresh envelope with a fresh key.`,
+          )
+        } else {
+          setNotice(
+            `Not published: the node answered but does not hold this envelope — it refused it under its local policy (anti-spam quota, denylist, or pruning). Your draft is kept below; try another node or wait for the quota window. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…).`,
+          )
+        }
         // Stay on the Write tab: the key box below is the only copy.
         return
       }
@@ -461,21 +533,45 @@ export default function App() {
         tagList,
       )
       const client = new NodeClient(nodeUrl)
-      const ok = await client.publish(post).catch(() => false)
+      // Confirmed means read back from the node. A node answers
+      // "stored" even when its anti-spam quota silently drops the
+      // post, so the draft is cleared — and "published" claimed —
+      // only when the node provably holds the exact signed post.
+      const result = await client.publish(post)
+      if (!result.confirmed) {
+        if (result.status === null) {
+          setNotice(
+            `Not published: no node answered at ${nodeUrl}. Your draft is kept below — check the node address or run a volunteer node, then publish again.`,
+          )
+        } else if (result.error) {
+          setNotice(
+            `Not published: the node refused it (HTTP ${result.status}: ${result.error}). Your draft is kept below.`,
+          )
+        } else {
+          setNotice(
+            'Not published: the node answered but does not hold this post — it refused it under its local policy (anti-spam quota, denylist, or pruning). Your draft is kept below; try another node or wait for the quota window.',
+          )
+        }
+        return
+      }
       const next = applyPosts([post, ...posts])
-      // Your own post joins the offline cache too, so it stays readable
-      // here even if the node never answers.
+      // Your own confirmed post joins the offline cache too, so it
+      // stays readable here even if the node later goes away.
       saveCachedPosts(localStorage, next, observePosts(firstSeen, next))
       setVerified((prev) => new Map(prev).set(post.cid, true))
       setTitle('')
       setBody('')
       setTags('')
       setNotice(
-        ok
-          ? `Published to the node. CID: ${post.cid.slice(0, 24)}… — volunteers will replicate it.`
-          : `Signed locally (CID ${post.cid.slice(0, 24)}…), but no node was reachable — the post is kept in this feed only. Run a volunteer node and publish again to spread it.`,
+        `Published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — volunteers will replicate it.`,
       )
       setTab('read')
+    } catch (error) {
+      // Signing/encryption itself failed (for example a body that
+      // seals past the ciphertext cap): say so, keep the draft.
+      setNotice(
+        `Not published: ${error instanceof Error ? error.message : 'could not sign the post'}. Your draft is kept below.`,
+      )
     } finally {
       setPublishing(false)
     }
@@ -649,6 +745,18 @@ export default function App() {
       setRetractArmedCid(null)
     }
   }
+
+  // Draft size against the protocol limits, shown live under the
+  // form so a limit is never discovered by silent refusal.
+  const draftTagList = tags.split(',').map((t) => t.trim()).filter(Boolean)
+  const draftBodyBytes = new TextEncoder().encode(body).length
+  const draftBodyLimit = encryptPost ? MAX_CIPHERTEXT_BYTES : MAX_BODY_BYTES
+  const draftOverLimit =
+    title.trim().length > MAX_TITLE_CHARS ||
+    draftBodyBytes > draftBodyLimit ||
+    draftTagList.length > MAX_TAGS ||
+    draftTagList.some((t) => t.length > MAX_TAG_CHARS) ||
+    new Set(draftTagList).size !== draftTagList.length
 
   return (
     <div className="app">
@@ -844,6 +952,10 @@ export default function App() {
             Title
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ideas are not crimes" />
           </label>
+          <p className="hint">
+            {title.trim().length} / {MAX_TITLE_CHARS} characters
+            {title.trim().length > MAX_TITLE_CHARS ? ' — over the protocol limit; shorten the title to publish.' : ''}
+          </p>
           <label>
             Body (Markdown)
             <textarea
@@ -853,10 +965,23 @@ export default function App() {
               placeholder={'Write freely.\n\nYour key is your byline. The network is your publisher.'}
             />
           </label>
+          <p className="hint">
+            {draftBodyBytes.toLocaleString()} / {draftBodyLimit.toLocaleString()} bytes
+            {encryptPost ? ' of ciphertext (about 1 MiB of text)' : ' (256 KiB)'}
+            {draftBodyBytes > draftBodyLimit ? ' — over the protocol limit; shorten the body to publish.' : ''}
+          </p>
           <label>
             Tags (comma-separated)
             <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="freedom, essay" />
           </label>
+          <p className="hint">
+            {draftTagList.length} / {MAX_TAGS} tags, each at most {MAX_TAG_CHARS} characters, no duplicates
+            {draftTagList.length > MAX_TAGS || draftTagList.some((t) => t.length > MAX_TAG_CHARS)
+              ? ' — over the protocol limit; fix the tags to publish.'
+              : new Set(draftTagList).size !== draftTagList.length
+                ? ' — a tag is duplicated; remove it to publish.'
+                : ''}
+          </p>
           <label className="toggle">
             <input
               type="checkbox"
@@ -875,9 +1000,10 @@ export default function App() {
             </p>
           )}
           <div className="writer-actions">
-            <button className="btn primary" onClick={() => void handlePublish()} disabled={publishing || !identity}>
-              {publishing ? 'Signing & publishing…' : 'Sign locally & publish'}
+            <button className="btn primary" onClick={() => void handlePublish()} disabled={publishing || !identity || draftOverLimit}>
+              {publishing ? 'Signing, publishing & confirming…' : 'Sign locally & publish'}
             </button>
+            {draftOverLimit && <span className="as">over a protocol limit above — nothing will be sent until it fits</span>}
             {identity && <span className="as">as {identity.pseudonym}</span>}
           </div>
           {publishedKey && (
@@ -1079,10 +1205,25 @@ export default function App() {
               </p>
               <textarea readOnly rows={2} value={identity.secretKeyHex} onFocus={(e) => e.target.select()} />
               <div className="writer-actions">
-                <button className="btn danger" onClick={() => { forgetIdentity(); setIdentity(null); setNotice('Identity forgotten in this browser. The key still exists wherever you backed it up.') }}>
-                  Forget this identity in this browser
+                <button className="btn danger" onClick={handleForgetIdentity}>
+                  {forgetArmed
+                    ? 'Confirm: forget this identity — irreversible without a backup'
+                    : 'Forget this identity in this browser…'}
                 </button>
+                {forgetArmed && (
+                  <button className="btn" onClick={() => setForgetArmed(false)}>
+                    Cancel
+                  </button>
+                )}
               </div>
+              {forgetArmed && (
+                <p className="warn-box">
+                  <strong>Last check.</strong> This deletes the private key from this browser.
+                  If you have not backed it up offline, the pseudonym {identity.pseudonym} is
+                  gone forever — there is no password reset, because there is nobody to reset
+                  it with. Your published posts stay on the network either way.
+                </p>
+              )}
             </>
           ) : (
             <div className="writer-actions">
@@ -1092,18 +1233,42 @@ export default function App() {
             </div>
           )}
           <h2>Import an existing identity</h2>
-          <p className="hint">Paste the 64-hex-character private key from a backup.</p>
+          <p className="hint">
+            Paste the 64-hex-character private key from a backup.
+            {identity
+              ? ` Importing replaces ${identity.pseudonym} in this browser — back up its private key above first if you ever want it back.`
+              : ''}
+          </p>
           <input
             value={importKey}
-            onChange={(e) => setImportKey(e.target.value)}
+            onChange={(e) => {
+              setImportKey(e.target.value)
+              setImportArmed(false)
+            }}
             placeholder="64 hex characters…"
             spellCheck={false}
           />
           <div className="writer-actions">
             <button className="btn" onClick={handleImportIdentity} disabled={!importKey.trim()}>
-              Import identity
+              {identity && importArmed
+                ? `Confirm: replace ${identity.pseudonym} with the imported identity`
+                : identity
+                  ? 'Import identity (replaces current)…'
+                  : 'Import identity'}
             </button>
+            {identity && importArmed && (
+              <button className="btn" onClick={() => setImportArmed(false)}>
+                Cancel
+              </button>
+            )}
           </div>
+          {identity && importArmed && (
+            <p className="warn-box">
+              <strong>Last check.</strong> The current private key will be overwritten in this
+              browser. Without an offline backup of it, {identity.pseudonym} cannot be
+              recovered here. Published posts stay on the network either way.
+            </p>
+          )}
         </main>
       )}
 
@@ -1118,7 +1283,7 @@ export default function App() {
           and later revoke or rotate, and readers see a verified banner on posts from a retired
           key — a warning, never a takedown. Author retract is live too: you can sign a
           tombstone for your own post and nodes that verify it stop serving it — copies
-          already downloaded are not erased. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
+          already downloaded are not erased. <a href="https://github.com/ScorpionCodeBr/cypherstack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
         </p>
       </footer>
     </div>

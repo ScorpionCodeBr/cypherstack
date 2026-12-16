@@ -2,9 +2,9 @@
 
 # CypherStack — The Uncensorable Substack
 
-[![License: MIT](https://img.shields.io/github/license/ScorpionCodeBr/cypherstack-uncensorable-substack)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/ScorpionCodeBr/cypherstack-uncensorable-substack)](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/stargazers)
-[![CI](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/actions/workflows/ci.yml/badge.svg)](https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/ScorpionCodeBr/cypherstack)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/ScorpionCodeBr/cypherstack)](https://github.com/ScorpionCodeBr/cypherstack/stargazers)
+[![CI](https://github.com/ScorpionCodeBr/cypherstack/actions/workflows/ci.yml/badge.svg)](https://github.com/ScorpionCodeBr/cypherstack/actions/workflows/ci.yml)
 
 **A Substack no one can shut down.** Writers publish under a cryptographic
 key, not a name. Readers follow authors by public key, not by account.
@@ -58,8 +58,8 @@ reader ◄── verified post ────────────────�
 Requires Python 3.10+ (and Node.js 20+ only if you want the frontend).
 
 ```bash
-git clone https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack.git
-cd cypherstack-uncensorable-substack
+git clone https://github.com/ScorpionCodeBr/cypherstack.git
+cd cypherstack
 
 # 1. Run the tests and the end-to-end demo
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -157,7 +157,7 @@ node count, computed from public gossip listings, never from
 tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-561 Python tests passing; the frontend production build passes. The
+567 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

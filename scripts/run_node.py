@@ -42,6 +42,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -50,7 +51,7 @@ from cypherstack.node import VolunteerNode  # noqa: E402
 from cypherstack.pruning import PrunePolicy  # noqa: E402
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run a CypherStack volunteer node.")
     parser.add_argument("--name", default="volunteer-node",
                         help="human-readable node name")
@@ -106,7 +107,29 @@ def main() -> int:
     parser.add_argument("--max-new-authors-per-day", type=int,
                         default=None,
                         help="anti-spam: brand-new author keys that may start publishing here per sliding day (default: 100; -1 disables the cap, 0 admits no new authors; pinned authors are exempt)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    # Operator mistakes are usage errors with a clean message and a
+    # nonzero exit — never a traceback. Anything the checks below
+    # cannot see (address in use, unreadable data directory, bad TLS
+    # files) is caught around node construction/serving further down.
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.sync_every < 1:
+        parser.error("--sync-every must be at least 1 second")
+    for flag, value in (("--max-posts", args.max_posts),
+                        ("--max-age-days", args.max_age_days),
+                        ("--max-bytes-mb", args.max_bytes_mb)):
+        if value is not None and value < 0:
+            parser.error(f"{flag} must not be negative")
+    if (args.tls_cert is None) != (args.tls_key is None):
+        parser.error("--tls-cert and --tls-key must be given together")
+    for peer in args.peer:
+        parsed = urlparse(peer)
+        if parsed.scheme.lower() not in ("http", "https", "ws", "wss") \
+                or not parsed.netloc:
+            parser.error(
+                f"--peer must be an http(s):// or ws(s):// URL: {peer!r}")
 
     def quota(value, default, flag):
         """CLI quota: unset keeps the default, -1 disables (None),
@@ -147,28 +170,34 @@ def main() -> int:
             pinned_authors=frozenset(args.pin_author),
         )
 
-    node = VolunteerNode(args.name, args.data, port=args.port,
-                         prune_policy=policy,
-                         admission_policy=admission_policy,
-                         tls_cert=args.tls_cert, tls_key=args.tls_key,
-                         tls_cafile=args.tls_cafile,
-                         tor_proxy=args.tor_proxy,
-                         onion_address=args.onion_address)
-    for peer in args.peer:
-        node.add_peer(peer)
-    # Local deletions apply before serving or gossiping, so content
-    # the operator must not hold is gone (and refused) from the first
-    # round, not after it. A malformed content ID is a startup error.
-    for cid in args.undelete_cid:
-        if node.undelete_content(cid):
-            print(f"  undelete: {cid} may be fetched again")
-    for cid in args.delete_cid:
-        try:
-            node.delete_content(cid)
-        except ValueError as exc:
-            parser.error(str(exc))
-        print(f"  delete:   {cid} deleted from this node and refused")
-    node.serve(host=args.host)
+    try:
+        node = VolunteerNode(args.name, args.data, port=args.port,
+                             prune_policy=policy,
+                             admission_policy=admission_policy,
+                             tls_cert=args.tls_cert, tls_key=args.tls_key,
+                             tls_cafile=args.tls_cafile,
+                             tor_proxy=args.tor_proxy,
+                             onion_address=args.onion_address)
+        for peer in args.peer:
+            node.add_peer(peer)
+        # Local deletions apply before serving or gossiping, so content
+        # the operator must not hold is gone (and refused) from the first
+        # round, not after it. A malformed content ID is a startup error.
+        for cid in args.undelete_cid:
+            if node.undelete_content(cid):
+                print(f"  undelete: {cid} may be fetched again")
+        for cid in args.delete_cid:
+            try:
+                node.delete_content(cid)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print(f"  delete:   {cid} deleted from this node and refused")
+        node.serve(host=args.host)
+    except (ValueError, OSError) as exc:
+        # Bad data directory, unreadable TLS files, address in
+        # use, unknown host: one clean line, nonzero exit.
+        print(f"error: cannot start node: {exc}", file=sys.stderr)
+        return 1
 
     print(f"CypherStack volunteer node '{args.name}' is up.")
     print(f"  serving:  {node.base_url}")
@@ -186,8 +215,14 @@ def main() -> int:
     print(f"  anti-spam: {node.admission_policy.to_dict()} "
           "(local policy, receipt-time windows; see docs/ANTI_SPAM.md)")
     if policy is not None:
-        archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
-        pruned = node.prune(archive_path=archive_path)
+        try:
+            archive_path = _archive_path(args.archive_dir) if args.archive_dir else None
+            pruned = node.prune(archive_path=archive_path)
+        except OSError as exc:
+            print(f"error: startup pruning failed: {exc}",
+                  file=sys.stderr)
+            node.stop()
+            return 1
         print(f"  pruning:  {policy.to_dict()}"
               + (f" — {len(pruned)} item(s) pruned at startup"
                  if pruned else " — nothing to prune at startup"))
@@ -213,6 +248,12 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nShutting down. Stored posts remain on disk.")
         node.stop()
+    except (ValueError, OSError) as exc:
+        # A disk that filled up mid-prune, an archive directory that
+        # vanished: stop cleanly with the reason, not a traceback.
+        print(f"error: node stopped: {exc}", file=sys.stderr)
+        node.stop()
+        return 1
     return 0
 
 
