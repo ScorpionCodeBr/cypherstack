@@ -10,6 +10,9 @@
  *                   GET  /author/<hex>/revocation
  *                                       -> { author, status, statements }
  *                   POST /revocation    -> publish a signed revocation
+ *                   GET  /retracts      -> { cids: [...] } retracted CIDs
+ *                   GET  /retract/<cid> -> a signed retract tombstone
+ *                   POST /retract       -> publish a signed tombstone
  *                   GET  /info          -> node metadata
  *
  * The frontend never sends an identity, a private key, or any
@@ -22,6 +25,7 @@ import type { Post } from './crypto'
 import type { EncryptedPost } from './encrypted'
 import type { TipProfile } from './tips'
 import type { RevocationStatement } from './revocation'
+import type { RetractStatement } from './retract'
 
 export interface NodeInfo {
   node: string
@@ -146,6 +150,36 @@ export class NodeClient {
 
   async publishRevocation(statement: RevocationStatement): Promise<boolean> {
     const res = await fetch(`${this.baseUrl}/revocation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(statement),
+    })
+    return res.ok
+  }
+
+  /** List the post CIDs this node claims an author tombstone for.
+   *  The listing alone proves nothing — a lying node can name any
+   *  CID — so callers fetch and verify the statement itself (see
+   *  lib/retract.ts) before hiding anything. */
+  async listRetractedCids(): Promise<string[]> {
+    const res = await fetch(`${this.baseUrl}/retracts`)
+    if (!res.ok) throw new Error(`list retracts failed: ${res.status}`)
+    const data = (await res.json()) as { cids: string[] }
+    return Array.isArray(data.cids) ? data.cids : []
+  }
+
+  /** Fetch the signed tombstone for a retracted CID, or null when
+   *  this node knows none (404). The statement is returned
+   *  unverified; the reader verifies it locally. */
+  async fetchRetract(cid: string): Promise<RetractStatement | null> {
+    const res = await fetch(`${this.baseUrl}/retract/${cid}`)
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`retract ${cid} failed: ${res.status}`)
+    return (await res.json()) as RetractStatement
+  }
+
+  async publishRetract(statement: RetractStatement): Promise<boolean> {
+    const res = await fetch(`${this.baseUrl}/retract`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(statement),

@@ -60,6 +60,13 @@ The reader/writer. Runs entirely in the browser:
   to the node); a reader who holds the key decrypts locally, in
   memory — the key is never sent anywhere and the decrypted body is
   never cached. See `docs/ENCRYPTED_POSTS.md`.
+- **Retract** (`src/lib/retract.ts`, `src/App.tsx`): your own
+  posts carry a two-step retract control that signs a tombstone
+  locally and publishes it (`POST /retract`); on load, a post the
+  node still serves is hidden — and purged from the offline cache
+  — only when the fetched tombstone verifies and is signed by
+  that post's own author key, never on the node's listing alone.
+  See `docs/DELETION.md`.
 - **Offline fallback**: if no node answers, the reader shows the
   posts it already fetched, from a local cache labelled with its age
   (`offline — showing N cached post(s) from <date>`); with no cache

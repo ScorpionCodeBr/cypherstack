@@ -126,6 +126,17 @@ served.
   leaks. Limits: copies already downloaded are not
   erased, nodes may refuse tombstones, and whoever holds the
   author key can sign one. There is no retract-everything message.
+  The reader implements it too (`frontend/src/lib/retract.ts`,
+  byte-identical to `cypherstack/retract.py`, proved by
+  `scripts/retract_check.py`): your own posts carry a two-step
+  retract control that signs locally and publishes to the node,
+  and on load a post a node still serves is hidden — and purged
+  from the offline cache — only when the fetched tombstone
+  verifies and is signed by that post's own author key. The
+  `GET /retracts` listing alone hides nothing, a stranger's
+  tombstone hides nothing, and a failed listing is unknown
+  coverage, not proof nothing was retracted. A tombstone names a
+  plain post CID only; encrypted envelopes are not covered.
 - **Revocation statements are deliberately not deletable.** The
   record refuses `cs1-rev-…` IDs: hiding a revocation would let a
   stolen key look active on this node. An operator who must not
@@ -152,4 +163,8 @@ without re-push, malformed summaries dropped, forged and
 stranger-signed tombstones refused at the door, an older peer
 without summaries sent none, a tombstone for a locally deleted
 post still replicating, and the summary-read and session-send
-caps.
+caps. `tests/test_retract.py` (3 tests) pins the reader half:
+the TypeScript mirror agrees with Python (same RID and signature,
+tampering rejected, only the author retracts), and the reader's
+HTTP flow accepts the author's tombstone while refusing a
+stranger's.

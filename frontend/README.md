@@ -44,6 +44,10 @@ standalone. See [`docs/MOBILE_AND_OFFLINE.md`](../docs/MOBILE_AND_OFFLINE.md).
   pre-commitment/revoke statements, status resolved in the browser
   from the verified statements, byte-identical to the Python
   library) — see `docs/REVOCATION.md`.
+- `src/lib/retract.ts` — author-signed retract tombstones (signed
+  locally for your own posts, verified in the browser before a
+  post is hidden, byte-identical to the Python library) — see
+  `docs/DELETION.md`.
 - `src/lib/offline.ts` — offline cache of already-fetched posts
   (localStorage, 200 posts / ~1 MiB, newest first).
 - `src/lib/demoPosts.ts` — runtime-generated demo posts for offline use.

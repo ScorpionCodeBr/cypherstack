@@ -325,7 +325,14 @@
   1,000-tombstone session cap, older peers without summaries sent
   none; the local denylist does not suppress a tombstone, which
   is the author's public statement, not the deleted content),
-  7 tests in `tests/test_websocket_retract.py`. Of the other
+  7 tests in `tests/test_websocket_retract.py`. The reader caught
+  up 2026-12-16: `frontend/src/lib/retract.ts` mirrors
+  `cypherstack/retract.py` byte for byte (proved by
+  `scripts/retract_check.py`), your own posts carry a two-step
+  retract control, and the reader hides a still-served post only
+  on a verified tombstone signed by that post's own author key —
+  never on the node's listing alone — purging it from the offline
+  cache; 3 tests in `tests/test_retract.py`. Of the other
   three blockers, key revocation/rotation is implemented below
   (2026-12-15), and anti-spam/reliable time froze hybrid into
   spec v1 the same day (protocol floor + local policy; local rule

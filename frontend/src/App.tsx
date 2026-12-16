@@ -44,6 +44,10 @@ import {
   resolveKeyStatus,
   type KeyStatus,
 } from './lib/revocation'
+import {
+  createRetractStatement,
+  statementRetractsPost,
+} from './lib/retract'
 
 type Tab = 'read' | 'write' | 'identity'
 
@@ -142,6 +146,12 @@ export default function App() {
   const [publishingRevocation, setPublishingRevocation] = useState(false)
   const [revokeArmed, setRevokeArmed] = useState(false)
 
+  // Retract state: the CID whose retract button is armed (first
+  // click arms, second signs and publishes — a tombstone cannot be
+  // unsigned) and the CID currently being retracted.
+  const [retractArmedCid, setRetractArmedCid] = useState<string | null>(null)
+  const [retractingCid, setRetractingCid] = useState<string | null>(null)
+
   // Identity import state
   const [importKey, setImportKey] = useState('')
 
@@ -165,14 +175,38 @@ export default function App() {
     const client = new NodeClient(nodeUrl)
     try {
       const fetched = await client.fetchAllPosts()
-      const ordered = applyPosts(fetched)
-      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, fetched))
+      // Honour author tombstones locally too: a node may still
+      // serve a post its author retracted (an older node, or one
+      // that refuses tombstones), and the offline cache may hold
+      // it. The /retracts listing alone proves nothing — a lying
+      // node can name any CID — so each listed post on screen is
+      // hidden only when the fetched statement verifies and is
+      // signed by that post's own author key. A failed listing
+      // leaves coverage unknown, never proof nothing was
+      // retracted, and never blocks the feed.
+      const retractedCids = new Set(
+        await client.listRetractedCids().catch(() => [] as string[]),
+      )
+      const visible: Post[] = []
+      for (const post of fetched) {
+        if (retractedCids.has(post.cid)) {
+          const statement = await client
+            .fetchRetract(post.cid)
+            .catch(() => null)
+          if (statement && (await statementRetractsPost(statement, post))) {
+            continue
+          }
+        }
+        visible.push(post)
+      }
+      const ordered = applyPosts(visible)
+      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, visible))
       // Encrypted envelopes ride along, verified like posts. They are
       // not cached offline: a locked post needs the node, and a
       // decrypted body must never be written to disk by the reader.
       const locked = await client.fetchAllEncrypted().catch(() => [])
       setEncryptedPosts(locked)
-      setNodeStatus(`connected to node — ${fetched.length} post(s), ${locked.length} locked`)
+      setNodeStatus(`connected to node — ${visible.length} post(s), ${locked.length} locked`)
     } catch {
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts are
@@ -526,6 +560,45 @@ export default function App() {
     }
   }
 
+  const handleRetract = async (post: Post) => {
+    if (!identity || identity.publicKeyHex !== post.author) return
+    // Two-step confirm: the first click arms, the second signs and
+    // publishes. A tombstone cannot be unsigned, even though it
+    // cannot erase copies already downloaded either.
+    if (retractArmedCid !== post.cid) {
+      setRetractArmedCid(post.cid)
+      return
+    }
+    setRetractingCid(post.cid)
+    try {
+      const statement = await createRetractStatement(identity, post.cid)
+      const client = new NodeClient(nodeUrl)
+      const ok = await client.publishRetract(statement).catch(() => false)
+      if (ok) {
+        const remaining = posts.filter((p) => p.cid !== post.cid)
+        const ordered = applyPosts(remaining)
+        saveCachedPosts(
+          localStorage,
+          ordered,
+          observePosts(firstSeen, ordered),
+        )
+        if (selected?.cid === post.cid) setSelected(null)
+        setNotice(
+          'Retract tombstone published. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
+        )
+      } else {
+        setNotice(
+          'Signed locally, but no node accepted the tombstone — the post is still up. Try again when a node answers.',
+        )
+      }
+    } catch (error) {
+      setNotice(`Retract rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+    } finally {
+      setRetractingCid(null)
+      setRetractArmedCid(null)
+    }
+  }
+
   return (
     <div className="app">
       <header className="header">
@@ -623,6 +696,14 @@ export default function App() {
                 dangerouslySetInnerHTML={{ __html: renderMarkdown(selected.body) }}
               />
               <p className="cid">CID: <code>{selected.cid}</code></p>
+              {identity && identity.publicKeyHex === selected.author && (
+                <RetractButton
+                  post={selected}
+                  armed={retractArmedCid === selected.cid}
+                  busy={retractingCid === selected.cid}
+                  onRetract={handleRetract}
+                />
+              )}
             </article>
           ) : searchedPosts.length === 0 ? (
             <p className="empty">
@@ -655,6 +736,14 @@ export default function App() {
                       <span key={t} className="tag">#{t}</span>
                     ))}
                   </div>
+                  {identity && identity.publicKeyHex === post.author && (
+                    <RetractButton
+                      post={post}
+                      armed={retractArmedCid === post.cid}
+                      busy={retractingCid === post.cid}
+                      onRetract={handleRetract}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -976,10 +1065,52 @@ export default function App() {
           post's body behind a key they sell or share through their own channel, while the title
           stays public. Key revocation is live too: authors can pre-commit to a successor key
           and later revoke or rotate, and readers see a verified banner on posts from a retired
-          key — a warning, never a takedown. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
+          key — a warning, never a takedown. Author retract is live too: you can sign a
+          tombstone for your own post and nodes that verify it stop serving it — copies
+          already downloaded are not erased. <a href="https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
         </p>
       </footer>
     </div>
+  )
+}
+
+// Retract control, shown only on your own posts. Two-step: the
+// first click arms and states the limit plainly, the second signs
+// and publishes the tombstone. It stops the click from selecting
+// the post card underneath.
+function RetractButton({
+  post,
+  armed,
+  busy,
+  onRetract,
+}: {
+  post: Post
+  armed: boolean
+  busy: boolean
+  onRetract: (post: Post) => Promise<void>
+}) {
+  return (
+    <p className="retract-row" onClick={(e) => e.stopPropagation()}>
+      <button
+        className="btn small"
+        disabled={busy}
+        onClick={() => void onRetract(post)}
+      >
+        {busy
+          ? 'signing & publishing…'
+          : armed
+            ? 'sign & publish retract tombstone'
+            : 'retract this post'}
+      </button>
+      {armed && !busy && (
+        <span className="hint">
+          {' '}
+          Nodes that verify it stop serving this post and pass the
+          tombstone on. Copies already downloaded or archived are not
+          erased, and this cannot be unsigned.
+        </span>
+      )}
+    </p>
   )
 }
 
