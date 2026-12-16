@@ -66,9 +66,10 @@ class EmulationMetrics:
 
     Classification is by what the door answered, honestly: a
     statement stored as new counts ``delivered_new``; a stale replay
-    the door answers "not_newer" (tips, revocations) or an
-    already-known tombstone ("present") counts
-    ``delivered_present`` — it is not invalid, it is simply not
+    the door answers "not_newer" (tips, or a different revocation
+    statement at an equal or lower ``seq``) or an exact statement
+    already known ("present" — a revocation replay or a tombstone)
+    counts ``delivered_present`` — it is not invalid, it is simply not
     news; a door refusal — operator-denied tip profile, a
     revocation barred by the terminal/committed-final rules, a
     tombstone whose signer is not the held post's author, a
@@ -279,8 +280,10 @@ class EmulatedNetwork:
             else:
                 status = flight.target.publish_status(item)
             # The doors name outcomes differently — content doors
-            # answer "new"/"present", statement doors "stored" and
-            # (for a stale replay) "not_newer"; refusal is "refused"
+            # answer "new"/"present", statement doors "stored",
+            # "present" for an exact revocation/tombstone replay,
+            # and (for a stale different statement) "not_newer";
+            # refusal is "refused"
             # at most doors, "denied" for an operator-deleted
             # envelope or tip profile, "pruned" for pruning memory —
             # but the meanings line up, and the metrics count the

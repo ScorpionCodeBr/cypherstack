@@ -565,20 +565,31 @@ def test_statements_survive_loss_delay_and_duplication(
 
 
 def test_statement_status_doors_classify_outcomes(tmp_path, author):
-    # The status doors the emulation classifies by, directly: a
-    # stale replay is not_newer/present, a terminal rule is refused,
-    # a forgery is invalid — and the bool wrappers keep their old
-    # answers (retract: stored or already known is True).
+    # The status doors the emulation classifies by, directly: an
+    # exact replay is present, a different stale statement is
+    # not_newer, a terminal rule is refused, a forgery is invalid —
+    # and the bool wrappers answer True for stored-or-already-known
+    # (revocation and retract alike), so a duplicated delivery is
+    # delivered_present, never refused or invalid.
     node = _nodes(tmp_path, 1)[0]
     successor = _successor()
     commit = create_commit_statement(
         author, successor, seq=1, created_at=1700000000)
     assert node.publish_revocation_status(commit) == "stored"
-    assert node.publish_revocation_status(commit) == "not_newer"
-    assert not node.publish_revocation(commit)
+    assert node.publish_revocation_status(commit) == "present"
+    assert node.publish_revocation(commit)  # already known: True
+    rival = create_commit_statement(
+        author, Identity.from_seed(bytes([6]) * 32), seq=1,
+        created_at=1700000000)
+    assert node.publish_revocation_status(rival) == "not_newer"
+    assert not node.publish_revocation(rival)
     revoke = create_revoke_statement(
         author, successor, seq=2, created_at=1700000100)
     assert node.publish_revocation(revoke)  # committed rotation
+    # Exact commit/revoke replays after the committed rotation are
+    # present, not refused; a different later statement is refused.
+    assert node.publish_revocation_status(commit) == "present"
+    assert node.publish_revocation_status(revoke) == "present"
     later = create_revoke_statement(
         author, Identity.from_seed(bytes([9]) * 32), seq=3,
         created_at=1700000200)

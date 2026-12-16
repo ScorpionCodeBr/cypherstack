@@ -517,7 +517,26 @@
   banner is not proof a key is active; an evicted or cleared
   memory can lose the banner again if no node answers — see the
   offline item above), and the frontend refuses
-  non-safe-integer `seq` values Python would accept.
+  non-safe-integer `seq` values Python would accept. Extended
+  2026-12-16 (post-v1.0 hardening): revocation publish is
+  idempotent and confirmed by read-back — re-publishing the exact
+  statement a node already holds (same author/kind slot, same RID
+  and signature) answers "present" / HTTP 200 with no state change
+  and no WebSocket re-push, checked before the committed-final
+  and `seq` rules, where before the door answered 400 and both
+  publish paths told the author "no node accepted it" on a retry
+  after a timeout even though the node held and served that very
+  revoke; a different statement at an equal/lower `seq` stays
+  "not_newer", a different later statement after a committed
+  rotation stays "refused", a forgery stays "invalid". The Python
+  helper `publish_revocation_statement` and the frontend
+  `publishRevocation` now claim success only after reading the
+  exact verified statement back from
+  `GET /author/<hex>/revocation`, whatever the POST answered — so
+  a retry also succeeds against an older node that 400s the replay
+  but holds it, and a lying node answering 200 without holding it
+  confirms nothing. Confirmation proves only that this node
+  served it back then, never network-wide reach.
 - [x] Anti-spam, local half (adversarial review finding C1 — free
   identities plus gossip amplification meant one spammer could fill
   every volunteer's disk). Implemented 2026-12-15, local policy
@@ -557,10 +576,12 @@
   for content the node never held; the helpers now return True
   only after reading the exact signed document back (verified,
   same content ID and signature, same TLS/Tor transport rules),
-  with the revocation/retract helpers unchanged because their
-  doors answer refusals with 400; confirmation proves only that
-  this node served it back then, never network-wide reach;
-  7 tests in `tests/test_publish_helpers.py`.
+  with the retract helper unchanged because its door answers
+  refusals with 400 (the revocation helper joined the read-back
+  rule later the same day, for the opposite failure — see the key
+  revocation item above); confirmation proves only that this node
+  served it back then, never network-wide reach; tests in
+  `tests/test_publish_helpers.py`.
 
 - [x] Reliable time, local half (adversarial-review open question 4
   — the author-asserted `created_at` controlled feed order and

@@ -24,7 +24,10 @@
 import type { Post } from './crypto'
 import type { EncryptedPost } from './encrypted'
 import type { TipProfile } from './tips'
-import type { RevocationStatement } from './revocation'
+import {
+  verifyRevocationStatement,
+  type RevocationStatement,
+} from './revocation'
 import type { RetractStatement } from './retract'
 
 export interface NodeInfo {
@@ -214,13 +217,46 @@ export class NodeClient {
     return Array.isArray(data.statements) ? data.statements : null
   }
 
+  /** Publish a revocation statement and confirm by read-back:
+   *  true only when this node now serves the exact signed
+   *  statement (same author, kind, RID and signature, verified
+   *  here). The POST answer alone cannot be trusted in either
+   *  direction — a node answering 200 may not hold the statement,
+   *  and an older node answers an exact replay 400 even though it
+   *  holds and serves that very statement, which must not tell
+   *  the author "no node accepted it" about a revoke that is live
+   *  there. So the read-back runs whatever the POST answered
+   *  (including a lost answer), and it is the whole verdict: a
+   *  forged statement, or a different statement at an equal or
+   *  lower seq than the one held, confirms nothing. Confirmation
+   *  proves only that this node served it back then. */
   async publishRevocation(statement: RevocationStatement): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/revocation`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(statement),
-    })
-    return res.ok
+    try {
+      await fetch(`${this.baseUrl}/revocation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(statement),
+      })
+    } catch {
+      // The POST may still have landed; the read-back decides.
+    }
+    const held = await this.fetchRevocation(statement.author).catch(
+      () => null,
+    )
+    if (!held) return false
+    for (const candidate of held) {
+      if (
+        candidate &&
+        candidate.author === statement.author &&
+        candidate.kind === statement.kind &&
+        candidate.rid === statement.rid &&
+        candidate.signature === statement.signature &&
+        (await verifyRevocationStatement(candidate))
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
   /** List the post CIDs this node claims an author tombstone for.

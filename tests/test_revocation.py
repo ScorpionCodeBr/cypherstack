@@ -298,7 +298,19 @@ def test_node_seq_monotonicity_per_slot(tmp_path, author, successor):
                                     created_at=NOW)
     assert node.publish_revocation(newer)
     assert not node.publish_revocation(older)   # older never replaces
-    assert not node.publish_revocation(newer)   # equal never replaces
+    assert node.publish_revocation_status(older) == "not_newer"
+    # Re-publishing the exact held statement is idempotent: present,
+    # True, and still exactly one stored statement — a retry after a
+    # lost answer must not read as "no node accepted it".
+    assert node.publish_revocation_status(newer) == "present"
+    assert node.publish_revocation(newer)
+    # A *different* statement at the same seq is not present and
+    # never replaces the held one.
+    rival = create_commit_statement(author, Identity.generate(), seq=2,
+                                    created_at=NOW)
+    assert rival.rid != newer.rid
+    assert node.publish_revocation_status(rival) == "not_newer"
+    assert not node.publish_revocation(rival)
     stored = node.get_revocation_statements(author.public_key_hex)
     assert [s.rid for s in stored] == [newer.rid]
     # The revoke slot is independent: a revoke with a lower seq than
@@ -327,17 +339,32 @@ def test_node_late_commit_upgrades_to_committed(tmp_path, author, successor):
 
 def test_node_committed_rotation_is_final(tmp_path, author, successor):
     node = VolunteerNode("n", tmp_path / "n", port=_free_port())
-    assert node.publish_revocation(
-        create_commit_statement(author, successor, seq=1, created_at=NOW))
-    assert node.publish_revocation(
-        create_revoke_statement(author, successor, seq=2, created_at=NOW))
+    commit = create_commit_statement(author, successor, seq=1,
+                                     created_at=NOW)
+    revoke = create_revoke_statement(author, successor, seq=2,
+                                     created_at=NOW)
+    assert node.publish_revocation(commit)
+    assert node.publish_revocation(revoke)
     thief = Identity.generate()
     # A later uncommitted revoke (what a thief would sign) and a
     # later commit (erasing the evidence) are both refused.
+    assert node.publish_revocation_status(
+        create_revoke_statement(author, thief, seq=3,
+                                created_at=NOW)) == "refused"
     assert not node.publish_revocation(
         create_revoke_statement(author, thief, seq=3, created_at=NOW))
     assert not node.publish_revocation(
         create_commit_statement(author, thief, seq=3, created_at=NOW))
+    # But re-publishing the exact commit and the exact revoke this
+    # node already holds is present/True, not refused: the
+    # committed-final rule bars different statements, not a retry
+    # of the rotation itself. Still exactly two stored statements.
+    assert node.publish_revocation_status(commit) == "present"
+    assert node.publish_revocation_status(revoke) == "present"
+    assert node.publish_revocation(commit)
+    assert node.publish_revocation(revoke)
+    assert len(node.get_revocation_statements(
+        author.public_key_hex)) == 2
     status = node.revocation_status(author.public_key_hex)
     assert status.committed
     assert status.successor == successor.public_key_hex
@@ -388,9 +415,19 @@ def test_http_post_get_and_listing(live_node, author, successor):
     status, body = _post_json(live_node, "/revocation", commit.to_dict())
     assert status == 200 and body["stored"] and body["rid"] == commit.rid
     assert body["status"]["state"] == "committed"
-    # Replaying the same statement does not advance state: 400.
-    status, _ = _post_json(live_node, "/revocation", commit.to_dict())
-    assert status == 400
+    # Replaying the exact held statement is idempotent: 200, the
+    # same stored answer, and still one stored statement — a retry
+    # after a lost answer must not read as a refusal.
+    status, body = _post_json(live_node, "/revocation", commit.to_dict())
+    assert status == 200 and body["stored"] and body["rid"] == commit.rid
+    assert len(live_node.get_revocation_statements(
+        author.public_key_hex)) == 1
+    # A different statement at the same seq does not advance state
+    # and never replaces the held one: 400.
+    rival = create_commit_statement(author, Identity.generate(), seq=1)
+    assert _post_json(live_node, "/revocation", rival.to_dict())[0] == 400
+    assert [s.rid for s in live_node.get_revocation_statements(
+        author.public_key_hex)] == [commit.rid]
     status, raw = _get(live_node, "/revocations")
     assert status == 200
     assert json.loads(raw)["authors"] == [author.public_key_hex]
@@ -408,10 +445,16 @@ def test_http_post_get_and_listing(live_node, author, successor):
     bad = commit.to_dict()
     bad["seq"] = 7
     assert _post_json(live_node, "/revocation", bad)[0] == 400
-    # The remote publish helper speaks the same route.
+    # The remote publish helper speaks the same route, and
+    # retrying the exact revoke after the committed rotation is
+    # True — the node holds and serves that very statement.
     revoke = create_revoke_statement(author, successor, seq=2)
     assert publish_revocation_statement(
         f"http://127.0.0.1:{live_node.port}", revoke)
+    assert publish_revocation_statement(
+        f"http://127.0.0.1:{live_node.port}", revoke)
+    assert publish_revocation_statement(
+        f"http://127.0.0.1:{live_node.port}", commit)
     status = live_node.revocation_status(author.public_key_hex)
     assert status.state == "rotated" and status.committed
 

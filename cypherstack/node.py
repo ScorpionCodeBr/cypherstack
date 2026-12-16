@@ -866,21 +866,28 @@ class VolunteerNode:
                 continue
 
     def publish_revocation(self, statement: RevocationStatement) -> bool:
-        """Accept a revocation statement; True only when stored.
+        """Accept a revocation statement; True when stored or held.
 
         Thin wrapper over :meth:`publish_revocation_status`, kept
-        for the many callers that only need stored-or-not.
+        for the many callers that only need accepted-or-not. An
+        exact replay of a statement already held still answers
+        True, mirroring :meth:`publish_retract`, so retrying a
+        publish whose answer was lost does not error.
         """
-        return self.publish_revocation_status(statement) == "stored"
+        return self.publish_revocation_status(statement) in (
+            "stored", "present")
 
     def publish_revocation_status(
             self, statement: RevocationStatement) -> str:
         """Accept a revocation statement into this node (verified at
         the door) and report the outcome, mirroring
         :meth:`publish_tips_status`: "invalid" (verification
-        failed), "not_newer" (the slot for this kind already holds
-        an equal or higher ``seq`` — a stale replay, not an error),
-        "refused" (a terminal rule below bars it), or "stored".
+        failed), "present" (the exact statement — same author/kind
+        slot, same RID and signature — is already held; nothing
+        changes and nothing is re-pushed), "not_newer" (the slot
+        for this kind already holds a *different* statement with
+        an equal or higher ``seq``), "refused" (a terminal rule
+        below bars it), or "stored".
 
         The node keeps at most two statements per author — the newest
         ``commit`` and the newest ``revoke`` — each slot replaced
@@ -898,6 +905,17 @@ class VolunteerNode:
           accepted — a later uncommitted revoke is exactly what a
           thief holding the old key would sign.
 
+        The exact statement already held is the one exception to
+        both the ``seq`` rule and the committed-final rule: it is
+        "present", checked right after verification and before
+        either rule, because re-publishing it changes nothing —
+        and answering a retry after a lost response with a refusal
+        would tell the author "no node accepted it" about the very
+        revoke this node is serving. A *different* statement is
+        never present: at an equal or lower ``seq`` it stays
+        "not_newer", and after a committed rotation it stays
+        "refused".
+
         A commit older than the stored revoke is still accepted, so
         a pre-commitment that gossips in late can upgrade an
         uncommitted rotation to committed. A stored statement is
@@ -907,11 +925,18 @@ class VolunteerNode:
             return "invalid"
         with self._state_lock:
             slots = self._revocations.get(statement.author, {})
+            existing = slots.get(statement.kind)
+            if existing is not None \
+                    and existing.rid == statement.rid \
+                    and existing.signature == statement.signature:
+                # Exact replay of the held statement: idempotent,
+                # no state change, no WebSocket re-push (the push
+                # below is only for newly stored statements).
+                return "present"
             current = resolve_status(list(slots.values()),
                                      author=statement.author)
             if current.state == "rotated" and current.committed:
                 return "refused"  # committed rotation is final here
-            existing = slots.get(statement.kind)
             if existing is not None and statement.seq <= existing.seq:
                 return "not_newer"
             revoke = slots.get("revoke")
@@ -3128,7 +3153,8 @@ def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
                        read_back_path: str, max_bytes: int,
                        matches, *, timeout: int,
                        cafile: str | Path | None,
-                       tor_proxy: str | None) -> bool:
+                       tor_proxy: str | None,
+                       read_back_despite_refusal: bool = False) -> bool:
     """POST a document, then confirm by reading it back.
 
     The post, envelope and tip-profile doors answer
@@ -3141,11 +3167,20 @@ def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
     can — the same rule the frontend publish path follows
     (``frontend/src/lib/api.ts``). ``matches(body)`` decides
     whether the read-back body is that exact document, verified.
+
+    With ``read_back_despite_refusal`` (revocation statements) the
+    read-back runs even when the POST did not answer 200: an older
+    node refuses an exact replay with 400 even though it holds and
+    serves that statement, and a POST whose answer was lost may
+    still have landed. The read-back is then the whole verdict —
+    True only when the node serves the exact verified document,
+    so a forged or superseded statement still confirms nothing.
     """
     answer = _remote_request(node_url, post_path, timeout=timeout,
                              cafile=cafile, tor_proxy=tor_proxy,
                              data=payload)
-    if answer is None or answer[0] != 200:
+    if (answer is None or answer[0] != 200) \
+            and not read_back_despite_refusal:
         return False
     back = _remote_request(node_url, read_back_path, timeout=timeout,
                            cafile=cafile, tor_proxy=tor_proxy,
@@ -3272,16 +3307,51 @@ def publish_revocation_statement(node_url: str,
     Same transport rules as :func:`publish_post`: ``https://``
     peers are certificate-verified (system trust store, or
     ``cafile`` for a self-signed peer), and a ``.onion`` node
-    needs ``tor_proxy`` or the publish fails closed. Returns True
-    only when the node stored the statement (a statement that
-    does not advance the author's state there answers 400 — this
-    door has no silent drop, so no read-back is needed).
+    needs ``tor_proxy`` or the publish fails closed — for the
+    read-back too. Like :func:`publish_post`, True is claimed
+    only after reading the exact signed statement back from the
+    author's revocation route (same author, kind, RID and
+    signature, verified): the door's answer alone cannot be
+    trusted in either direction — a node answering 200 may not
+    hold the statement, and an older node answers an exact
+    replay 400 even though it holds and serves that very
+    statement, which must not tell the author "no node accepted
+    it" about a revoke that is live there. So the read-back runs
+    whatever the POST answered, and it is the whole verdict: a
+    forged statement, or a different statement at an equal or
+    lower ``seq`` than the one held, confirms nothing and
+    returns False, as does an unreachable node. Confirmation
+    proves only that this node served the statement back then,
+    never that it reached any other node or will keep serving it.
     """
-    answer = _remote_request(
-        node_url, "/revocation", timeout=timeout, cafile=cafile,
-        tor_proxy=tor_proxy,
-        data=statement.to_json().encode("utf-8"))
-    return answer is not None and answer[0] == 200
+    def matches(body: bytes) -> bool:
+        try:
+            data = loads_strict_json(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return False
+        if not isinstance(data, dict) \
+                or not isinstance(data.get("statements"), list):
+            return False
+        for entry in data["statements"]:
+            try:
+                held = RevocationStatement.from_dict(entry)
+            except (ValueError, KeyError, TypeError):
+                continue
+            if held.author == statement.author \
+                    and held.kind == statement.kind \
+                    and held.rid == statement.rid \
+                    and held.signature == statement.signature \
+                    and held.verify():
+                return True
+        return False
+
+    return _publish_confirmed(
+        node_url, "/revocation",
+        statement.to_json().encode("utf-8"),
+        f"/author/{statement.author}/revocation",
+        4 * MAX_REVOCATION_JSON_BYTES, matches,
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy,
+        read_back_despite_refusal=True)
 
 
 def publish_retract_statement(node_url: str,

@@ -86,11 +86,17 @@ holds the key says so".
 - **Monotonic sequence.** `seq` is a per-author sequence number
   starting at 1. A node keeps at most two statements per author —
   the newest `commit` and the newest `revoke` — and each is replaced
-  only by a strictly higher `seq`; an equal or older `seq` never
-  replaces the stored statement, so a replayed old statement cannot
-  overwrite a newer one. (Keeping the newest of each kind, rather
-  than only the newest overall, is what lets a node still check a
-  rotation against the pre-commitment after the revoke arrives.)
+  only by a strictly higher `seq`; a *different* statement at an
+  equal or older `seq` never replaces the stored statement, so a
+  replayed old statement cannot overwrite a newer one.
+  Re-publishing the exact statement already held (same author/kind
+  slot, same RID and signature) is idempotent instead: the node
+  answers it as already present, with no state change and no
+  re-push to subscribers, so retrying a publish whose answer was
+  lost does not read as a refusal. (Keeping the newest of each
+  kind, rather than only the newest overall, is what lets a node
+  still check a rotation against the pre-commitment after the
+  revoke arrives.)
 - **A revoke is terminal.** A `commit` with a higher `seq` than the
   stored revoke is refused: it could only erase the pre-commitment
   evidence, never un-revoke the key. A `commit` with a lower `seq`
@@ -98,8 +104,12 @@ holds the key says so".
   gossips in late can upgrade an uncommitted rotation to committed.
 - **A committed rotation is final on a node that has seen it.** Once
   the stored statements resolve to a committed rotation, no further
-  statement for that author is accepted there — a later uncommitted
-  revoke is exactly what a thief holding the old key would sign.
+  *different* statement for that author is accepted there — a later
+  uncommitted revoke is exactly what a thief holding the old key
+  would sign. The exact commit and revoke already held are the one
+  exception: re-publishing either is answered as already present,
+  because it changes nothing and a retry must not be told the
+  rotation was refused by the node serving it.
 - **Sane timestamps.** `created_at` must not be negative or more
   than a day in the future, the same bound as posts and tip profiles
   (future-pinning, findings F7/F8). A far-future statement is refused
@@ -116,8 +126,11 @@ holds the key says so".
 - Storage under `<data_dir>/revocations/`, one file per slot
   (`<author>.commit.json`, `<author>.revoke.json`), reloaded and
   re-verified at startup; a damaged file is skipped, never trusted.
-- Routes: `POST /revocation` submits a statement (stored only if it
-  verifies and advances the author's state; otherwise 400),
+- Routes: `POST /revocation` submits a statement (200 when it
+  verifies and either advances the author's state or is the exact
+  statement already held; otherwise 400 — a forged statement, a
+  different statement at an equal or lower `seq`, or a different
+  statement after a committed rotation),
   `GET /author/<hex>/revocation` returns the resolved status plus
   the stored statements (404 when the node knows none for that key —
   which is not proof none exists elsewhere), and `GET /revocations`
@@ -193,12 +206,19 @@ against the Python library):
   pre-commitment for a successor public key, or revoke/rotate the
   current key (two-step confirm, since a revoke is terminal), with
   an explicit sequence number and warnings to back up the successor
-  first and to paste only its public key. Your own commitment or
-  revoke is remembered in the local cache only through the
-  read-back after a node accepts it, never merely because it was
-  signed locally. The successor identity
-  itself is still generated and backed up by the author — the
-  frontend does not generate or store it; after rotating, the
+  first and to paste only its public key. Publishing is confirmed
+  by read-back, in the frontend and in the Python helper
+  (`publish_revocation_statement`) alike: success is claimed only
+  when the node afterwards serves the exact signed statement back
+  (same author, kind, RID and signature, verified locally),
+  whatever the POST answered — a node answering 200 may not hold
+  it, and an older node answers an exact replay 400 even though it
+  holds and serves that statement, which must not tell the author
+  "no node accepted it" about a live revoke on a retry. Your own
+  commitment or revoke is remembered in the local cache only
+  through that read-back, never merely because it was signed
+  locally. The successor identity itself is still generated and
+  backed up by the author — the frontend does not generate or store it; after rotating, the
   author imports it in the Identity tab and publishes under it.
 
 ## Author workflow
@@ -262,10 +282,16 @@ against the Python library):
   one. No banner therefore still means "no statement seen here",
   never "this key is active": a node that has not received the
   statement, an author outside the loaded feed, or a forgotten
-  memory shows nothing. The writer's sequence number is
-  entered by hand (the current status on the node is shown as a
-  hint when known); a reused or lower `seq` is refused by the node
-  rather than silently replacing a newer statement.
+  memory shows nothing.
+- **Publish confirmation is one node, one moment.** The read-back
+  proves only that the node asked served the exact statement back
+  then — never that it reached any other node, or that the node
+  will keep serving it. Publish to more than one node for a revoke
+  that matters. The writer's sequence number is entered by hand
+  (the current status on the node is shown as a hint when known);
+  a different statement reusing a `seq`, or at a lower `seq`, is
+  refused by the node rather than silently replacing a newer
+  statement — only the exact held statement replays as present.
 - **JavaScript sequence numbers.** The Python library accepts
   `seq` up to 2^63 - 1; a JavaScript number cannot represent
   integers above 2^53 - 1 exactly, so the frontend refuses a

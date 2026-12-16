@@ -160,7 +160,7 @@ with an untrusted `https://` peer fails closed (nothing syncs).
 | POST   | `/encrypted-post` | Submit a signed encrypted envelope (v0.4). Stored only if it verifies; otherwise 400. See `docs/ENCRYPTED_POSTS.md`. |
 | GET    | `/encrypted/<cid>` | The signed envelope, or 404. |
 | GET    | `/encrypted`  | `{"cids": [...]}` — envelope CIDs on this node. |
-| POST   | `/revocation` | Submit a signed key revocation/rotation statement. Stored only if it verifies and advances the author's state; otherwise 400. See `docs/REVOCATION.md`. |
+| POST   | `/revocation` | Submit a signed key revocation/rotation statement. 200 if it verifies and advances the author's state, or is the exact statement already held (idempotent replay); otherwise 400. See `docs/REVOCATION.md`. |
 | GET    | `/author/<hex>/revocation` | The author's resolved key status plus stored statements, or 404. See `docs/REVOCATION.md`. |
 | GET    | `/revocations` | `{"authors": [...], "statements": [{author, kind, seq, rid}, ...]}` — author keys with a revocation statement on this node, plus the public per-statement summaries (the same shape WebSocket gossip exchanges; never a successor, commitment, or signature). Older nodes return only `authors`. |
 | POST   | `/sync`       | Trigger a gossip round with known peers. Rate-limited (cooldown; 429 inside it). |

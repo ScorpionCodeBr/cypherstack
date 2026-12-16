@@ -1181,7 +1181,7 @@ export default function App() {
       setNotice(
         ok
           ? `Successor pre-commitment published (seq ${seq}). Only the hash of the successor key was revealed. Back up the successor private key offline — if you lose it, a later rotation points readers to a dead identity.`
-          : 'Signed locally, but no node accepted it — check the sequence number is higher than any you used before, then try again when a node answers.',
+          : 'Signed locally, but the node did not confirm holding this exact statement — it may be unreachable, or it may already hold a newer or different statement for this key. Check the sequence number is higher than any you used before, then try again when a node answers.',
       )
     } catch (error) {
       setNotice(`Pre-commitment rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
@@ -1215,7 +1215,7 @@ export default function App() {
           ? successor
             ? `Key revoked and rotated (seq ${seq}). Readers will see the banner and may choose to follow the successor — followers do not transfer automatically. Publish under the successor key from now on (import it in the Identity tab).`
             : `Key revoked with no successor (seq ${seq}). Readers will see this key as retired. This cannot be undone.`
-          : 'Signed locally, but no node accepted it — check the sequence number is higher than any you used before, then try again when a node answers.',
+          : 'Signed locally, but the node did not confirm holding this exact statement — it may be unreachable, or it may already hold a newer or different statement for this key. Check the sequence number is higher than any you used before, then try again when a node answers.',
       )
     } catch (error) {
       setNotice(`Revocation rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
