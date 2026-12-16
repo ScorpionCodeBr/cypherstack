@@ -105,8 +105,8 @@ that never saw the author still serves the post.
 ### Run a node
 
 ```bash
-git clone https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack.git
-cd cypherstack-uncensorable-substack
+git clone https://github.com/ScorpionCodeBr/cypherstack.git
+cd cypherstack
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python scripts/run_node.py --name my-node --port 8777 \
     --peer http://<another-node>:8777

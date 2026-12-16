@@ -2415,10 +2415,43 @@ class VolunteerNode:
             def log_message(self, *args):  # no access logs, by design
                 pass
 
+            def _send_cors_headers(self) -> None:
+                # The reader is a static page that may be served from
+                # any origin, so the public API answers CORS for every
+                # origin. That is safe here precisely because the API
+                # is unauthenticated and stateless: no cookies, no
+                # credentials, nothing a cross-origin page could ride
+                # on — a publish still needs a valid signature, and
+                # everything readable is public by design. Never add
+                # Access-Control-Allow-Credentials: there is no
+                # credential to allow, and sending it would invite
+                # browsers to attach some future one.
+                self.send_header("Access-Control-Allow-Origin", "*")
+
+            def do_OPTIONS(self):  # noqa: N802 - http.server naming
+                # CORS preflight: a browser reader publishing with
+                # Content-Type: application/json asks permission first.
+                # Answer for any path — the real request still gets
+                # its own 404/400 if the endpoint or body is wrong.
+                try:
+                    self.send_response(204)
+                    self._send_cors_headers()
+                    self.send_header(
+                        "Access-Control-Allow-Methods",
+                        "GET, POST, OPTIONS")
+                    self.send_header(
+                        "Access-Control-Allow-Headers", "Content-Type")
+                    self.send_header("Access-Control-Max-Age", "86400")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+
             def _send_bytes(self, data: bytes, content_type: str,
                             status: int = 200) -> None:
                 try:
                     self.send_response(status)
+                    self._send_cors_headers()
                     self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()

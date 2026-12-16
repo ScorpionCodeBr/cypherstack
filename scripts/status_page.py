@@ -143,7 +143,14 @@ def main(argv: list[str] | None = None) -> int:
     text = (json.dumps(status.to_dict(), indent=2) + "\n" if args.json
             else render_status_page(status))
     if args.out:
-        Path(args.out).write_text(text, encoding="utf-8")
+        try:
+            Path(args.out).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            # Missing directory, unwritable path: one clean line and
+            # a nonzero exit, never a traceback for a typo'd --out.
+            print(f"error: cannot write {args.out}: {exc}",
+                  file=sys.stderr)
+            return 1
     else:
         sys.stdout.write(text)
     return 0

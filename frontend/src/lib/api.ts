@@ -34,6 +34,32 @@ export interface NodeInfo {
   version: string
 }
 
+/** Outcome of a publish attempt, confirmed by reading the document
+ *  back from the node — never by the POST response alone.
+ *
+ *  A node deliberately answers `{"stored": true}` even for a valid
+ *  post its local policy silently drops (anti-spam quota full,
+ *  operator-denied, pruned), so that nobody can probe a node for
+ *  what it deleted or whose quota is full. That means the POST
+ *  response cannot tell the author "you are published": only a
+ *  successful read-back of the exact CID can. `status` is the POST
+ *  status, or null when no node answered at all; `error` carries the
+ *  node's own error message when it sent one. */
+export interface PublishResult {
+  confirmed: boolean
+  status: number | null
+  error?: string
+}
+
+async function nodeError(res: Response): Promise<string | undefined> {
+  try {
+    const data = (await res.json()) as { error?: unknown }
+    return typeof data.error === 'string' ? data.error : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export class NodeClient {
   constructor(public baseUrl: string) {}
 
@@ -69,13 +95,34 @@ export class NodeClient {
     return posts.sort((a, b) => b.created_at - a.created_at)
   }
 
-  async publish(post: Post): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/post`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(post),
-    })
-    return res.ok
+  /** Publish a post and confirm by read-back: `confirmed` is true
+   *  only when this node now serves the exact signed post. A node
+   *  that answered the POST but does not hold the post refused it
+   *  under local policy (quota, denylist, pruning) — the caller must
+   *  keep the author's draft and say so, not claim success. */
+  async publish(post: Post): Promise<PublishResult> {
+    let res: Response
+    try {
+      res = await fetch(`${this.baseUrl}/post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(post),
+      })
+    } catch {
+      return { confirmed: false, status: null }
+    }
+    if (!res.ok) {
+      return { confirmed: false, status: res.status, error: await nodeError(res) }
+    }
+    try {
+      const back = await this.fetchPost(post.cid)
+      if (back.cid === post.cid && back.signature === post.signature) {
+        return { confirmed: true, status: res.status }
+      }
+    } catch {
+      // Answered the POST, does not serve the post: not published.
+    }
+    return { confirmed: false, status: res.status }
   }
 
   /** List the encrypted envelopes held by the node. */
@@ -107,13 +154,32 @@ export class NodeClient {
     return posts.sort((a, b) => b.created_at - a.created_at)
   }
 
-  async publishEncrypted(post: EncryptedPost): Promise<boolean> {
-    const res = await fetch(`${this.baseUrl}/encrypted-post`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(post),
-    })
-    return res.ok
+  /** Publish an encrypted envelope, confirmed by read-back exactly
+   *  like a plain post: envelopes share the anti-spam quota, so the
+   *  POST response alone cannot prove the node kept this one. */
+  async publishEncrypted(post: EncryptedPost): Promise<PublishResult> {
+    let res: Response
+    try {
+      res = await fetch(`${this.baseUrl}/encrypted-post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(post),
+      })
+    } catch {
+      return { confirmed: false, status: null }
+    }
+    if (!res.ok) {
+      return { confirmed: false, status: res.status, error: await nodeError(res) }
+    }
+    try {
+      const back = await this.fetchEncrypted(post.cid)
+      if (back.cid === post.cid && back.signature === post.signature) {
+        return { confirmed: true, status: res.status }
+      }
+    } catch {
+      // Answered the POST, does not serve the envelope: not published.
+    }
+    return { confirmed: false, status: res.status }
   }
 
   /** Fetch an author's signed tip profile, or null when they have none. */

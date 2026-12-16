@@ -21,8 +21,8 @@ below and start.
 ## Getting started
 
 ```bash
-git clone https://github.com/ScorpionCodeBr/cypherstack-uncensorable-substack.git
-cd cypherstack-uncensorable-substack
+git clone https://github.com/ScorpionCodeBr/cypherstack.git
+cd cypherstack
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest tests/ -v
 .venv/bin/python scripts/demo.py
