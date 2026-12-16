@@ -17,9 +17,12 @@
 import { pathToFileURL } from 'node:url'
 import nacl from 'tweetnacl'
 
-const [tipsPath, expectedTid, expectedSignature] = process.argv.slice(2)
-if (!tipsPath || !expectedTid || !expectedSignature) {
-  console.error('usage: node tips_harness.mjs <tips.js> <expected-tid> <expected-signature>')
+const [tipsPath, expectedTid, expectedSignature, expectedEmptyTid, expectedEmptySignature] =
+  process.argv.slice(2)
+if (!tipsPath || !expectedTid || !expectedSignature || !expectedEmptyTid || !expectedEmptySignature) {
+  console.error(
+    'usage: node tips_harness.mjs <tips.js> <expected-tid> <expected-signature> <expected-empty-tid> <expected-empty-signature>',
+  )
   process.exit(2)
 }
 
@@ -30,6 +33,7 @@ const { fromHex, identityFromSecretKey } = await import(
 const {
   MAX_ADDRESSES,
   createTipProfile,
+  isTipRetraction,
   validateAddress,
   validateTipAddresses,
   verifyTipProfile,
@@ -119,7 +123,8 @@ check(
 
 // List-level rules: caps, duplicates, labels, unknown fields.
 const btc = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'
-check(validateTipAddresses([]) !== null, 'empty address list rejected')
+check(validateTipAddresses([]) === null, 'empty address list is the retraction profile')
+check(validateTipAddresses('bc1q') !== null, 'non-list addresses rejected')
 check(
   validateTipAddresses(
     Array.from({ length: MAX_ADDRESSES + 1 }, (_, i) => ({
@@ -171,6 +176,21 @@ const cleaned = await createTipProfile(identity, [
 check(cleaned.addresses[0].network === 'bitcoin', 'create strips whitespace')
 check(cleaned.addresses[0].label === undefined, 'create drops an empty label')
 check(await verifyTipProfile(cleaned), 'cleaned profile verifies')
+
+// The empty retraction profile: byte-identical to Python, verifies,
+// and stripping addresses off a signed profile is tampering, not a
+// retraction.
+const empty = await createTipProfile(identity, [], FIXED_UPDATED_AT + 1)
+check(
+  empty.tid === expectedEmptyTid && empty.signature === expectedEmptySignature,
+  'empty retraction profile matches Python',
+)
+check(isTipRetraction(empty) && !isTipRetraction(profile), 'isTipRetraction agrees')
+check(await verifyTipProfile(empty), 'empty retraction profile verifies')
+check(
+  !(await verifyTipProfile({ ...profile, addresses: [] })),
+  'stripped addresses rejected (tampering, not retraction)',
+)
 
 let threw = false
 try {

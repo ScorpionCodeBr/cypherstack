@@ -57,6 +57,11 @@ def main() -> int:
         ],
         updated_at=1700000000,
     )
+    expected_empty = TipProfile.create(
+        Identity.from_seed(bytes.fromhex("11" * 32)),
+        [],
+        updated_at=1700000001,
+    )
 
     tmpdir = Path(tempfile.mkdtemp(prefix="cypherstack-tips-", dir=FRONTEND))
     try:
@@ -87,7 +92,8 @@ def main() -> int:
         shutil.copy2(HARNESS, tmpdir / HARNESS.name)
         harness_result = subprocess.run(
             ["node", str(tmpdir / HARNESS.name),
-             str(tmpdir / "tips.js"), expected.tid, expected.signature],
+             str(tmpdir / "tips.js"), expected.tid, expected.signature,
+             expected_empty.tid, expected_empty.signature],
             capture_output=True,
             text=True,
         )

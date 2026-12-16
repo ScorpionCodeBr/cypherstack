@@ -34,9 +34,13 @@ list):
   are unrecoverable; nothing in this protocol can reverse a payment.
 - A newer profile replaces an older one for the same author; a
   profile with an equal or older timestamp never replaces the stored
-  one. There is no revocation beyond publishing a newer profile
-  (with the addresses removed), and a node that never syncs keeps
-  serving the profile it already has.
+  one. An author retracts every address by publishing a newer
+  **empty** profile (``addresses: []``) — an explicit signed
+  retraction, not a missing profile — and replaying the older
+  non-empty profile afterwards cannot resurrect the addresses on a
+  node that stored the retraction. A node that never syncs (or an
+  older node that rejects empty profiles) keeps serving the profile
+  it already has.
 """
 
 from __future__ import annotations
@@ -179,12 +183,15 @@ def validate_label(label: str | None) -> bool:
 def validate_tip_addresses(addresses: list[dict]) -> None:
     """Validate a profile's address list. Raises ValueError if invalid.
 
-    Rules: 1..8 addresses, at most 2 per network, no duplicate address
+    Rules: 0..8 addresses, at most 2 per network, no duplicate address
     strings, every network supported, every address well-formed for
     its network, every label plain text (see :func:`validate_label`).
+    Zero addresses is the explicit retraction profile: signed and
+    newer-wins like any other, it tells readers the author no longer
+    publishes tip addresses at all.
     """
-    if not isinstance(addresses, list) or not addresses:
-        raise ValueError("a tip profile needs at least one address")
+    if not isinstance(addresses, list):
+        raise ValueError("addresses must be a list")
     if len(addresses) > MAX_ADDRESSES:
         raise ValueError(f"at most {MAX_ADDRESSES} addresses per profile")
     seen_networks: dict[str, int] = {}
@@ -257,7 +264,8 @@ class TipProfile:
         """Author a tip profile and sign it locally. Nothing is sent anywhere.
 
         ``addresses`` is a list of ``{"network", "address", "label"?}``
-        dicts (or TipAddress objects). Strings are stripped first —
+        dicts (or TipAddress objects); an empty list creates the
+        retraction profile. Strings are stripped first —
         this is author-side input cleaning; a profile rebuilt from the
         network is verified verbatim, whitespace included.
         """
@@ -381,6 +389,11 @@ class TipProfile:
         signature = bytes.fromhex(self.signature)
         return Identity.verify(author_key, self.tid.encode("utf-8"),
                                signature)
+
+    @property
+    def is_retraction(self) -> bool:
+        """True for the empty profile that retracts all addresses."""
+        return not self.addresses
 
     @property
     def pseudonym(self) -> str:

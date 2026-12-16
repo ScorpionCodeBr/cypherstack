@@ -319,7 +319,17 @@ def render_publication_page(author_pubkey_hex: str, posts: list[Post],
     count_note = (f"    <p>Showing {len(entries)} post(s).</p>"
                   if total > len(entries) else "")
     tips_section = ""
-    if tips is not None and tips.verify():
+    if tips is not None and tips.verify() and tips.is_retraction:
+        # A verified empty profile is the author retracting every
+        # address, not a missing profile: say so, so a reader holding
+        # an old copy knows not to send to it.
+        tips_section = (
+            "    <h2>Tip addresses retracted</h2>\n"
+            "    <p>This author has signed a retraction of their tip"
+            " addresses. Do not send to any address this author"
+            " published before — it is no longer endorsed by this"
+            " author key.</p>\n")
+    elif tips is not None and tips.verify():
         rows = []
         for item in tips.addresses:
             label = f" ({_esc(item.label)})" if item.label else ""

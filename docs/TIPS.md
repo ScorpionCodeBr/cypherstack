@@ -61,7 +61,23 @@ It mirrors the post's trust model:
 - **Newer wins**: a profile replaces the stored one for the same
   author only when its `updated_at` is strictly greater. An old
   profile replayed later never overwrites a newer one, and an equal
-  timestamp never replaces the stored profile. `updated_at` must
+  timestamp never replaces the stored profile.
+- **Retraction is an empty profile** (2026-12-16, closing the
+  recorded no-empty-profile limit): `addresses: []` is a valid,
+  signed profile — same version 1, same TID and signature
+  construction — meaning "this author no longer publishes tip
+  addresses". A newer empty profile replaces the stored one, the
+  node keeps serving the empty profile (it is a statement, not an
+  absence), replaying the pre-retraction profile cannot resurrect
+  the addresses on a node that stored the retraction, and a
+  still-newer non-empty profile publishes addresses again. The
+  publication page and the reader say the addresses were retracted
+  and warn against sending to previously published ones. Stripping
+  the addresses off a signed non-empty profile is tampering, not a
+  retraction, and fails verification like any other alteration.
+  An older node rejects an empty profile as invalid and keeps
+  serving the old addresses — the retraction spreads as nodes
+  upgrade and sync, exactly like an envelope tombstone. `updated_at` must
   also be sane (not negative, not more than a day in the future):
   without that bound a profile dated in the year 2100 — from a
   stolen key, say — would pin its payment addresses forever and
@@ -96,7 +112,8 @@ never trusted). `/info` reports `"tips": true`.
 The publication page (`GET /author/<hex>`) shows a "Support this
 author" section when the author has a verified profile: the payment
 addresses as plain escaped text — never links — with the warning to
-verify an address out-of-band before sending anything.
+verify an address out-of-band before sending anything. A verified
+empty profile shows a "Tip addresses retracted" section instead.
 
 ## Replication
 
@@ -125,11 +142,16 @@ compatible both ways. See `docs/WEBSOCKET_GOSSIP.md`.
   before showing anything, and lists the addresses with a copy
   button. The panel warns, in plain words, to verify the full
   address before sending: a payment sent to a wrong address cannot
-  be reversed.
+  be reversed. A verified empty profile shows the retraction
+  warning instead of a list.
 - **Writer** (the Write tab): an author adds up to 8 addresses
   (network, address, optional label), each validated as typed, and
   publishes the signed profile with one click. Publishing replaces
-  the previous profile.
+  the previous profile, and "published" is claimed only after the
+  exact signed profile is read back from the node (the door answers
+  every valid profile alike). A two-step "Retract all tip
+  addresses" control publishes the signed empty profile the same
+  way, with the same read-back confirmation.
 
 The TypeScript module mirrors `cypherstack/tips.py` exactly — same
 canonical form, same content IDs, same signatures, same validation.
@@ -155,14 +177,15 @@ validation verdicts agree case by case (see `tests/test_tips.py`).
   address are unrecoverable; nothing in this protocol can reverse a
   payment.
 - **No revocation beyond a newer profile.** An author rotates
-  addresses by publishing a newer profile. A node that never syncs
-  keeps serving the profile it already has, and there is no way to
-  make every node forget an old profile — the same durability that
-  protects posts applies to tip profiles.
-- **No empty profile.** A profile must carry at least one address,
-  so an author who wants no tips at all cannot retract the last
-  address through the protocol — they can only replace it. An
-  explicit empty/revocation profile is a follow-up.
+  addresses by publishing a newer profile, or retracts them all
+  with a newer empty one. A node that never syncs keeps serving
+  the profile it already has, an older node rejects the empty
+  profile and keeps serving the old addresses, and there is no way
+  to make every node forget an old profile — the same durability
+  that protects posts applies to tip profiles. A reader holding an
+  old copy of the addresses can still send to them; the retraction
+  is a signed warning, not a freeze. Whoever holds the author key
+  can sign a retraction (or undo one with a still-newer profile).
 - **Tips are not private.** A tip profile is public by design: the
   addresses, the author key, and the update time are visible to any
   node and any reader. A payment made to an address is a transaction
@@ -187,14 +210,13 @@ validation verdicts agree case by case (see `tests/test_tips.py`).
   tip-address form.
 - `scripts/tips_check.py` + `scripts/tips_harness.mjs` — the
   Python↔TypeScript agreement check.
-- `tests/test_tips.py` — 24 tests (validation, signing, tampering,
+- `tests/test_tips.py` — 27 tests (validation, signing, tampering,
   node storage and HTTP, gossip, publication page, TS check).
 
 ## What is still missing
 
-- Tip profiles over WebSocket gossip (see "Replication" above).
-- An explicit empty/revocation profile, so an author can retract
-  all tip addresses.
-- Encrypted posts with a sold decryption key — the second v0.4
-  item, still design-only (see `docs/SPEC.md` §8). The commons
-  stays free to read; the protocol never enforces a paywall.
+- Nothing in this document's scope: WebSocket gossip carries tip
+  profiles, the empty retraction profile exists, and encrypted
+  posts are implemented (see `docs/ENCRYPTED_POSTS.md`). The
+  commons stays free to read; the protocol never enforces a
+  paywall.

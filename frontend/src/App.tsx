@@ -189,6 +189,9 @@ export default function App() {
   const [tipLabel, setTipLabel] = useState('')
   const [tipList, setTipList] = useState<TipAddress[]>([])
   const [publishingTips, setPublishingTips] = useState(false)
+  // Retracting every tip address publishes a signed empty profile;
+  // two clicks, because readers who see it will stop tipping.
+  const [retractTipsArmed, setRetractTipsArmed] = useState(false)
 
   // Revocation/rotation state: the successor's PUBLIC key (never a
   // private key), the next sequence number, and a two-step confirm
@@ -814,6 +817,17 @@ export default function App() {
     setTipList((prev) => prev.filter((_, i) => i !== index))
   }
 
+  // The node answers every valid profile alike (no oracle for a
+  // deletion or for the stored profile's age), so "published" is
+  // only claimed after reading the exact signed profile back.
+  const publishTipsConfirmed = async (profile: TipProfile): Promise<boolean> => {
+    const client = new NodeClient(nodeUrl)
+    const ok = await client.publishTips(profile).catch(() => false)
+    if (!ok) return false
+    const held = await client.fetchTips(profile.author).catch(() => null)
+    return held !== null && held.tid === profile.tid && (await verifyTipProfile(held))
+  }
+
   const handlePublishTips = async () => {
     if (!identity) {
       setNotice('Create an identity first (Identity tab).')
@@ -823,12 +837,39 @@ export default function App() {
     setPublishingTips(true)
     try {
       const profile = await createTipProfile(identity, tipList)
-      const client = new NodeClient(nodeUrl)
-      const ok = await client.publishTips(profile).catch(() => false)
+      const confirmed = await publishTipsConfirmed(profile)
       setNotice(
-        ok
+        confirmed
           ? `Tip addresses published — readers can now tip ${identity.pseudonym} directly, with no platform and no cut.`
-          : 'Signed locally, but no node was reachable — the profile is not published yet. Try again when a node answers.',
+          : 'Signed locally, but the node did not confirm holding this profile (unreachable, or it already holds a newer one) — not published yet. Try again when a node answers.',
+      )
+    } finally {
+      setPublishingTips(false)
+    }
+  }
+
+  const handleRetractTips = async () => {
+    if (!identity) {
+      setNotice('Create an identity first (Identity tab).')
+      return
+    }
+    if (!retractTipsArmed) {
+      setRetractTipsArmed(true)
+      return
+    }
+    setRetractTipsArmed(false)
+    setPublishingTips(true)
+    try {
+      // An empty signed profile, newer than the one it replaces:
+      // nodes that store it stop serving the old addresses, and
+      // replaying the old profile cannot resurrect them there.
+      const profile = await createTipProfile(identity, [])
+      const confirmed = await publishTipsConfirmed(profile)
+      if (confirmed) setTipList([])
+      setNotice(
+        confirmed
+          ? 'Tip addresses retracted — the node now serves your signed empty profile, so readers are told not to send to your previously published addresses. Nodes that never sync (or older nodes) may still show the old ones.'
+          : 'Signed locally, but the node did not confirm holding the retraction (unreachable, an older node that rejects empty profiles, or it already holds a newer profile) — your old addresses may still be served. Try again when a current node answers.',
       )
     } finally {
       setPublishingTips(false)
@@ -1279,8 +1320,9 @@ export default function App() {
             served by the node, no processor and no cut. The signature proves these addresses came
             from your key; it does not prove you control the payment address, and readers are warned
             to verify the full address before sending anything. Publishing replaces your previous
-            profile. Note: a profile always carries at least one address — there is no way to
-            publish an empty one yet, so the last address can only be replaced, not removed.
+            profile. To stop receiving tips entirely, retract: that publishes a signed empty
+            profile, and readers who fetch it are told not to send to your previously
+            published addresses.
           </p>
           {tipList.length > 0 && (
             <div className="tips-list">
@@ -1322,7 +1364,28 @@ export default function App() {
               {publishingTips ? 'Signing & publishing…' : 'Sign & publish tip addresses'}
             </button>
             {tipList.length > 0 && <span className="as">{tipList.length} address(es)</span>}
+            <button
+              className="btn danger"
+              onClick={() => void handleRetractTips()}
+              disabled={publishingTips || !identity}
+            >
+              {retractTipsArmed
+                ? 'Confirm: retract all tip addresses'
+                : 'Retract all tip addresses…'}
+            </button>
+            {retractTipsArmed && (
+              <button className="btn" onClick={() => setRetractTipsArmed(false)}>
+                Cancel
+              </button>
+            )}
           </div>
+          {retractTipsArmed && (
+            <p className="warn-box">
+              <strong>This publishes a signed empty profile.</strong> Nodes that store it stop
+              serving your old addresses and tell readers not to send to them. You can publish
+              new addresses later; nodes that never sync may keep showing the old ones.
+            </p>
+          )}
           <h2>Key revocation &amp; rotation</h2>
           <p className="hint">
             If this key is ever lost or stolen, a signed revocation is how you tell readers
@@ -1827,7 +1890,13 @@ function PostMeta({
           {tips === undefined && !tipsError && <span>loading…</span>}
           {tipsError && <span className="warn">{tipsError}</span>}
           {tips === null && <span>This author has not published tip addresses.</span>}
-          {tips && (
+          {tips && tips.addresses.length === 0 && (
+            <span>
+              This author has retracted their tip addresses — do not send to any address they
+              published before.
+            </span>
+          )}
+          {tips && tips.addresses.length > 0 && (
             <>
               <p>
                 Voluntary tips — no platform, no cut. Verify the full address before sending

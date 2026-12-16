@@ -194,8 +194,22 @@
   (`frontend/src/lib/tips.ts`, `scripts/tips_check.py` +
   `scripts/tips_harness.mjs` proving byte-identical content IDs and
   signatures with Python), "tip author" panel and writer's
-  tip-address form in `frontend/src/App.tsx`, demo step 8, 24 tests,
-  see `docs/TIPS.md`. Honest limits stated in the doc: the signature
+  tip-address form in `frontend/src/App.tsx`, demo step 8, 27 tests,
+  see `docs/TIPS.md`. Extended 2026-12-16 (post-v1.0 hardening),
+  closing the recorded no-empty-profile limit: an empty address
+  list is the signed retraction profile (same version 1, TID and
+  signature; byte-identical empty profile proved by
+  `scripts/tips_check.py`), so an author can retract every tip
+  address at once instead of only replacing the last one — a newer
+  empty profile replaces the stored one on the node and over HTTP
+  and WebSocket gossip, replaying the pre-retraction profile
+  cannot resurrect the addresses, a still-newer non-empty profile
+  publishes again, the publication page and reader show the
+  retraction warning, and the writer's two-step retract control
+  (like publish) claims success only after reading the exact
+  signed profile back from the node. Limits: an older node
+  rejects an empty profile and keeps serving the old addresses,
+  and a reader holding an old copy can still send to it. Honest limits stated in the doc: the signature
   proves the author key published the addresses, not that the author
   controls them; a mistyped but well-formed address is accepted, so
   readers must verify out-of-band before sending anything.

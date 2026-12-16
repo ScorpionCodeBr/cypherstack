@@ -123,7 +123,9 @@ served.
   re-admission even after an operator undelete or a copy-back
   plus restart, and gossips the tombstone over the same HTTP and
   WebSocket paths. Tip-profile TIDs (`cs1-tip-…`) remain not
-  retract-able — a profile is replaced by a newer signed profile.
+  retract-able by tombstone — a profile is replaced by a newer
+  signed profile, and since 2026-12-16 an empty profile retracts
+  every address at once (see `docs/TIPS.md`).
   A tombstone for a post or envelope this node never held is
   stored and gossiped anyway, so the content is refused if it
   arrives later — but only when the tombstone's author matches

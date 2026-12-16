@@ -122,10 +122,13 @@ export function validateLabel(label: string | null | undefined): boolean {
   return !lowered.includes('://') && !lowered.includes('www.')
 }
 
-/** Returns an error message, or null when the address list is valid. */
+/** Returns an error message, or null when the address list is valid.
+ * Zero addresses is valid: it is the explicit retraction profile —
+ * signed and newer-wins like any other — telling readers the author
+ * no longer publishes tip addresses at all. */
 export function validateTipAddresses(addresses: unknown): string | null {
-  if (!Array.isArray(addresses) || addresses.length === 0) {
-    return 'a tip profile needs at least one address'
+  if (!Array.isArray(addresses)) {
+    return 'addresses must be a list'
   }
   if (addresses.length > MAX_ADDRESSES) {
     return `at most ${MAX_ADDRESSES} addresses per profile`
@@ -202,6 +205,11 @@ export async function createTipProfile(
   const secretKey = fromHex(identity.secretKeyHex)
   const signature = nacl.sign.detached(new TextEncoder().encode(tid), secretKey)
   return { ...base, version: TIP_VERSION, tid, signature: toHex(signature) }
+}
+
+/** True for the empty profile that retracts all tip addresses. */
+export function isTipRetraction(profile: TipProfile): boolean {
+  return profile.addresses.length === 0
 }
 
 export async function verifyTipProfile(profile: TipProfile): Promise<boolean> {

@@ -289,7 +289,8 @@ it at `GET /author/<hex>/tips` after verifying the signature. There
 is no central payment processor, no platform, and no cut: the
 protocol never touches money. See `docs/TIPS.md` for the format, the
 rules (at most 8 addresses, at most 2 per network, syntactic checks
-only), and the honest limits — above all, that the signature proves
+only; an empty address list is the signed retraction profile,
+newer-wins like any other), and the honest limits — above all, that the signature proves
 the *author key* published the addresses, not that the author
 controls the payment address, and that a mistyped but well-formed
 address is accepted, so readers must verify an address out-of-band

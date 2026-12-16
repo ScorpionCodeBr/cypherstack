@@ -6,8 +6,8 @@ payment processor and no platform cut. The profile mirrors the post's
 trust model (signed, content-addressed, verified at the node's door),
 and the tests below pin both the guarantees and the honest limits:
 syntactic address checks only, no proof the author controls the
-payment address, newer-wins replacement, no revocation beyond a
-newer profile.
+payment address, newer-wins replacement, and retraction by a newer
+empty profile.
 
 Run with:  .venv/bin/python -m pytest tests/ -v
 """
@@ -167,9 +167,11 @@ def test_validate_address_rejects_wrong_prefix_charset_and_length():
 
 def test_validate_tip_addresses_enforces_caps_and_labels():
     validate_tip_addresses(FIXED_ADDRESSES)
-    # Empty list, and over the cap.
+    # Empty is the explicit retraction profile, not an error; over
+    # the cap still is. A non-list is an error either way.
+    validate_tip_addresses([])
     with pytest.raises(ValueError):
-        validate_tip_addresses([])
+        validate_tip_addresses("bc1q")
     with pytest.raises(ValueError):
         validate_tip_addresses([
             {"network": "bitcoin",
@@ -289,8 +291,6 @@ def test_profile_tampering_breaks_verification(author):
 
 def test_profile_create_rejects_bad_input(author):
     with pytest.raises(ValueError):
-        TipProfile.create(author, [])
-    with pytest.raises(ValueError):
         TipProfile.create(author, [{"network": "bitcoin",
                                     "address": "not-an-address"}])
     with pytest.raises(ValueError):
@@ -305,8 +305,20 @@ def test_profile_verify_rejects_malformed_profiles(author):
     assert not no_sig.verify()
     bad_author = TipProfile.from_dict({**profile.to_dict(), "author": "zz"})
     assert not bad_author.verify()
-    empty = TipProfile.from_dict({**profile.to_dict(), "addresses": []})
-    assert not empty.verify()
+    # Stripping the addresses off a signed non-empty profile is
+    # tampering, not a retraction: the TID no longer matches.
+    stripped = TipProfile.from_dict({**profile.to_dict(), "addresses": []})
+    assert not stripped.verify()
+
+
+def test_empty_profile_is_a_signed_retraction(author):
+    retraction = TipProfile.create(author, [], updated_at=2000)
+    assert retraction.is_retraction
+    assert retraction.addresses == []
+    assert retraction.verify()
+    rebuilt = TipProfile.from_json(retraction.to_json())
+    assert rebuilt.verify() and rebuilt.is_retraction
+    assert not _profile(author).is_retraction
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +350,30 @@ def test_node_newer_profile_replaces_older(tmp_path, author):
     # The old profile replayed later must not overwrite the newer one.
     assert not node.publish_tips(old)
     assert node.get_tips(author.public_key_hex).tid == new.tid
+
+
+def test_node_newer_empty_profile_retracts_and_old_cannot_resurrect(
+        tmp_path, author):
+    data_dir = tmp_path / "n1"
+    node = VolunteerNode("tips", data_dir, port=_free_port())
+    old = _profile(author, updated_at=1000)
+    assert node.publish_tips(old)
+    retraction = TipProfile.create(author, [], updated_at=2000)
+    assert node.publish_tips(retraction)
+    stored = node.get_tips(author.public_key_hex)
+    assert stored.tid == retraction.tid and stored.is_retraction
+    # Replaying the pre-retraction profile must not bring the
+    # addresses back, and neither must a restart.
+    assert not node.publish_tips(old)
+    restarted = VolunteerNode("tips", data_dir, port=_free_port())
+    loaded = restarted.get_tips(author.public_key_hex)
+    assert loaded is not None and loaded.verify()
+    assert loaded.tid == retraction.tid and loaded.addresses == []
+    assert not restarted.publish_tips(old)
+    # A still-newer non-empty profile publishes addresses again:
+    # retraction is a statement, not a permanent ban.
+    assert restarted.publish_tips(_profile(author, updated_at=3000))
+    assert restarted.get_tips(author.public_key_hex).addresses
 
 
 def test_node_rejects_unverified_profiles(tmp_path, author):
@@ -471,6 +507,18 @@ def test_publication_page_hides_tips_when_absent_or_unverified(author):
     assert "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa" not in page
 
 
+def test_publication_page_shows_retraction_not_old_addresses(author):
+    post = Post.create(author, "Hello", "World.", created_at=1000)
+    retraction = TipProfile.create(author, [], updated_at=2000)
+    page = render_publication_page(author.public_key_hex, [post],
+                                   "http://127.0.0.1:8777",
+                                   tips=retraction)
+    assert "Tip addresses retracted" in page
+    assert "Do not send" in page
+    assert "Support this author" not in page
+    assert "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq" not in page
+
+
 def test_publication_page_escapes_tip_labels(author):
     post = Post.create(author, "Hello", "World.", created_at=1000)
     profile = TipProfile.create(author, [
@@ -521,3 +569,4 @@ def test_tips_typescript_check_script():
     assert "[ok] content ID and signature match Python" in result.stdout
     assert "[ok] tampered profile rejected" in result.stdout
     assert "[ok] validation agrees with Python" in result.stdout
+    assert "[ok] empty retraction profile matches Python" in result.stdout
