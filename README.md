@@ -147,12 +147,14 @@ sampled node count, computed from public gossip listings, never
 from tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-533 Python tests passing; the frontend production build passes. The
+541 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a
-recorded limit) and a multi-node emulation on one machine (loss,
-delay, reordering, partitions that heal; see
+recorded limit) and a multi-node emulation on one machine (posts,
+encrypted envelopes, and signed statements — tip profiles,
+revocations, retract tombstones — through loss, delay, reordering,
+and partitions that heal; see
 [`docs/EMULATION.md`](docs/EMULATION.md) for what that proves and
 what it does not). It has not had an independent security review
 yet — see [`ROADMAP.md`](ROADMAP.md).

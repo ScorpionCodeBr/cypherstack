@@ -857,9 +857,21 @@ class VolunteerNode:
                 continue
 
     def publish_revocation(self, statement: RevocationStatement) -> bool:
+        """Accept a revocation statement; True only when stored.
+
+        Thin wrapper over :meth:`publish_revocation_status`, kept
+        for the many callers that only need stored-or-not.
+        """
+        return self.publish_revocation_status(statement) == "stored"
+
+    def publish_revocation_status(
+            self, statement: RevocationStatement) -> str:
         """Accept a revocation statement into this node (verified at
-        the door). Returns False when it fails verification or does
-        not advance the author's state.
+        the door) and report the outcome, mirroring
+        :meth:`publish_tips_status`: "invalid" (verification
+        failed), "not_newer" (the slot for this kind already holds
+        an equal or higher ``seq`` — a stale replay, not an error),
+        "refused" (a terminal rule below bars it), or "stored".
 
         The node keeps at most two statements per author — the newest
         ``commit`` and the newest ``revoke`` — each slot replaced
@@ -883,20 +895,20 @@ class VolunteerNode:
         written to ``<data_dir>/revocations/<author>.<kind>.json``.
         """
         if not statement.verify():
-            return False
+            return "invalid"
         with self._state_lock:
             slots = self._revocations.get(statement.author, {})
             current = resolve_status(list(slots.values()),
                                      author=statement.author)
             if current.state == "rotated" and current.committed:
-                return False  # committed rotation is final here
+                return "refused"  # committed rotation is final here
             existing = slots.get(statement.kind)
             if existing is not None and statement.seq <= existing.seq:
-                return False
+                return "not_newer"
             revoke = slots.get("revoke")
             if statement.kind == "commit" and revoke is not None \
                     and statement.seq > revoke.seq:
-                return False  # terminal: no post-revoke commitments
+                return "refused"  # terminal: no post-revoke commitments
             _write_json_atomic(
                 self._revocations_dir
                 / f"{statement.author}.{statement.kind}.json",
@@ -911,7 +923,7 @@ class VolunteerNode:
         # old statement cannot re-push itself to everyone (F3).
         self._notify_ws_payload(json.dumps(
             {"type": "revocation", "statement": statement.to_dict()}))
-        return True
+        return "stored"
 
     def get_revocation_statements(
             self, author_pubkey_hex: str) -> list[RevocationStatement]:
@@ -950,10 +962,24 @@ class VolunteerNode:
                 continue
 
     def publish_retract(self, statement: RetractStatement) -> bool:
+        """Accept a tombstone; True when stored or already known.
+
+        Thin wrapper over :meth:`publish_retract_status`, kept for
+        the many callers that only need accepted-or-not. An
+        already-known tombstone still answers True, as before.
+        """
+        return self.publish_retract_status(statement) in (
+            "stored", "present")
+
+    def publish_retract_status(
+            self, statement: RetractStatement) -> str:
         """Accept a tombstone: verify, stop serving, keep to gossip.
 
-        Refused when verification fails, or when this node holds the
-        post and its author differs from the signer (only the author
+        Reports the outcome, mirroring :meth:`publish_tips_status`:
+        "invalid" (verification failed), "refused" (this node holds
+        the post and its author differs from the signer),
+        "present" (tombstone already known — no state advance), or
+        "stored". Only the author key may retract its own post, so
         key may retract its own post). A tombstone for a post this
         node has never seen is still stored, so the post is refused
         if gossip offers it later. A tombstone for a post the
@@ -963,13 +989,13 @@ class VolunteerNode:
         later lifts the local deletion.
         """
         if not statement.verify():
-            return False
+            return "invalid"
         with self._state_lock:
             held = self.store.get(statement.cid)
             if held is not None and held.author != statement.author:
-                return False
+                return "refused"
             if statement.cid in self._retracts:
-                return True  # already known: no state advance, no push
+                return "present"  # already known: no advance, no push
             _write_json_atomic(
                 self._retracts_dir / f"{statement.cid}.json",
                 statement.to_json())
@@ -986,7 +1012,7 @@ class VolunteerNode:
         # accepting it above may itself have denied the post CID.
         self._notify_ws_payload(json.dumps(
             {"type": "retract", "statement": statement.to_dict()}))
-        return True
+        return "stored"
 
     def get_retract(self, cid: str) -> RetractStatement | None:
         with self._state_lock:

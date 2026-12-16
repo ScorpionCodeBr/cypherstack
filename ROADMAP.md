@@ -214,11 +214,24 @@
   encrypted envelopes through a modelled network: seeded loss,
   delay, reordering, duplication, partitions that heal, offline
   nodes, in-flight tampering; every delivery through the real
-  publish door), `scripts/emulate.py`, 17 tests, see
+  publish door), `scripts/emulate.py`, see
   `docs/EMULATION.md` for exactly what it proves
   (convergence, propagation, partition behaviour under modelled
   conditions) and does not prove (real networks, hardware,
-  adversaries, scale, adoption).
+  adversaries, scale, adoption). Extended 2026-12-16: the three
+  signed statement kinds gossip through the same modelled network
+  under their real gossip rules — tip profiles (newer-wins, a
+  locally denied TID never advertised), key-revocation statements
+  (per-slot seq, so a late commit still upgrades an uncommitted
+  rotation after a partition heals), and author retract tombstones
+  (the denylist does not suppress them; the retracted post
+  disappears everywhere and is refused when re-offered) — landing
+  through the real `publish_tips_status` /
+  `publish_revocation_status` / `publish_retract_status` doors,
+  with in-flight tampering injection for each kind and
+  statement-aware convergence accounting (`held_statement_ids`);
+  25 tests in `tests/test_emulation.py`. Still in-process
+  emulation, not a wire test and not an independent review.
 - [x] Protocol spec frozen at v1 with a compatibility guarantee for v1
   posts. Frozen 2026-12-15 by maintainer decision (SPEC §9): hybrid
   anti-spam protocol floor, author-signed retract tombstones, hybrid

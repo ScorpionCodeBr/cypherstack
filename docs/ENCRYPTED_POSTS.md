@@ -128,8 +128,9 @@ never on a node to replicate. See `docs/WEBSOCKET_GOSSIP.md`.
   the offline cache (a locked post needs the node; a decrypted body
   must never be written to disk by the reader).
 - **Search** never touches a ciphertext: locked posts are matched on
-  their plaintext title and tags only. Full-text search still covers
-  plaintext posts only (see `docs/SEARCH.md`).
+  their plaintext title and tags only, with the same query language,
+  weights, and ranking as open posts — a word that exists only inside
+  the locked body matches nothing (see `docs/SEARCH.md`).
 - **Publication pages and feeds** list locked entries with the title
   and a fixed locked note — never the ciphertext, never the
   plaintext. A node page must never be the place a body is unlocked,
