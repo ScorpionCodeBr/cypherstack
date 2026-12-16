@@ -47,6 +47,7 @@ import {
   type FirstSeenRecord,
 } from './lib/timekeeping'
 import { searchEncryptedPosts, searchPosts } from './lib/search'
+import { loadDraft, saveDraft } from './lib/draft'
 import {
   MAX_CIPHERTEXT_BYTES,
   createEncryptedPost,
@@ -287,18 +288,55 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
-  // Writer state
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [tags, setTags] = useState('')
+  // Writer state. The unpublished draft autosaves to this browser
+  // (lib/draft.ts), bound to the author's key, so a reload or a
+  // killed mobile tab no longer erases it — and the encrypt
+  // toggle below is restored with it, so a locked-intended draft
+  // cannot come back silently set to publish in the clear.
+  const [restoredDraft] = useState(() =>
+    identity ? loadDraft(localStorage, identity.publicKeyHex) : null,
+  )
+  const [draftRestored, setDraftRestored] = useState(restoredDraft !== null)
+  const [title, setTitle] = useState(restoredDraft?.title ?? '')
+  const [body, setBody] = useState(restoredDraft?.body ?? '')
+  const [tags, setTags] = useState(restoredDraft?.tags ?? '')
   const [publishing, setPublishing] = useState(false)
   // Encrypted-post state (v0.4): when on, the body is encrypted with
   // a fresh random key before publishing. The key is shown once, to
   // the author, and never sent to the node — the author sells or
   // shares it through their own channel.
-  const [encryptPost, setEncryptPost] = useState(false)
+  const [encryptPost, setEncryptPost] = useState(restoredDraft?.encrypt ?? false)
   const [publishedKey, setPublishedKey] = useState<string | null>(null)
   const [keyCopied, setKeyCopied] = useState(false)
+
+  // Autosave the draft on every change. An empty draft clears
+  // this author's stored one, so a confirmed publish (which
+  // empties the fields) and hand-emptying both forget it; another
+  // author's stored draft is never cleared from under them, and a
+  // failing or full storage simply does not autosave.
+  useEffect(() => {
+    if (!identity) return
+    saveDraft(localStorage, {
+      author: identity.publicKeyHex,
+      title,
+      body,
+      tags,
+      encrypt: encryptPost,
+    })
+  }, [identity, title, body, tags, encryptPost])
+
+  // On an identity switch, show that author's stored draft (or
+  // empty fields) — never the previous author's text, which could
+  // otherwise be published under the new pseudonym by accident.
+  // The previous author's stored draft stays stored.
+  const applyDraftFor = (author: string | null) => {
+    const draft = author ? loadDraft(localStorage, author) : null
+    setTitle(draft?.title ?? '')
+    setBody(draft?.body ?? '')
+    setTags(draft?.tags ?? '')
+    setEncryptPost(draft?.encrypt ?? false)
+    setDraftRestored(draft !== null)
+  }
 
   // Tip-address state (v0.4): the author's own payment addresses,
   // published as one signed profile — at most 8, at most 2 per network.
@@ -895,6 +933,7 @@ export default function App() {
     const created = generateIdentity()
     saveIdentity(created)
     setIdentity(created)
+    applyDraftFor(created.publicKeyHex)
     setNotice('Identity created locally. Your private key never leaves this browser — back it up below.')
   }
 
@@ -907,6 +946,7 @@ export default function App() {
     }
     forgetIdentity()
     setIdentity(null)
+    applyDraftFor(null)
     setForgetArmed(false)
     setNotice('Identity forgotten in this browser. The key still exists wherever you backed it up.')
   }
@@ -924,6 +964,7 @@ export default function App() {
       const imported = identityFromSecretHex(importKey.trim())
       saveIdentity(imported)
       setIdentity(imported)
+      applyDraftFor(imported.publicKeyHex)
       setImportKey('')
       setImportArmed(false)
       setForgetArmed(false)
@@ -992,6 +1033,7 @@ export default function App() {
           setTitle('')
           setBody('')
           setTags('')
+          setDraftRestored(false)
           setNotice(
             `Encrypted post published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — save the key below now: it is shown once and never sent to the node.`,
           )
@@ -1047,6 +1089,7 @@ export default function App() {
       setTitle('')
       setBody('')
       setTags('')
+      setDraftRestored(false)
       setNotice(
         `Published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — volunteers will replicate it.`,
       )
@@ -1520,6 +1563,14 @@ export default function App() {
             content-addressed document. The node can verify it — it cannot edit it. Other nodes
             replicate it. There is no editor, no review queue, no delete button that works
             across the network.
+          </p>
+          <p className="hint">
+            {draftRestored
+              ? 'Restored your unsaved draft from this browser. '
+              : ''}
+            Your draft autosaves in this browser only — never sent anywhere — and survives a
+            reload. It is forgotten when publishing is confirmed or you empty the fields;
+            clearing site data forgets it too.
           </p>
           {!identity && (
             <p className="warn-box">

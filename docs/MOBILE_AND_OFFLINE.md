@@ -242,6 +242,36 @@ helpers.
 Nothing in a cache is ever sent anywhere: it is only read back by
 the same browser.
 
+## Writer draft autosave
+
+The unpublished draft — title, body, tags and the encrypt toggle
+— autosaves to localStorage on every change (`cypherstack.draft`,
+`frontend/src/lib/draft.ts`) and is restored on load, so a reload,
+a crashed tab, or a mobile browser killing the page no longer
+erases a long text. Restoring the toggle matters as much as the
+text: a draft meant to be locked cannot come back silently set
+to publish in the clear.
+
+The draft is bound to the author's public key. It is restored
+only for that identity; switching identity shows that author's
+stored draft (or empty fields), never the previous author's text,
+and switching by itself never clears another author's stored
+draft — so a draft written under one pseudonym cannot be
+published under another by accident. There is one draft slot:
+typing a new draft under a different identity replaces the stored
+one. A confirmed publish empties the fields, which forgets the
+stored draft; emptying the fields by hand does the same. Exact
+stored shape only (a planted extra field refuses the entry), a
+~1.25 MiB byte cap, and a failing or full storage simply does not
+autosave — the in-memory draft is untouched.
+
+Honest limits: the draft is plaintext in this browser's
+localStorage, the same place the identity's private key already
+lives — never sent anywhere, but readable by anyone with this
+browser profile, including a draft meant for an encrypted post
+(the envelope's key is still never stored). Clearing site data
+forgets it, and a maximal draft may not fit beside full caches.
+
 ## Files
 
 - `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
@@ -284,6 +314,14 @@ the same browser.
   rule).
 - `tests/test_offline.py` — pytest wrapper (skipped where node or the
   frontend toolchain is unavailable).
+- `frontend/src/lib/draft.ts` — the writer draft autosave:
+  `saveDraft`, `loadDraft`, `clearDraft`, `isEmptyDraft`, bound to
+  the author's public key.
+- `scripts/draft_check.py` + `scripts/draft_harness.mjs` — the
+  check (20 assertions: round-trip with the encrypt toggle,
+  author binding, corrupt/extra-field refusal, byte cap, failing
+  storage).
+- `tests/test_draft.py` — pytest wrapper, same skip rule.
 
 ## What is still missing
 

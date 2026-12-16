@@ -200,6 +200,20 @@
   still send to it. The offline harness now runs 190
   assertions (including cache-only plain posts surviving an
   empty node's listing in the reader union, like envelopes).
+  Writer draft autosave joined 2026-12-16 (post-v1.0 hardening):
+  the unpublished title/body/tags and the encrypt toggle autosave
+  to localStorage (`frontend/src/lib/draft.ts`), bound to the
+  author's public key, so a reload or a killed mobile tab no
+  longer erases a long draft — or silently resets a
+  locked-intended draft to publish in the clear; switching
+  identity shows that author's draft (or empty fields) and never
+  clears another author's stored draft, a confirmed publish or
+  hand-emptied fields forget it, exact-shape refusal, ~1.25 MiB
+  cap, failing storage never breaks the writer. Limits:
+  plaintext in this browser's localStorage (same place as the
+  identity key, never sent anywhere), one draft slot, clearing
+  site data forgets it; 20 assertions in
+  `scripts/draft_check.py`, see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation
