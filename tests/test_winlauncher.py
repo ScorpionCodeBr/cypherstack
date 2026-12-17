@@ -93,9 +93,13 @@ def test_second_click_reuses_the_running_app(tmp_path):
     (data / wl.STATE_NAME).write_text(
         json.dumps({"url": URL, "port": 49152, "pid": 1}),
         encoding="utf-8")
+    (data / wl.ORIGIN_NAME).write_text(
+        json.dumps({"port": 49152, "instance": "mine"}),
+        encoding="utf-8")
     windows = []
     code = wl.main(
         [], env=_env(tmp_path), probe=lambda url, timeout=1.5: True,
+        fetch_instance=lambda url: "mine",
         spawn_child=lambda *a: pytest.fail("no second server"),
         exists=lambda path: True,
         spawn=lambda c: windows.append(c) or FakeProc(),
@@ -194,12 +198,22 @@ def test_stop_ends_only_a_proven_running_app(tmp_path):
     (data / wl.STATE_NAME).write_text(
         json.dumps({"url": URL, "port": 49152, "pid": 4242}),
         encoding="utf-8")
+    (data / wl.ORIGIN_NAME).write_text(
+        json.dumps({"port": 49152, "instance": "mine"}),
+        encoding="utf-8")
     killed = []
     assert wl.stop_running(data, probe=lambda u: False,
-                           kill=killed.append) is False
+                           kill=killed.append,
+                           fetch_instance=lambda u: "mine") is False
+    # Answering like CypherStack is not proof: another instance
+    # (or a foreign program) must never get the recorded pid killed.
+    assert wl.stop_running(data, probe=lambda u: True,
+                           kill=killed.append,
+                           fetch_instance=lambda u: "other") is False
     assert killed == []
     assert wl.stop_running(data, probe=lambda u: True,
-                           kill=killed.append) is True
+                           kill=killed.append,
+                           fetch_instance=lambda u: "mine") is True
     assert killed == [4242]
 
 

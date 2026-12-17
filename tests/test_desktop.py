@@ -539,22 +539,17 @@ def test_peer_last_error_is_a_code_not_socket_text(make_app):
     assert peer["last_error"] == "unreachable"
 
 
-def test_disable_waits_for_the_round_already_in_flight(make_app):
-    # Regression, seen under load: a scheduler round that began
-    # just before disable landed a post published after the switch
-    # went off. Disable returns only once no round is in flight.
+def test_disable_returns_at_once_even_with_a_round_in_flight(make_app):
+    # Contract rewritten 2026-12-17 (rigorous-client review): the
+    # old one made disable wait for the round, so a slow peer held
+    # the switch and the post it was dripping still landed after
+    # the person said stop. Now off returns immediately; the round
+    # is cancelled where it stands and nothing it carries lands
+    # (proved against a slow peer in test_security_fixes.py).
     app = make_app()
     control(app, action="enable")
-    done = threading.Event()
-
-    def disable():
-        app.apply_action({"action": "disable"})
-        done.set()
-
     with app._sync_lock:  # a round in flight
-        thread = threading.Thread(target=disable)
-        thread.start()
-        assert not done.wait(0.5)
-        assert app.enabled is False  # flag down first, then the wait
-    thread.join(timeout=10)
-    assert done.is_set()
+        began = time.monotonic()
+        app.apply_action({"action": "disable"})
+        assert time.monotonic() - began < 1.0
+        assert app.enabled is False
