@@ -21,9 +21,9 @@
 <p class="eyebrow">Free publishing · open source</p>
 <h1>Publish under a pseudonym. <em>Ask no permission.</em></h1>
 <p class="lede">CypherStack lets you write and read <strong>with no account, no company in the middle, and no central delete button</strong>. You sign posts on your own computer; volunteer nodes can store and replicate copies.</p>
-<div class="actions"><a class="btn btn-primary" href="#download">Download for Windows</a>
+<div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.0.exe" download>Download free for Windows · about 11 MB</a>
 <a class="btn btn-ghost" href="#how">See how it works</a></div>
-<p class="hero-note">Version 0.2.0 · Windows 11 · nothing to pre-install · networking off by default</p>
+<p class="hero-note">Free, no account, no ads · version 0.2.0 · made for Windows 11 · nothing pre-installed · networking off by default. <a href="#download">How to check the file before running it</a></p>
 </div>
 <img class="logo" src="../logo.jpg" width="720" height="576" alt="CypherStack logo: a dark chrome scorpion before a circular emblem, with pink and cyan accents">
 </div></div>
@@ -38,13 +38,29 @@
 <article class="step"><span class="num" aria-hidden="true">3</span><h3>Volunteer nodes store and replicate</h3><p>If you choose, connect to a node by pasting its address. Connected nodes exchange copies of signed posts, with no central server in charge.</p></article>
 </div></div></section>
 
+<section id="app"><div class="wrap">
+<h2>The program, as it is</h2>
+<p class="intro">A real reading screen, unretouched: this is what opens on your computer (Portuguese first; English is one click away).</p>
+<img class="shot" src="../programa.jpg" width="1024" height="720" loading="lazy" alt="A real CypherStack screen reading a text">
+</div></section>
+
+<section id="reader"><div class="wrap">
+<h2>How you find a reader, today</h2>
+<p class="intro">There is no live network and no public list of nodes yet — and we will not invent one. The real path:</p>
+<ol class="bridge">
+<li>One person (you, a friend, a group) runs a <strong>reachable volunteer node</strong> and shares its address. The <a href="https://github.com/ScorpionCodeBr/cypherstack/blob/main/docs/DECENTRALIZED_DB.md#6-volunteer-node-operator-guide">node guide</a> explains how, step by step.</li>
+<li>Both of you paste that same address in the program, under <strong>Network</strong>. That node is how one person's texts reach the other; installed programs cannot reach each other directly.</li>
+<li>Know nobody with a node? Ask for or offer one in the <a href="https://github.com/ScorpionCodeBr/cypherstack/discussions">project Discussions</a>. Inside the program, under Network, there is also a ready-made invitation to copy and send someone.</li>
+</ol>
+</div></section>
+
 <section id="today"><div class="wrap">
 <h2>What exists today, really</h2>
 <p class="intro">This is already in the app and the public code — not a list of promises. The project has <strong>677 tests</strong> and is open source under the MIT license.</p>
 <div class="cards">
 <article class="card"><h3>Write, read, follow, search</h3><p>Publish posts, follow pseudonyms, and search what your app already holds. Your filters shape your reading, never anyone else's.</p></article>
 <article class="card"><h3>Locked posts</h3><p>An author can lock a post body with a key and share it through their own channel. A node storing the copy never receives that key.</p></article>
-<article class="card"><h3>Direct tips</h3><p>Authors can publish signed payment addresses and readers can tip them directly, with no CypherStack intermediary taking a cut.</p></article>
+<article class="card"><h3>Direct tips</h3><p>Cryptocurrency only — bank transfers and cards say your name, and nobody here needs to know who you are. Authors publish signed addresses and readers tip them directly, with no intermediary taking a cut.</p></article>
 <article class="card"><h3>Offline reading</h3><p>What has reached your computer stays readable without internet. Writing does not depend on a service being up.</p></article>
 <article class="card"><h3>Networking only if you choose</h3><p>Node-to-node networking is opt-in and <strong>off by default</strong>. You connect by pasting a node's address.</p></article>
 <article class="card"><h3>Open source, MIT</h3><p>Read it, copy it, improve it, run your own version. There is no account to cancel and no owner who can lock the app later.</p></article>
@@ -60,19 +76,26 @@
 <li><strong>With no copy, a post disappears.</strong>There is no central delete button, but no magic either: if no node keeps a post, it stops being available.</li>
 <li><strong>Paid subscriptions are a design.</strong>Locked posts and direct tips exist; recurring paid subscriptions are not a finished product.</li>
 <li><strong>Lose the key, lose the pseudonym.</strong>There is no password reset, because no company holds your account.</li>
+<li><strong>The pseudonym is not a pen name yet.</strong>Today it is a code like anon-883200433010; the protocol has nowhere to keep a chosen name without breaking signatures yet. When it does, it will be announced — not faked.</li>
 <li><strong>It is young software.</strong>677 tests help, but they do not replace time in use or an independent security review. Keep copies of what you cannot lose.</li>
 </ul></div></section>
 
 <section id="download"><div class="wrap"><div class="download-box">
 <p class="version">Version 0.2.0</p><h2>Download CypherStack</h2>
-<p class="intro" style="margin-bottom:30px">A Windows 11 installer. You do not need to install anything else first, create an account, or open a terminal to begin.</p>
+<p class="intro" style="margin-bottom:30px">Free. An installer made for Windows 11 — on Windows 10 it was not tested by us and is not promised. You do not need to install anything else first or create an account to begin.</p>
 <div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.0.exe" download>Download for Windows · 0.2.0</a></div>
 <div class="meta">
-<div><strong>Requirements</strong>Windows 11. Nothing pre-installed.</div>
-<div><strong>Installer size</strong><code>11133300</code> bytes</div>
+<div><strong>Requirements</strong>Windows 11 (Windows 10 untested). Nothing pre-installed.</div>
+<!-- RELEASE: on republishing, replace MB, bytes and SHA-256 here and in ../index.html (data-release markers) -->
+<div><strong>Installer size</strong><span data-release="installer-mb">about 11 MB</span> (<code data-release="installer-bytes">11133300</code> bytes)</div>
 <div><strong>Networking</strong>Off by default. Connect when you choose.</div>
 </div>
-<p><strong>Installer fingerprint (SHA-256):</strong><br><code>967d09c16b3e4bf16a94bed3e431ed21cb1fc70cb1d4222d3d0d56c7f2a9affc</code></p>
+<p><strong>Installer fingerprint (SHA-256):</strong><br><code data-release="installer-sha256">967d09c16b3e4bf16a94bed3e431ed21cb1fc70cb1d4222d3d0d56c7f2a9affc</code></p>
+<div class="notice"><p><strong>How to check the SHA-256 on Windows, step by step (2 minutes):</strong></p>
+<ol><li>Download the installer and open the <strong>Downloads</strong> folder.</li>
+<li>Right-click an empty spot in the folder and choose <strong>“Open in Terminal”</strong>.</li>
+<li>Paste this command and press Enter:<br><code>certutil -hashfile CypherStack-Setup-0.2.0.exe SHA256</code></li>
+<li>Windows shows a string of letters and numbers. It must be <strong>exactly</strong> the fingerprint above (case does not matter). If one character differs, delete the file and do not run it.</li></ol></div>
 <div class="notice"><p><strong>A blue Windows warning may appear. That is expected.</strong></p>
 <p>The installer has no commercial digital signature yet, so SmartScreen may say “Windows protected your PC.” That alone does not prove the file is dangerous; it means Windows does not know this new program yet. If you downloaded it here, check the SHA-256 above and, if you want to continue, choose <strong>“More info”</strong> and then <strong>“Run anyway.”</strong> If the fingerprint does not match, do not run it.</p></div>
 <p class="alt">Prefer a single file and already have Python with the PyNaCl library? Download <a href="../download/cypherstack.pyz" download>cypherstack.pyz</a>. For most people, the Windows installer is the simple path.</p>
