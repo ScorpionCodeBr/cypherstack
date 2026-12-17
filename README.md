@@ -35,6 +35,24 @@ switch. Just keys, hashes, and volunteers.
   locks a post's body behind a key they sell or share through their own
   channel; the title stays public, the node never sees the key.
 
+## Download — the installed app (0.2.0)
+
+**[scorpioncodebr.github.io/cypherstack](https://scorpioncodebr.github.io/cypherstack/)**
+— a Portuguese-first Windows 11 installer, nothing to pre-install,
+no account, no terminal: the reader and your own local node in one
+program window, network **off by default**. The site carries the
+installer's size and SHA-256, and explains the SmartScreen warning
+(the installer is unsigned for now) before you meet it. A single-file
+`cypherstack.pyz` is there too, for people who already have Python
+with PyNaCl.
+
+Honest shape of it: the installed app listens only on your own
+computer, so it is a client of the network, not a public node. Two
+apps on different machines meet through a reachable volunteer node
+both add by address; there is no automatic discovery, no bundled
+bootstrap, and no live volunteer network yet. Running a public node
+remains the technical path below.
+
 ## How it works — in 3 steps
 
 1. **Create an identity.** One click generates an Ed25519 keypair in your
@@ -171,7 +189,7 @@ node count, computed from public gossip listings, never from
 tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-603 Python tests passing; the frontend production build passes. The
+677 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

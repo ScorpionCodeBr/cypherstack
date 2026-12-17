@@ -151,7 +151,7 @@ ENTRY_POINT = '''\
 """CypherStack single-file entry point (the desktop app, zipped).
 
     python3 cypherstack.pyz --version
-    python3 cypherstack.pyz --data ./dados --port 0 \\
+    python3 cypherstack.pyz --data ./dados \\
         --ready-file ./pronto.json
 
 Arguments other than --version/--help go to cypherstack.desktop

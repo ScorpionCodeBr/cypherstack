@@ -6,7 +6,7 @@ Usage:
         [--web-dist DIR] [--no-frontend-build]
 
     python3 cypherstack.pyz --version
-    python3 cypherstack.pyz --data ./dados --port 0 \
+    python3 cypherstack.pyz --data ./dados \
         --ready-file ./pronto.json
 
 The built reader travels inside as ``cypherstack/web/`` and is

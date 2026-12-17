@@ -5,12 +5,26 @@ or somebody else's node. This module is the layer the installed app
 runs instead — no terminal, no account, no server of ours:
 
     python -m cypherstack.desktop --data DIR --host 127.0.0.1 \
-        --port 0 --ready-file PATH
+        --ready-file PATH
 
-``--port 0`` picks a free ephemeral port; when the app is ready it
-writes ``{"url": "http://127.0.0.1:PORT/", "port": PORT}`` to the
-ready file (atomically) so a launcher can open its own window on
-exactly that address. One origin serves three things:
+The origin is **stable per data folder**, and that is load-bearing:
+the reader keeps identity, draft and caches in browser storage,
+which browsers scope per origin, so an ephemeral port would make
+the person "lose" their identity on every opening. On first run a
+free high port is chosen at random, bound, and only then persisted
+in ``<data>/app-origin.json`` (with a random instance id, so a
+launcher can prove a running app is this folder's own and reuse
+it); every later run reuses exactly that port. If another program
+holds it, the app retries for a few seconds (a closing copy) and
+then refuses with a plain Portuguese explanation — it never
+silently moves to another address and orphans the identity.
+``--port 0`` still picks an ephemeral port, for tests and proofs
+only, and an explicit ``--port N`` uses exactly N without
+persisting anything. When the app is ready it writes
+``{"url": "http://127.0.0.1:PORT/", "port": PORT}`` to the ready
+file (atomically); a stable-port refusal writes ``{"error": ...}``
+there instead, so the launcher can show the real reason. One
+origin serves three things:
 
 - the reader's static assets (``CYPHERSTACK_WEB_DIR``, else the
   packaged ``cypherstack/web/``, else a checkout's ``frontend/dist/``),
@@ -106,9 +120,12 @@ import http.client
 import json
 import mimetypes
 import os
+import secrets
 import signal
+import socket
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -129,6 +146,18 @@ from .node import (
 from .tor import is_onion_host
 
 SETTINGS_FILENAME = "app-settings.json"
+#: The stable origin, kept apart from settings on purpose: corrupt
+#: settings mean "network off" and may be set aside, but the port
+#: is the address the browser storage (identity!) lives under, so
+#: nothing routine may rewrite or drop it.
+ORIGIN_FILENAME = "app-origin.json"
+ORIGIN_FORMAT = "cypherstack-origin/1"
+#: First-run ports are drawn from here: high, below the operating
+#: systems' ephemeral ranges (Windows starts at 49152), so a random
+#: outgoing connection is unlikely to be squatting on ours later.
+STABLE_PORT_MIN = 20000
+STABLE_PORT_MAX = 45000
+STABLE_PORT_RETRY_SECONDS = 5.0
 SETTINGS_FORMAT = "cypherstack-app/1"
 MAX_SETTINGS_BYTES = 256 * 1024
 
@@ -208,6 +237,15 @@ class AppError(Exception):
         self.message = message
 
 
+class OriginPortError(OSError):
+    """The stable address cannot be used; the message is for a person.
+
+    Portuguese and plain, because the launcher shows it verbatim:
+    refusing to start is only defensible if the person learns why
+    and that nothing was lost.
+    """
+
+
 def validate_peer_url(raw: object, *, tor_proxy: str | None) -> str:
     """Normalize a peer address the person pasted, or refuse it.
 
@@ -272,17 +310,24 @@ class DesktopApp:
     """
 
     def __init__(self, data_dir: str | Path, *,
-                 host: str = "127.0.0.1", port: int = 0,
+                 host: str = "127.0.0.1", port: int | None = None,
                  web_dir: str | Path | None = None,
                  sync_interval: float = DEFAULT_SYNC_INTERVAL_SECONDS,
-                 tor_proxy: str | None = None) -> None:
+                 tor_proxy: str | None = None,
+                 port_retry_seconds: float
+                 = STABLE_PORT_RETRY_SECONDS) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError(
                 "the desktop app binds loopback only "
                 f"(127.0.0.1), not {host!r}; to serve other machines "
                 "run a volunteer node (scripts/run_node.py)")
         self.host = "127.0.0.1"
-        self.port = port
+        # None = the stable per-folder origin (the product); 0 =
+        # ephemeral (tests/proofs); N = exactly N, never persisted.
+        self._requested_port = port
+        self.port = port or 0
+        self.instance: str | None = None
+        self._port_retry_seconds = max(0.0, float(port_retry_seconds))
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.tor_proxy = tor_proxy
@@ -393,7 +438,12 @@ class DesktopApp:
             enabled = self._enabled
         return {"enabled": enabled, "peers": peers,
                 "post_count": self.node.post_count(),
-                "node_name": self.node.name}
+                "node_name": self.node.name,
+                # Proves to the launcher that a running app on the
+                # stable port is this data folder's own instance.
+                # Loopback-only, no CORS; a local program could
+                # read the data folder anyway.
+                "instance": self.instance}
 
     def _is_self(self, url: str) -> bool:
         """This app or its embedded node, under any loopback spelling."""
@@ -415,6 +465,15 @@ class DesktopApp:
                 self._enabled = False
                 self._save_settings_locked()
             self._wake.set()
+            # Off must mean off when this returns: a round that
+            # started a moment before the switch could otherwise
+            # still be pulling — and land a post published after
+            # the person switched off (seen for real under load).
+            # Waiting for the single-flight lock lets that round
+            # finish first; no new round can start, the flag is
+            # already down.
+            with self._sync_lock:
+                pass
         elif action == "add_peer":
             url = validate_peer_url(payload.get("url"),
                                     tor_proxy=self.tor_proxy)
@@ -572,11 +631,13 @@ class DesktopApp:
             listing = self._peer_json(f"{peer}/posts")
             peer_cids = self._listed(listing, "cids")
         except HTTPError as exc:
-            self._record_peer(peer, error=f"HTTP {exc.code} from peer")
+            self._record_peer(peer, error=f"http_{exc.code}")
             return 0
         except (URLError, OSError, ValueError) as exc:
             self._record_peer(peer, error=_short_error(exc))
             return 0
+        if not self.enabled or self._stopping.is_set():
+            return 0  # switched off during the probe: pull nothing
         received = self.node.sync_with_peer(peer)
         if self.enabled and not self._stopping.is_set():
             try:
@@ -651,14 +712,120 @@ class DesktopApp:
 
     # -- HTTP surface -----------------------------------------------------------
 
+    # -- the stable origin -----------------------------------------------------
+
+    @property
+    def origin_path(self) -> Path:
+        return self.data_dir / ORIGIN_FILENAME
+
+    def _read_origin(self) -> tuple[int, str] | None:
+        """The persisted (port, instance), or None on first run.
+
+        A present-but-unreadable file is a refusal, never a fresh
+        draw: the identity in browser storage lives under whatever
+        port that file named, and guessing a new one would orphan
+        it silently.
+        """
+        try:
+            raw = self.origin_path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise OriginPortError(
+                "Não consegui ler o arquivo do endereço do "
+                f"CypherStack ({self.origin_path}). Nada foi "
+                "alterado. Verifique se a pasta de dados está "
+                "acessível e tente de novo.") from exc
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            port = data["port"]
+            instance = data["instance"]
+            if not (isinstance(port, int) and not isinstance(port, bool)
+                    and 1024 <= port <= 65535
+                    and isinstance(instance, str) and instance):
+                raise ValueError("origin out of shape")
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) \
+                as exc:
+            raise OriginPortError(
+                "O arquivo que guarda o endereço fixo do "
+                f"CypherStack está danificado ({self.origin_path}). "
+                "Não vou escolher outro endereço em silêncio, "
+                "porque a sua identidade mora no endereço antigo. "
+                "Restaure esse arquivo de uma cópia, se tiver; "
+                "nada dos seus textos foi alterado.") from exc
+        return port, instance
+
+    def _bind(self, port: int) -> ThreadingHTTPServer:
+        return _AppServer((self.host, port), _make_handler(self))
+
+    def _bind_stable(self) -> ThreadingHTTPServer:
+        existing = self._read_origin()
+        if existing is not None:
+            port, self.instance = existing
+            deadline = time.monotonic() + self._port_retry_seconds
+            while True:
+                try:
+                    return self._bind(port)
+                except OSError as exc:
+                    if time.monotonic() >= deadline:
+                        raise OriginPortError(
+                            "Outro programa está usando o endereço "
+                            f"fixo do CypherStack neste computador "
+                            f"(porta {port}), e ele não liberou em "
+                            f"{self._port_retry_seconds:.0f} segundos. "
+                            "Não vou mudar o endereço em silêncio, "
+                            "porque a sua identidade e os seus "
+                            "rascunhos moram nele. Feche o outro "
+                            "programa (ou reinicie o computador) e "
+                            "abra o CypherStack de novo — nada foi "
+                            "perdido.") from exc
+                    time.sleep(0.25)
+        # First run: draw until one binds, persist only what bound,
+        # and never run unpersisted — an identity created under an
+        # address nobody wrote down is an identity lost on close.
+        for _ in range(64):
+            port = STABLE_PORT_MIN + secrets.randbelow(
+                STABLE_PORT_MAX - STABLE_PORT_MIN + 1)
+            try:
+                server = self._bind(port)
+            except OSError:
+                continue
+            self.instance = secrets.token_hex(16)
+            try:
+                _write_text_atomic(self.origin_path, json.dumps({
+                    "format": ORIGIN_FORMAT, "port": port,
+                    "instance": self.instance}, indent=2) + "\n")
+            except OSError as exc:
+                server.server_close()
+                raise OriginPortError(
+                    "Não consegui gravar o endereço fixo do "
+                    f"CypherStack em {self.origin_path}, então não "
+                    "abri o programa: sem esse arquivo, a identidade "
+                    "criada agora sumiria ao fechar. Verifique o "
+                    "espaço e as permissões da pasta de dados e "
+                    "tente de novo.") from exc
+            return server
+        raise OriginPortError(
+            "Não encontrei nenhuma porta livre para o endereço "
+            "fixo do CypherStack. Feche alguns programas e tente "
+            "de novo — nada foi alterado.")
+
     def start(self) -> str:
         """Bind node + app on loopback, start the scheduler, return URL."""
         self.node.serve(host="127.0.0.1")
         # serve() bound port 0; learn the real internal port so the
         # proxy and the self-peer check name the node correctly.
         self.node.port = self.node._server.server_address[1]
-        self._server = _AppServer((self.host, self.port),
-                                  _make_handler(self))
+        try:
+            if self._requested_port is None:
+                self._server = self._bind_stable()
+            else:
+                if self.instance is None:
+                    self.instance = secrets.token_hex(16)
+                self._server = self._bind(self._requested_port)
+        except BaseException:
+            self.node.stop()  # never leave the embedded node behind
+            raise
         self.port = self._server.server_address[1]
         self._server_thread = threading.Thread(
             target=self._server.serve_forever,
@@ -693,8 +860,25 @@ class DesktopApp:
 
 
 def _short_error(exc: BaseException) -> str:
-    text = str(exc).strip() or exc.__class__.__name__
-    return text[:200]
+    """A stable, translatable code — never raw exception text.
+
+    ``last_error`` is shown to a person ("Último problema: ..."), so
+    an English socket traceback fragment is a bug, not diagnostics.
+    The reader maps these codes to plain Portuguese/English; an
+    unmapped code falls back to a generic sentence there.
+    """
+    reason = getattr(exc, "reason", exc)  # URLError wraps the cause
+    if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(reason, ConnectionRefusedError):
+        return "unreachable"
+    if isinstance(reason, socket.gaierror):
+        return "unknown_host"  # name resolution failed
+    if isinstance(exc, ValueError):
+        return "bad_response"
+    if isinstance(reason, OSError) or isinstance(exc, URLError):
+        return "unreachable"
+    return "sync_failed"
 
 
 def find_web_dir() -> Path | None:
@@ -718,7 +902,12 @@ def find_web_dir() -> Path | None:
 
 class _AppServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # POSIX: reuse lets a reopened app rebind its stable port while
+    # closed connections linger in TIME_WAIT. Windows: SO_REUSEADDR
+    # would let us bind a port another program is actively
+    # listening on — exactly the silent theft the stable origin
+    # must refuse — so there the retry loop does the waiting.
+    allow_reuse_address = os.name != "nt"
 
     def handle_error(self, request, client_address):
         # Type-only, like the node: a handler bug must not become a
@@ -981,8 +1170,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="data directory (posts + app settings)")
     parser.add_argument("--host", default="127.0.0.1",
                         help="loopback only (127.0.0.1)")
-    parser.add_argument("--port", type=int, default=0,
-                        help="port to serve on; 0 picks a free one")
+    parser.add_argument("--port", type=int, default=None,
+                        help="port to serve on; default is the stable "
+                             "per-data-folder origin (identity lives "
+                             "under it), 0 is ephemeral for tests")
     parser.add_argument("--ready-file", default=None,
                         help="write {\"url\", \"port\"} JSON here when ready")
     parser.add_argument("--sync-interval", type=float,
@@ -1001,6 +1192,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         url = app.start()
+    except OriginPortError as exc:
+        # A person is waiting on this: the launcher reads the reason
+        # from the ready file and shows it verbatim.
+        if args.ready_file:
+            try:
+                _write_text_atomic(Path(args.ready_file), json.dumps(
+                    {"error": str(exc)}, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+        print(str(exc), file=sys.stderr)
+        return 3
     except OSError as exc:
         print(f"error: could not start on {args.host}:{args.port}: {exc}",
               file=sys.stderr)

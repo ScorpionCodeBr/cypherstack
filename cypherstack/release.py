@@ -67,6 +67,14 @@ INCLUDE_DIRS = [
     "assets",
     "frontend/src",
     "frontend/dist",
+    # The installed app's packaging (NSIS script, icon) and the
+    # public site ship too: a release that cannot rebuild the
+    # installer a person downloaded, or show the page that
+    # described it, is incomplete in exactly the way the required
+    # pieces above guard against. Both walk the same credential
+    # scanner as everything else.
+    "packaging",
+    "site",
 ]
 
 # Everything above except RELEASE_KEY.pub (which does not exist until

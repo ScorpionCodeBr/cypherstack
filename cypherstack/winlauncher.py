@@ -3,7 +3,9 @@
 The desktop shortcut runs the bundled ``pythonw.exe`` on a tiny
 ``cypherstack_launcher.pyw`` bootstrap that calls :func:`main`
 here. The happy path shows no console at all: the local app
-(``python -m cypherstack.desktop``, on an ephemeral loopback port,
+(``python -m cypherstack.desktop``, on the stable loopback
+address of that data folder — the identity in browser storage
+lives under that origin, so it must never drift —
 data in the person's own folder) starts as a child process, the
 launcher waits for the ready-file the desktop contract promises
 (``{"url": ..., "port": N}``) and for that address to actually
@@ -22,6 +24,13 @@ answering just opens a fresh app window onto it (Edge may instead
 focus the window already open for the same profile; either way no
 second server starts over the same identity and store). A stale
 state file never counts: the address must prove itself over HTTP.
+With no state file, the persisted stable origin
+(``app-origin.json``) is checked too, and a running app there is
+reused only when its instance id is this folder's own — another
+program, or another folder's CypherStack, is never adopted. If
+the stable port is held by something else the desktop refuses in
+plain Portuguese through the ready file, and that reason is what
+the message box shows.
 
 Closing the window stops the app: when the app-window process
 the launcher started exits after actually living (see
@@ -66,6 +75,7 @@ from pathlib import Path
 APP_TITLE = "CypherStack"
 STATE_NAME = "cypherstack-app.json"
 READY_NAME = "cypherstack-ready.json"
+ORIGIN_NAME = "app-origin.json"  # written by cypherstack.desktop
 LOG_NAME = "cypherstack.log"
 ERROR_LOG_NAME = "cypherstack-erro.log"
 # The app window's own Edge profile, inside the data folder: it
@@ -181,19 +191,49 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def find_running_app(data: Path, probe=probe_app) -> str | None:
+def _fetch_instance(url: str, timeout: float = 1.5) -> str | None:
+    """Instance id a running app reports on /app/network, if any."""
+    if not _LOOPBACK_RE.match(url or ""):
+        return None
+    try:
+        request = urllib.request.Request(
+            url.rstrip("/") + "/app/network",
+            headers={"User-Agent": "cypherstack-launcher"})
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read(65536).decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    instance = data.get("instance") if isinstance(data, dict) else None
+    return instance if isinstance(instance, str) and instance else None
+
+
+def find_running_app(data: Path, probe=probe_app,
+                     fetch_instance=_fetch_instance) -> str | None:
     """URL of an already-running app for this data folder, if any.
 
-    The port is ephemeral, so there is no candidate scan: the
-    state file written at startup is the only claim, and it must
-    prove itself over HTTP.
+    First the state file written at startup, proved over HTTP.
+    Failing that, the stable origin: an app answering there counts
+    only when the instance id it reports is the one this folder
+    persisted — a foreign program (or another folder's app) on
+    that port is a refusal the desktop will explain, never an
+    adoption.
     """
     state = _read_json(data / STATE_NAME)
-    if not state:
-        return None
-    url = str(state.get("url", ""))
-    if _LOOPBACK_RE.match(url) and probe(url):
-        return url
+    if state:
+        url = str(state.get("url", ""))
+        if _LOOPBACK_RE.match(url) and probe(url):
+            return url
+    origin = _read_json(data / ORIGIN_NAME)
+    if origin:
+        port, instance = origin.get("port"), origin.get("instance")
+        if (isinstance(port, int) and not isinstance(port, bool)
+                and 1024 <= port <= 65535
+                and isinstance(instance, str) and instance):
+            url = f"http://127.0.0.1:{port}/"
+            if probe(url) and fetch_instance(url) == instance:
+                return url
     return None
 
 
@@ -217,13 +257,18 @@ def install_root(env: dict | None = None) -> Path | None:
 
 def desktop_command(data: Path, ready: Path,
                     executable: str | None = None) -> list[str]:
-    """The fixed backend contract, on an ephemeral loopback port."""
+    """The fixed backend contract, on the folder's stable address.
+
+    Deliberately no ``--port``: the desktop owns the stable origin
+    (chosen once, persisted in the data folder, refused rather
+    than moved when held), because the identity in browser
+    storage lives under exactly that origin.
+    """
     return [
         executable or sys.executable,
         "-m", "cypherstack.desktop",
         "--data", str(data),
         "--host", "127.0.0.1",
-        "--port", "0",
         "--ready-file", str(ready),
     ]
 
@@ -261,11 +306,17 @@ def wait_ready(ready: Path, child, probe=probe_app,
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        info = _read_json(ready)
+        if info and isinstance(info.get("error"), str) \
+                and info["error"]:
+            # The desktop refused for a stated reason (the stable
+            # address is held, its file is damaged): that plain
+            # Portuguese sentence is what the person must see.
+            raise RuntimeError(info["error"])
         if child is not None and child.poll() is not None:
             raise RuntimeError(
                 "o programa local encerrou antes de ficar pronto "
                 f"(código {child.returncode})")
-        info = _read_json(ready)
         if info:
             url = str(info.get("url", ""))
             if url and not _LOOPBACK_RE.match(url):
@@ -406,9 +457,15 @@ def _fail(data: Path, exc: BaseException, show) -> int:
         f"\n[{_stamp()}] O CypherStack não conseguiu iniciar.\n"
         + "".join(traceback.format_exception(exc)),
     )
+    # RuntimeError here is always a plain Portuguese reason this
+    # launcher or the desktop wrote for the person; anything else
+    # stays in the log, never a traceback in their face.
+    reason = (str(exc).strip() + "\n\n"
+              if isinstance(exc, RuntimeError) and str(exc).strip()
+              else "")
     show(
         APP_TITLE,
-        "O CypherStack não conseguiu iniciar.\n\n"
+        "O CypherStack não conseguiu iniciar.\n\n" + reason +
         "Nada da sua identidade nem dos seus textos foi alterado.\n\n"
         f"O erro foi registrado em:\n{log}\n\n"
         "Tente abrir de novo. Se continuar, envie esse arquivo "

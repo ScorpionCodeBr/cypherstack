@@ -75,7 +75,12 @@ member on a person's machine.
   page says so in Portuguese.
 - The shortcut runs the bundled `pythonw.exe` (no console) on the
   launcher, which starts `python -m cypherstack.desktop --data …
-  --host 127.0.0.1 --port 0 --ready-file …`, waits for the
+  --host 127.0.0.1 --ready-file …` — no `--port`: the desktop owns
+  the **stable per-folder origin** (`app-origin.json`, chosen once,
+  reused forever, refused in plain Portuguese rather than moved
+  when another program holds it), because identity, draft and
+  caches live in browser storage scoped to that origin. The
+  launcher waits for the
   ready-file and for real HTTP, then opens the app's own window
   (Edge `--app`, dedicated profile in `cypherstack-janela` inside
   the data folder). Without Edge it falls back to the default
@@ -145,3 +150,20 @@ handle quirk (`WinError 6`) and the run used the same code under
 real Windows 11 machine remain to be verified at integration and
 by the maintainer's retest — that retest is the final proof, as
 with LIV and VOX.
+
+2026-12-17, integration, **with the real desktop and reader**
+(no stub): frontend built fresh, installer and .pyz built at
+0.2.0, the integrated app walked in headless Chromium (guided
+opening, identity, write/publish, read, local search, network off
+by default, on with a real second process, a post synced both
+ways through the panel, close and reopen on the same stable
+origin with identity and draft intact), the three-process proof
+rerun green, and under Wine the real installer installed silently
+to the per-user folder with its desktop shortcut, the launcher
+started the real app (ready file, HTTP 200, network off, stable
+origin persisted), a reopening reused exactly the same port, and
+the uninstaller removed the program while preserving the data
+folder. Wine limits, plainly: no Edge (the logged browser
+fallback is what ran, `python.exe` stood in for `pythonw.exe`),
+no SmartScreen. The own-window Edge path on real Windows 11
+remains the maintainer's retest, which is the final proof.

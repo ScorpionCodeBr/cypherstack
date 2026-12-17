@@ -120,6 +120,25 @@ type Tab =
  *  first opening never ambushes a returning reader. */
 const WELCOMED_KEY = 'cypherstack.welcomed'
 
+/** Backend last_error is a stable code, never raw socket text;
+ *  this is the plain sentence a person actually reads. */
+function peerProblem(t: Translator, code: string): string {
+  const http = /^http_(\d{3})$/.exec(code)
+  if (http) return t('network.peerProblem.http', { code: http[1] })
+  switch (code) {
+    case 'unreachable':
+      return t('network.peerProblem.unreachable')
+    case 'timeout':
+      return t('network.peerProblem.timeout')
+    case 'unknown_host':
+      return t('network.peerProblem.unknown_host')
+    case 'bad_response':
+      return t('network.peerProblem.bad_response')
+    default:
+      return t('network.peerProblem.generic')
+  }
+}
+
 function localeOf(lang: Lang): string {
   return lang === 'pt' ? 'pt-BR' : 'en-US'
 }
@@ -2408,7 +2427,7 @@ export default function App() {
                           </p>
                           {peer.last_error && (
                             <p className="peer-error">
-                              {t('network.peerError', { error: peer.last_error })}
+                              {t('network.peerError', { error: peerProblem(t, peer.last_error) })}
                             </p>
                           )}
                         </div>

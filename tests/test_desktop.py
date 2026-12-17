@@ -17,6 +17,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import pytest
 from cypherstack.desktop import (
     AppError,
     DesktopApp,
+    OriginPortError,
     find_web_dir,
     validate_peer_url,
 )
@@ -138,7 +140,8 @@ def test_status_shape_and_off_by_default(make_app):
     assert status == 200
     assert as_json(result) == {"enabled": False, "peers": [],
                                "post_count": 0,
-                               "node_name": "cypherstack-desktop"}
+                               "node_name": "cypherstack-desktop",
+                               "instance": app.instance}
     # No CORS grant: a cross-origin page cannot read this.
     assert "Access-Control-Allow-Origin" not in headers
 
@@ -457,3 +460,101 @@ def test_cli_ready_file_ephemeral_port_and_clean_terminate(tmp_path, web):
     finally:
         proc.terminate()
     assert proc.wait(timeout=15) == 0  # terminate is a clean stop
+
+
+# -- the stable origin (identity lives under it) ------------------------------
+
+
+def test_origin_is_chosen_once_and_reused_across_restarts(tmp_path, web):
+    first = DesktopApp(tmp_path / "data", web_dir=web)
+    url = first.start()
+    port, instance = first.port, first.instance
+    assert 20000 <= port <= 45000
+    assert json.loads((tmp_path / "data" / "app-origin.json")
+                      .read_text())["port"] == port
+    first.stop()
+    again = DesktopApp(tmp_path / "data", web_dir=web)
+    try:
+        # Same origin, so browser storage (identity, draft, caches)
+        # is the same storage the person left behind.
+        assert again.start() == url
+        assert again.port == port and again.instance == instance
+        status = as_json(request(again, "GET", "/app/network"))
+        assert status["instance"] == instance
+    finally:
+        again.stop()
+
+
+def test_held_stable_port_refuses_in_portuguese_never_moves(
+        tmp_path, web):
+    first = DesktopApp(tmp_path / "data", web_dir=web)
+    first.start()
+    port = first.port
+    first.stop()
+    squatter = socket.socket()
+    squatter.bind(("127.0.0.1", port))
+    squatter.listen(1)
+    try:
+        app = DesktopApp(tmp_path / "data", web_dir=web,
+                         port_retry_seconds=0.3)
+        with pytest.raises(OriginPortError) as caught:
+            app.start()
+        message = str(caught.value)
+        assert str(port) in message
+        assert "Não vou mudar o endereço" in message
+        assert "nada foi perdido" in message
+        # The persisted origin is untouched by the refusal.
+        assert json.loads((tmp_path / "data" / "app-origin.json")
+                          .read_text())["port"] == port
+    finally:
+        squatter.close()
+
+
+def test_damaged_origin_file_refuses_instead_of_guessing(tmp_path, web):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "app-origin.json").write_text("{torn")
+    app = DesktopApp(data, web_dir=web, port_retry_seconds=0.1)
+    with pytest.raises(OriginPortError, match="danificado"):
+        app.start()
+
+
+def test_ephemeral_port_stays_available_for_proofs(tmp_path, web):
+    app = DesktopApp(tmp_path / "data", web_dir=web, port=0)
+    try:
+        app.start()
+        assert app.port > 0
+        assert not (tmp_path / "data" / "app-origin.json").exists()
+    finally:
+        app.stop()
+
+
+def test_peer_last_error_is_a_code_not_socket_text(make_app):
+    app = make_app()
+    dead = f"http://127.0.0.1:{closed_port()}"
+    control(app, action="add_peer", url=dead)
+    control(app, action="enable")
+    body = as_json(control(app, action="sync_now"))
+    (peer,) = body["peers"]
+    assert peer["last_error"] == "unreachable"
+
+
+def test_disable_waits_for_the_round_already_in_flight(make_app):
+    # Regression, seen under load: a scheduler round that began
+    # just before disable landed a post published after the switch
+    # went off. Disable returns only once no round is in flight.
+    app = make_app()
+    control(app, action="enable")
+    done = threading.Event()
+
+    def disable():
+        app.apply_action({"action": "disable"})
+        done.set()
+
+    with app._sync_lock:  # a round in flight
+        thread = threading.Thread(target=disable)
+        thread.start()
+        assert not done.wait(0.5)
+        assert app.enabled is False  # flag down first, then the wait
+    thread.join(timeout=10)
+    assert done.is_set()

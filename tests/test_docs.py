@@ -45,18 +45,32 @@ def _normalized(path: Path) -> str:
 
 
 def _test_function_count() -> int:
-    # No test in this suite is parametrized, so test functions and
-    # collected tests are the same number; if parametrization is
-    # ever introduced, this count and the docs must be revisited.
+    # Collected tests, not just functions: a parametrized test is
+    # one collected test per case (the desktop suite introduced
+    # parametrization, and a function count would understate the
+    # suite the docs claim). Case lists must stay literals for this
+    # to see them; a computed list fails loudly here instead of
+    # silently miscounting.
     count = 0
     for path in sorted((ROOT / "tests").glob("test_*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        count += sum(
-            1
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name.startswith("test_")
-        )
+        for node in ast.walk(tree):
+            if not (isinstance(node, (ast.FunctionDef,
+                                      ast.AsyncFunctionDef))
+                    and node.name.startswith("test_")):
+                continue
+            cases = 1
+            for decorator in node.decorator_list:
+                if (isinstance(decorator, ast.Call)
+                        and isinstance(decorator.func, ast.Attribute)
+                        and decorator.func.attr == "parametrize"):
+                    values = decorator.args[1]
+                    assert isinstance(values, (ast.List, ast.Tuple)), (
+                        f"{path.name}:{node.name}: parametrize cases "
+                        "must be a literal list so the stated test "
+                        "count can be checked")
+                    cases *= len(values.elts)
+            count += cases
     return count
 
 

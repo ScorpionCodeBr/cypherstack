@@ -47,8 +47,9 @@ def _env(tmp_path):
 def _spawn_child_writing_ready(url=URL, proc=None):
     def spawn(command, data, ready):
         assert command[1:3] == ["-m", "cypherstack.desktop"]
-        assert "--port" in command
-        assert command[command.index("--port") + 1] == "0"
+        # No --port at all: the desktop owns the stable per-folder
+        # origin the browser-storage identity lives under.
+        assert "--port" not in command
         assert command[command.index("--host") + 1] == "127.0.0.1"
         ready.write_text(json.dumps({"url": url, "port": 49152}),
                          encoding="utf-8")
@@ -215,3 +216,43 @@ def test_web_dir_points_at_real_files_beside_the_app(tmp_path):
     chosen = wl.desktop_env({"CYPHERSTACK_INSTALL_DIR": str(tmp_path),
                              "CYPHERSTACK_WEB_DIR": "/meu"})
     assert chosen["CYPHERSTACK_WEB_DIR"] == "/meu"
+
+
+def test_stable_origin_reuses_only_this_folders_instance(tmp_path):
+    data = tmp_path / "dados"
+    data.mkdir(parents=True)
+    (data / wl.ORIGIN_NAME).write_text(
+        json.dumps({"port": 23456, "instance": "mine"}),
+        encoding="utf-8")
+    assert wl.find_running_app(
+        data, probe=lambda url, timeout=1.5: True,
+        fetch_instance=lambda url: "mine") == "http://127.0.0.1:23456/"
+    # Another program, or another folder's CypherStack, on that
+    # port is never adopted.
+    assert wl.find_running_app(
+        data, probe=lambda url, timeout=1.5: True,
+        fetch_instance=lambda url: "someone-else") is None
+    assert wl.find_running_app(
+        data, probe=lambda url, timeout=1.5: False,
+        fetch_instance=lambda url: "mine") is None
+
+
+def test_stable_port_refusal_reaches_the_person_verbatim(tmp_path):
+    boxes = []
+    reason = ("Outro programa está usando o endereço fixo do "
+              "CypherStack neste computador (porta 23456).")
+
+    def spawn_child(command, data, ready):
+        ready.write_text(json.dumps({"error": reason}),
+                         encoding="utf-8")
+        return FakeProc(exits=True)
+
+    code = wl.main(
+        [], env=_env(tmp_path), probe=lambda url, timeout=1.5: False,
+        spawn_child=spawn_child, exists=lambda path: True,
+        spawn=lambda c: pytest.fail("no window without an app"),
+        show=lambda t, x: boxes.append(x),
+        opener=lambda url: pytest.fail("no browser either"))
+    assert code == 1
+    (text,) = boxes
+    assert reason in text and "Traceback" not in text
