@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   MAX_BODY_BYTES,
   MAX_TAGS,
   MAX_TAG_CHARS,
   MAX_TITLE_CHARS,
   createPost,
-  backupHex,
+  formatRecoveryKey,
+  parseRecoveryKey,
+  RecoveryKeyError,
   forgetIdentity,
   generateIdentity,
-  identityFromSecretHex,
   loadIdentity,
   saveIdentity,
   verifyPost,
@@ -105,7 +106,15 @@ import {
   type NetworkAction,
   type NetworkStatus,
 } from './lib/network'
+import { buildArchive, parseArchive, MAX_ARCHIVE_BYTES } from './lib/archive'
 import logoUrl from './assets/logo.png'
+
+/** The real doors out of the empty network — the site, the node
+ *  guide and the public Discussions. No node of ours is invented. */
+const SITE_URL = 'https://scorpioncodebr.github.io/cypherstack/'
+const NODE_GUIDE_URL =
+  'https://github.com/ScorpionCodeBr/cypherstack/blob/main/docs/DECENTRALIZED_DB.md#6-volunteer-node-operator-guide'
+const DISCUSSIONS_URL = 'https://github.com/ScorpionCodeBr/cypherstack/discussions'
 
 type Tab =
   | 'welcome'
@@ -399,10 +408,44 @@ export default function App() {
     text: string
   } | null>(null)
   const [nodeDraft, setNodeDraft] = useState<string | null>(null)
+  const [networkChecked, setNetworkChecked] = useState(false)
+  const [networkPhase, setNetworkPhase] = useState<'testing' | 'sync' | null>(null)
+  const [busySeconds, setBusySeconds] = useState(0)
+  // A5: /app/network governs which node this program may talk to.
+  // With the network off — or not yet known — only this computer's
+  // own node is ever contacted, whatever remote address Advanced
+  // remembers; the banner below says so permanently while that
+  // address differs. No request leaves before the first answer.
+  const localNodeUrl = defaultNodeUrl()
+  const effectiveNodeUrl =
+    !networkChecked || (network !== null && !network.enabled)
+      ? localNodeUrl
+      : nodeUrl
+  const localOnlyWarning =
+    network !== null && !network.enabled && nodeUrl !== localNodeUrl
+  useEffect(() => {
+    if (!networkBusy) return
+    setBusySeconds(0)
+    const started = Date.now()
+    const timer = setInterval(
+      () => setBusySeconds(Math.floor((Date.now() - started) / 1000)),
+      500,
+    )
+    return () => clearInterval(timer)
+  }, [networkBusy, networkPhase])
+  // Toasts leave on their own (~4s); anything a person must act on
+  // lives beside the button that caused it, never only up here.
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), 4500)
+    return () => clearTimeout(timer)
+  }, [notice])
   useEffect(() => {
     let cancelled = false
     void fetchNetwork().then((status) => {
-      if (!cancelled && status) setNetwork(status)
+      if (cancelled) return
+      if (status) setNetwork(status)
+      setNetworkChecked(true)
     })
     return () => {
       cancelled = true
@@ -503,7 +546,20 @@ export default function App() {
   // and states the consequence, the second does it.
   const [importKey, setImportKey] = useState('')
   const [forgetArmed, setForgetArmed] = useState(false)
-  const [importArmed, setImportArmed] = useState(false)
+  const [pendingImport, setPendingImport] = useState<{
+    identity: Identity
+    checked: boolean
+  } | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const [showKey, setShowKey] = useState(false)
+  const [workMessage, setWorkMessage] = useState<string | null>(null)
+  const [publishMessage, setPublishMessage] = useState<string | null>(null)
+  const [inviteCopied, setInviteCopied] = useState(false)
+  const bodyRef = useRef<HTMLTextAreaElement | null>(null)
+  const titleRef = useRef<HTMLInputElement | null>(null)
+  useEffect(() => {
+    if (tab === 'write') titleRef.current?.focus({ preventScroll: true })
+  }, [tab])
 
   // Stamp first sightings (never refreshed), persist the record, and
   // order by effective time. Returns the ordered posts.
@@ -640,7 +696,8 @@ export default function App() {
   )
 
   const loadPosts = useCallback(async () => {
-    const client = new NodeClient(nodeUrl)
+    if (!networkChecked) return
+    const client = new NodeClient(effectiveNodeUrl)
     try {
       const fetched = await client.fetchAllPosts()
       // Honour author tombstones locally too: a node may still
@@ -876,7 +933,7 @@ export default function App() {
         setNodeStatus(t('status.demo'))
       }
     }
-  }, [nodeUrl, applyPosts, firstSeen, lang, t])
+  }, [effectiveNodeUrl, networkChecked, applyPosts, firstSeen, lang, t])
 
   useEffect(() => {
     void loadPosts()
@@ -949,7 +1006,8 @@ export default function App() {
           (entry): entry is readonly [string, KeyStatus] => entry !== null,
         ),
       )
-      const client = new NodeClient(nodeUrl)
+      if (!networkChecked) return
+      const client = new NodeClient(effectiveNodeUrl)
       const entries = await Promise.all(
         authors.map(async (author) => {
           try {
@@ -977,7 +1035,7 @@ export default function App() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [posts, encryptedPosts, identity?.publicKeyHex])
+  }, [posts, encryptedPosts, identity?.publicKeyHex, networkChecked, effectiveNodeUrl])
 
   // Seed the tip profiles of the distinct authors on screen
   // (plus your own key) from the tip cache — profiles this
@@ -1107,41 +1165,51 @@ export default function App() {
     setNotice(t('notice.forgotten'))
   }
 
+  // A typed key is never adopted silently. The CS1 form's checker
+  // refuses a wrong character outright; an old raw key has no
+  // checker, so the person is asked "this key opens anon-XXXX —
+  // is that you?" first. Replacing a loaded identity is stated in
+  // the same confirmation.
   const handleImportIdentity = () => {
-    // Importing over an existing identity replaces it in this
-    // browser — the same one-way door as forgetting — so that case
-    // takes a second, confirming click. With no identity loaded,
-    // there is nothing to lose and one click imports.
-    if (identity && !importArmed) {
-      setImportArmed(true)
-      return
-    }
+    setImportError(null)
     try {
-      const imported = identityFromSecretHex(importKey.trim())
-      const saved = saveIdentity(localStorage, imported)
-      setIdentity(imported)
-      applyDraftFor(imported.publicKeyHex)
-      setImportKey('')
-      setImportArmed(false)
-      setForgetArmed(false)
-      setNotice(
-        saved
-          ? t('notice.imported', { pseudonym: imported.pseudonym })
-          : t('notice.importedSession', { pseudonym: imported.pseudonym }),
+      setPendingImport(parseRecoveryKey(importKey))
+    } catch (error) {
+      setPendingImport(null)
+      setImportError(
+        t(
+          error instanceof RecoveryKeyError && error.reason === 'checksum'
+            ? 'identity.keyChecksum'
+            : 'identity.keyShape',
+        ),
       )
-    } catch {
-      setImportArmed(false)
-      setNotice(t('notice.invalidKey'))
     }
+  }
+
+  const confirmPendingImport = () => {
+    if (!pendingImport) return
+    const imported = pendingImport.identity
+    const saved = saveIdentity(localStorage, imported)
+    setIdentity(imported)
+    applyDraftFor(imported.publicKeyHex)
+    setImportKey('')
+    setPendingImport(null)
+    setForgetArmed(false)
+    setShowKey(false)
+    setNotice(
+      saved
+        ? t('notice.imported', { pseudonym: imported.pseudonym })
+        : t('notice.importedSession', { pseudonym: imported.pseudonym }),
+    )
   }
 
   const handlePublish = async () => {
     if (!identity) {
-      setNotice(t('notice.needIdentity'))
+      setPublishMessage(t('notice.needIdentity'))
       return
     }
     if (!title.trim() || !body.trim()) {
-      setNotice(t('notice.needTitleBody'))
+      setPublishMessage(t('notice.needTitleBody'))
       return
     }
     // Protocol limits are checked here, in the open, before signing —
@@ -1150,11 +1218,11 @@ export default function App() {
     const bodyBytes = new TextEncoder().encode(body).length
     const bodyLimit = encryptPost ? MAX_CIPHERTEXT_BYTES : MAX_BODY_BYTES
     if (title.trim().length > MAX_TITLE_CHARS) {
-      setNotice(t('notice.titleLimit', { n: title.trim().length, max: MAX_TITLE_CHARS }))
+      setPublishMessage(t('notice.titleLimit', { n: title.trim().length, max: MAX_TITLE_CHARS }))
       return
     }
     if (bodyBytes > bodyLimit) {
-      setNotice(
+      setPublishMessage(
         t('notice.bodyLimit', {
           n: bodyBytes.toLocaleString(localeOf(lang)),
           max: bodyLimit.toLocaleString(localeOf(lang)),
@@ -1164,13 +1232,14 @@ export default function App() {
       return
     }
     if (tagList.length > MAX_TAGS || tagList.some((t) => t.length > MAX_TAG_CHARS)) {
-      setNotice(t('notice.tagsLimit', { max: MAX_TAGS, chars: MAX_TAG_CHARS }))
+      setPublishMessage(t('notice.tagsLimit', { max: MAX_TAGS, chars: MAX_TAG_CHARS }))
       return
     }
     if (new Set(tagList).size !== tagList.length) {
-      setNotice(t('notice.tagsDup'))
+      setPublishMessage(t('notice.tagsDup'))
       return
     }
+    setPublishMessage(null)
     setPublishing(true)
     try {
       if (encryptPost) {
@@ -1178,7 +1247,7 @@ export default function App() {
         // the signed envelope travels to the node. The key is shown
         // once below — save it now, it is never stored or sent.
         const { post, key } = await createEncryptedPost(identity, title, body, tagList)
-        const client = new NodeClient(nodeUrl)
+        const client = new NodeClient(effectiveNodeUrl)
         // Confirmed means read back from the node: a node answers
         // "stored" even when its quota silently drops the envelope,
         // so anything less than a read-back keeps the draft.
@@ -1200,13 +1269,13 @@ export default function App() {
           setBody('')
           setTags('')
           setDraftRestored(false)
-          setNotice(t('notice.encPublished'))
+          setPublishMessage(t('notice.encPublished'))
         } else if (result.status === null) {
-          setNotice(t('notice.encNoNode'))
+          setPublishMessage(t('notice.encNoNode'))
         } else if (result.error) {
-          setNotice(t('notice.encRefused', { error: `HTTP ${result.status}: ${result.error}` }))
+          setPublishMessage(t('notice.encRefused', { error: `HTTP ${result.status}: ${result.error}` }))
         } else {
-          setNotice(t('notice.encNotHeld'))
+          setPublishMessage(t('notice.encNotHeld'))
         }
         // Stay on the Write tab: the key box below is the only copy.
         return
@@ -1217,7 +1286,7 @@ export default function App() {
         body,
         tagList,
       )
-      const client = new NodeClient(nodeUrl)
+      const client = new NodeClient(effectiveNodeUrl)
       // Confirmed means read back from the node. A node answers
       // "stored" even when its anti-spam quota silently drops the
       // post, so the draft is cleared — and "published" claimed —
@@ -1225,11 +1294,11 @@ export default function App() {
       const result = await client.publish(post)
       if (!result.confirmed) {
         if (result.status === null) {
-          setNotice(t('notice.pubNoNode'))
+          setPublishMessage(t('notice.pubNoNode'))
         } else if (result.error) {
-          setNotice(t('notice.pubRefused', { error: `HTTP ${result.status}: ${result.error}` }))
+          setPublishMessage(t('notice.pubRefused', { error: `HTTP ${result.status}: ${result.error}` }))
         } else {
-          setNotice(t('notice.pubNotHeld'))
+          setPublishMessage(t('notice.pubNotHeld'))
         }
         return
       }
@@ -1247,7 +1316,7 @@ export default function App() {
     } catch (error) {
       // Signing/encryption itself failed (for example a body that
       // seals past the ciphertext cap): say so, keep the draft.
-      setNotice(
+      setPublishMessage(
         t('notice.publishFailed', {
           error: error instanceof Error ? error.message : t('notice.signFailed'),
         }),
@@ -1295,7 +1364,7 @@ export default function App() {
   // retraction never hides your old addresses here while nodes
   // still serve them.
   const publishTipsConfirmed = async (profile: TipProfile): Promise<boolean> => {
-    const client = new NodeClient(nodeUrl)
+    const client = new NodeClient(effectiveNodeUrl)
     const verified = await client.publishTips(profile).catch(() => null)
     if (verified === null) return false
     rememberCachedTipProfiles(localStorage, [verified])
@@ -1357,7 +1426,7 @@ export default function App() {
   // failure or an empty answer leaves the old state standing.
   const refreshOwnKeyStatus = async (author: string) => {
     try {
-      const client = new NodeClient(nodeUrl)
+      const client = new NodeClient(effectiveNodeUrl)
       const statements = await client.fetchRevocation(author)
       if (statements && statements.length > 0) {
         const remembered =
@@ -1394,7 +1463,7 @@ export default function App() {
     setPublishingRevocation(true)
     try {
       const statement = await createCommitStatement(identity, successorKey, seq)
-      const client = new NodeClient(nodeUrl)
+      const client = new NodeClient(effectiveNodeUrl)
       const ok = await client.publishRevocation(statement).catch(() => false)
       if (ok) await refreshOwnKeyStatus(identity.publicKeyHex)
       setNotice(ok ? t('notice.commitOk', { seq }) : t('notice.statementUnconfirmed'))
@@ -1422,7 +1491,7 @@ export default function App() {
     try {
       const successor = successorKey.trim() ? successorKey : null
       const statement = await createRevokeStatement(identity, successor, seq)
-      const client = new NodeClient(nodeUrl)
+      const client = new NodeClient(effectiveNodeUrl)
       const ok = await client.publishRevocation(statement).catch(() => false)
       if (ok) await refreshOwnKeyStatus(identity.publicKeyHex)
       setNotice(
@@ -1453,7 +1522,7 @@ export default function App() {
     setRetractingCid(post.cid)
     try {
       const statement = await createRetractStatement(identity, post.cid)
-      const client = new NodeClient(nodeUrl)
+      const client = new NodeClient(effectiveNodeUrl)
       const ok = await client.publishRetract(statement).catch(() => false)
       if (ok) {
         // Remember your own tombstone too, so this browser keeps
@@ -1487,6 +1556,9 @@ export default function App() {
           if (selected?.cid === post.cid) setSelected(null)
         }
         setNotice(locked ? t('notice.retractOkLocked') : t('notice.retractOk'))
+        // The counter on screen must not keep counting the text
+        // that just left: re-read the truth.
+        void loadPosts()
       } else {
         setNotice(t('notice.retractUnconfirmed'))
       }
@@ -1502,45 +1574,232 @@ export default function App() {
   // One act in the network panel. The backend answers with the
   // whole status or a named error code; every code becomes a
   // sentence a person can act on (lib/i18n.ts), never a raw code
-  // on screen. A sync also reloads the feed, so what arrived is
-  // simply there under Ler.
+  // on screen. Adding a node tests it at once (sync_now) and a
+  // sync reports each node as it really answered — a failure is
+  // never announced in green, and an unanswered node is never
+  // called connected. The /app/network contract is unchanged.
   const runNetwork = async (
     action: NetworkAction,
     url: string | undefined,
-    successKey: MessageKey,
-  ) => {
+    successKey?: MessageKey,
+  ): Promise<NetworkStatus | null> => {
     setNetworkBusy(action)
     setNetworkMessage(null)
     try {
       const result = await postNetwork(action, url)
       if (result.ok) {
         setNetwork(result.status)
-        setNetworkMessage({ kind: 'ok', text: t(successKey) })
-        if (action === 'add_peer') setPeerUrl('')
-        if (action === 'sync_now' || action === 'add_peer') {
-          void loadPosts()
-        }
-      } else {
-        setNetworkMessage({
-          kind: 'error',
-          text: t(`network.error.${result.errorCode}` as MessageKey),
-        })
-        // The panel may be stale (for example a peer already
-        // gone): re-read the truth, quietly.
-        const fresh = await fetchNetwork()
-        if (fresh) setNetwork(fresh)
+        if (successKey) setNetworkMessage({ kind: 'ok', text: t(successKey) })
+        return result.status
       }
+      setNetworkMessage({
+        kind: 'error',
+        text: t(`network.error.${result.errorCode}` as MessageKey),
+      })
+      const fresh = await fetchNetwork()
+      if (fresh) setNetwork(fresh)
+      return null
     } finally {
       setNetworkBusy(null)
     }
   }
 
+  const peerAnswered = (peer: NetworkStatus['peers'][number]) =>
+    Boolean(peer.last_sync) && !peer.last_error
+
+  const reportSync = (status: NetworkStatus) => {
+    const bad = status.peers.filter((peer) => !peerAnswered(peer))
+    if (status.peers.length > 0 && bad.length === 0) {
+      setNetworkMessage({
+        kind: 'ok',
+        text: t('network.syncAllOk', { n: status.peers.length }),
+      })
+      return
+    }
+    const lines = status.peers.map((peer) =>
+      peerAnswered(peer)
+        ? t('network.lineOk', { url: peer.url })
+        : peer.last_error
+          ? t('network.lineBad', {
+              url: peer.url,
+              error: peerProblem(t, peer.last_error),
+            })
+          : t('network.lineNever', { url: peer.url }),
+    )
+    setNetworkMessage({
+      kind: 'error',
+      text: [t('network.syncProblems'), ...lines].join('\n'),
+    })
+  }
+
+  const syncNow = async () => {
+    setNetworkPhase('sync')
+    const status = await runNetwork('sync_now', undefined)
+    setNetworkPhase(null)
+    if (status) {
+      reportSync(status)
+      void loadPosts()
+    }
+  }
+
+  const addPeer = async () => {
+    const raw = peerUrl.trim()
+    if (!raw) return
+    // A missing scheme is completed out loud, never silently:
+    // https for a public name, http only for this machine / a LAN.
+    let candidate = raw
+    let note = ''
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+      const local = /^(localhost|127\.|192\.168\.|10\.|\[::1\])([:/]|$)/i.test(raw)
+      candidate = `${local ? 'http' : 'https'}://${raw}`
+    }
+    const normalized = normalizeNodeUrl(candidate)
+    if (normalized === null) {
+      setNetworkMessage({ kind: 'error', text: t('network.error.invalid_url') })
+      return
+    }
+    if (candidate !== raw) note = t('network.schemeAdded', { url: normalized })
+    setPeerUrl(normalized)
+    const added = await runNetwork('add_peer', normalized)
+    if (!added) return
+    setPeerUrl('')
+    setNetworkPhase('testing')
+    const synced = await runNetwork('sync_now', undefined)
+    setNetworkPhase(null)
+    const status = synced ?? added
+    const peer =
+      status.peers.find((x) => normalizeNodeUrl(x.url) === normalized) ??
+      status.peers[status.peers.length - 1]
+    if (peer && peerAnswered(peer)) {
+      setNetworkMessage({
+        kind: 'ok',
+        text: note + t('network.addedOk', { url: normalized }),
+      })
+    } else if (peer?.last_error) {
+      setNetworkMessage({
+        kind: 'error',
+        text:
+          note +
+          t('network.addedBad', {
+            url: normalized,
+            error: peerProblem(t, peer.last_error),
+          }),
+      })
+    } else {
+      setNetworkMessage({
+        kind: 'error',
+        text: note + t('network.addedUnknown', { url: normalized }),
+      })
+    }
+    void loadPosts()
+  }
+
   const copyRecoveryKey = () => {
     if (!identity) return
     void navigator.clipboard
-      .writeText(backupHex(identity))
+      .writeText(formatRecoveryKey(identity))
       .then(() => setRecoveryCopied(true))
       .catch(() => setNotice(t('notice.copyKeyFailed')))
+  }
+
+  const downloadText = (name: string, text: string, type: string) => {
+    const url = URL.createObjectURL(new Blob([text], { type }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const keyFileText = () =>
+    identity
+      ? t('key.file', {
+          pseudonym: identity.pseudonym,
+          key: formatRecoveryKey(identity),
+        })
+      : ''
+
+  const downloadRecoveryKey = () => {
+    if (identity)
+      downloadText(
+        `cypherstack-chave-${identity.pseudonym}.txt`,
+        keyFileText(),
+        'text/plain;charset=utf-8',
+      )
+  }
+
+  const printRecoveryKey = () => {
+    if (!identity) return
+    const win = window.open('', '_blank')
+    if (!win) {
+      setNotice(t('key.printBlocked'))
+      return
+    }
+    // Only our own hex/pseudonym and fixed copy reach this page.
+    const esc = keyFileText()
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+    win.document.write(
+      `<!doctype html><title>CypherStack</title><pre style="font:16px/1.7 ui-monospace,Consolas,monospace;white-space:pre-wrap;max-width:42rem;margin:3rem auto">${esc}</pre>`,
+    )
+    win.document.close()
+    win.focus()
+    win.print()
+  }
+
+  const copyInvite = () => {
+    if (!identity) return
+    void navigator.clipboard
+      .writeText(t('bridge.inviteText', { pseudonym: identity.pseudonym }))
+      .then(() => setInviteCopied(true))
+      .catch(() => setNotice(t('notice.copyKeyFailed')))
+  }
+
+  const exportWork = () => {
+    if (!identity) return
+    const archive = buildArchive(identity, posts, encryptedPosts)
+    if (archive.posts.length + archive.encrypted_posts.length === 0) {
+      setWorkMessage(t('work.none'))
+      return
+    }
+    downloadText(
+      `cypherstack-obra-${identity.pseudonym}.json`,
+      JSON.stringify(archive, null, 2),
+      'application/json',
+    )
+  }
+
+  // Import verifies every signature (lib/archive.ts), honours
+  // remembered tombstones, keeps the texts here whatever the node
+  // says, and offers them to this computer's node best-effort so a
+  // later sync can carry them.
+  const importWork = async (file: File) => {
+    try {
+      if (file.size > MAX_ARCHIVE_BYTES) throw new Error('too large')
+      const work = await parseArchive(await file.text())
+      const tombstones = loadCachedRetracts(localStorage)?.statements ?? []
+      const kept = (await withoutRetracted(work.posts, tombstones)).visible
+      const keptLocked = (
+        await withoutRetracted(work.encryptedPosts, tombstones)
+      ).visible
+      const merged = unionPosts(posts, kept, firstSeen)
+      const ordered = applyPosts(merged)
+      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, merged))
+      const locked = mergeEncryptedPosts(encryptedPosts, keptLocked, firstSeen)
+      setEncryptedPosts(locked)
+      saveCachedEncryptedPosts(localStorage, locked, firstSeen)
+      const client = new NodeClient(effectiveNodeUrl)
+      for (const post of kept) await client.publish(post).catch(() => null)
+      for (const post of keptLocked)
+        await client.publishEncrypted(post).catch(() => null)
+      const n = kept.length + keptLocked.length
+      setWorkMessage(
+        t('work.imported', { n }) +
+          (work.refused > 0 ? t('work.refused', { n: work.refused }) : ''),
+      )
+    } catch {
+      setWorkMessage(t('work.failed'))
+    }
   }
 
   // Advanced only: point the reader at another node, or come back
@@ -1604,6 +1863,56 @@ export default function App() {
       : []),
     { tab: 'identity', label: 'nav.identity', icon: 'key' },
   ]
+
+  const keyActions = (
+    <div className="actions">
+      <button className="btn" onClick={copyRecoveryKey}>
+        {recoveryCopied ? t('welcome.keyCopied') : t('welcome.copyKey')}
+      </button>
+      <button className="btn" onClick={downloadRecoveryKey}>
+        {t('key.download')}
+      </button>
+      <button className="btn" onClick={printRecoveryKey}>
+        {t('key.print')}
+      </button>
+    </div>
+  )
+
+  // The bridge to a reader, with real doors only: the node guide,
+  // the public Discussions, the site, and an invitation a person
+  // can paste anywhere. No live network is claimed.
+  const bridgeSection = (
+    <section className="bridge">
+      <h2>{t('bridge.title')}</h2>
+      <p className="hint">{t('bridge.body')}</p>
+      <ol className="bridge-steps">
+        <li>{t('bridge.step1')}</li>
+        <li>{t('bridge.step2')}</li>
+        <li>{t('bridge.step3')}</li>
+      </ol>
+      <div className="actions">
+        <a className="btn" href={NODE_GUIDE_URL} target="_blank" rel="noreferrer">
+          {t('bridge.guide')}
+        </a>
+        <a className="btn" href={DISCUSSIONS_URL} target="_blank" rel="noreferrer">
+          {t('bridge.discussions')}
+        </a>
+        <a className="btn ghost" href={SITE_URL} target="_blank" rel="noreferrer">
+          {t('bridge.site')}
+        </a>
+      </div>
+      {identity ? (
+        <div className="actions">
+          <button className="btn primary" onClick={copyInvite}>
+            {inviteCopied ? t('bridge.inviteCopied') : t('bridge.invite')}
+          </button>
+          <span className="muted-small">{identity.pseudonym}</span>
+        </div>
+      ) : (
+        <p className="hint">{t('bridge.noIdentity')}</p>
+      )}
+    </section>
+  )
 
   return (
     <div className="app">
@@ -1686,6 +1995,12 @@ export default function App() {
           </div>
         )}
 
+        {localOnlyWarning && (
+          <p className="local-only" role="status">
+            {t('network.localOnly', { url: nodeUrl })}
+          </p>
+        )}
+
         {tab === 'welcome' && (
           <main className="welcome">
             {welcomeDone && identity ? (
@@ -1693,6 +2008,7 @@ export default function App() {
                 <p className="eyebrow">{t('welcome.eyebrow')}</p>
                 <h1>{t('welcome.doneTitle', { pseudonym: identity.pseudonym })}</h1>
                 <p className="lede">{t('welcome.doneBody')}</p>
+                <p className="hint">{t('identity.penName')}</p>
                 <section className="key-card">
                   <h2>{t('welcome.backupTitle')}</h2>
                   <p>
@@ -1701,16 +2017,12 @@ export default function App() {
                   <textarea
                     readOnly
                     rows={2}
-                    value={backupHex(identity)}
+                    value={formatRecoveryKey(identity)}
                     onFocus={(e) => e.target.select()}
                     aria-label={t('welcome.backupTitle')}
                   />
-                  <div className="actions">
-                    <button className="btn" onClick={copyRecoveryKey}>
-                      {recoveryCopied ? t('welcome.keyCopied') : t('welcome.copyKey')}
-                    </button>
-                    <span className="muted-small">{t('welcome.savedNote')}</span>
-                  </div>
+                  {keyActions}
+                  <p className="muted-small">{t('welcome.savedNote')}</p>
                 </section>
                 <div className="actions welcome-actions">
                   <button
@@ -1729,17 +2041,10 @@ export default function App() {
                 <p className="eyebrow">{t('welcome.eyebrow')}</p>
                 <h1>{t('welcome.title')}</h1>
                 <p className="lede">{t('welcome.body')}</p>
-                <div className="welcome-points">
-                  {(['point1', 'point2', 'point3'] as const).map((point) => (
-                    <section key={point}>
-                      <h2>{t(`welcome.${point}.title` as MessageKey)}</h2>
-                      <p>{t(`welcome.${point}.body` as MessageKey)}</p>
-                    </section>
-                  ))}
-                </div>
                 <div className="actions welcome-actions">
                   <button
                     className="btn primary large"
+                    autoFocus
                     onClick={() => {
                       if (!identity) handleCreateIdentity()
                       setWelcomeDone(true)
@@ -1761,6 +2066,14 @@ export default function App() {
                   </button>
                 </div>
                 <p className="honest">{t('welcome.honest')}</p>
+                <div className="welcome-points">
+                  {(['point1', 'point2', 'point3'] as const).map((point) => (
+                    <section key={point}>
+                      <h2>{t(`welcome.${point}.title` as MessageKey)}</h2>
+                      <p>{t(`welcome.${point}.body` as MessageKey)}</p>
+                    </section>
+                  ))}
+                </div>
               </>
             )}
           </main>
@@ -1839,7 +2152,7 @@ export default function App() {
                   follows={follows}
                   onFollow={toggleFollow}
                   onBlock={toggleBlock}
-                  nodeUrl={nodeUrl}
+                  nodeUrl={effectiveNodeUrl}
                   own={identity?.publicKeyHex === selected.author}
                   tipProfile={tipProfiles.get(selected.author)}
                   onTipProfile={applyTipProfiles}
@@ -1861,9 +2174,10 @@ export default function App() {
                     ))}
                   </div>
                 )}
-                <p className="cid">
-                  {t('post.technical')}: <code>{selected.cid}</code>
-                </p>
+                <details className="cid">
+                  <summary>{t('post.technical')}</summary>
+                  <code>{selected.cid}</code>
+                </details>
                 {identity && identity.publicKeyHex === selected.author && (
                   <RetractButton
                     t={t}
@@ -1871,10 +2185,16 @@ export default function App() {
                     armed={retractArmedCid === selected.cid}
                     busy={retractingCid === selected.cid}
                     onRetract={handleRetract}
+                    onCancel={() => setRetractArmedCid(null)}
                   />
                 )}
               </article>
-            ) : nodeStatus === null ? null : searchedPosts.length === 0 && visibleLocked.length === 0 ? (
+            ) : nodeStatus === null ? null : tab === 'search' && !query.trim() ? (
+              <EmptyState
+                title={t('empty.searchStartTitle')}
+                body={t('empty.searchStartBody')}
+              />
+            ) : searchedPosts.length === 0 && visibleLocked.length === 0 ? (
               tab === 'search' && !query.trim() ? (
                 <EmptyState
                   title={t('empty.searchStartTitle')}
@@ -1931,7 +2251,7 @@ export default function App() {
                         follows={follows}
                         onFollow={toggleFollow}
                         onBlock={toggleBlock}
-                        nodeUrl={nodeUrl}
+                        nodeUrl={effectiveNodeUrl}
                         own={identity?.publicKeyHex === post.author}
                         tipProfile={tipProfiles.get(post.author)}
                         onTipProfile={applyTipProfiles}
@@ -1956,6 +2276,7 @@ export default function App() {
                           armed={retractArmedCid === post.cid}
                           busy={retractingCid === post.cid}
                           onRetract={handleRetract}
+                    onCancel={() => setRetractArmedCid(null)}
                         />
                       )}
                     </article>
@@ -1969,7 +2290,7 @@ export default function App() {
                 <p className="hint">{t('locked.sub')}</p>
               </section>
             )}
-            {!selected && visibleLocked.length > 0 && (
+            {!selected && !(tab === 'search' && !query.trim()) && visibleLocked.length > 0 && (
               <ul className="feed">
                 {visibleLocked.map((post) => (
                   <LockedPostCard
@@ -1986,6 +2307,7 @@ export default function App() {
                     retractArmed={retractArmedCid === post.cid}
                     retracting={retractingCid === post.cid}
                     onRetract={handleRetract}
+                    onCancel={() => setRetractArmedCid(null)}
                   />
                 ))}
               </ul>
@@ -1994,7 +2316,15 @@ export default function App() {
         )}
 
         {tab === 'write' && (
-          <main className="writer">
+          <main
+            className="writer"
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && identity && title.trim() && body.trim() && !publishing && !draftOverLimit) {
+                e.preventDefault()
+                void handlePublish()
+              }
+            }}
+          >
             <header className="page-head">
               <h1>{t('write.title')}</h1>
               <p>{t('write.sub')}</p>
@@ -2014,8 +2344,15 @@ export default function App() {
                 <label className="field field-title">
                   <span>{t('write.titleLabel')}</span>
                   <input
+                    ref={titleRef}
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        bodyRef.current?.focus()
+                      }
+                    }}
                     placeholder={t('write.titlePlaceholder')}
                   />
                 </label>
@@ -2029,6 +2366,7 @@ export default function App() {
                     <small>{t('write.bodyHint')}</small>
                   </span>
                   <textarea
+                    ref={bodyRef}
                     value={body}
                     onChange={(e) => setBody(e.target.value)}
                     rows={14}
@@ -2036,10 +2374,9 @@ export default function App() {
                   />
                 </label>
                 <p className={`field-note ${draftBodyBytes > draftBodyLimit ? 'over' : ''}`}>
-                  {t('write.bodyCount', {
-                    n: draftBodyBytes.toLocaleString(localeOf(lang)),
-                    max: draftBodyLimit.toLocaleString(localeOf(lang)),
-                    kind: t(encryptPost ? 'write.bodyKindEncrypted' : 'write.bodyKind'),
+                  {t('write.bodyCountHuman', {
+                    n: body.trim() ? body.trim().split(/\s+/).length : 0,
+                    pct: Math.min(999, Math.round((draftBodyBytes / draftBodyLimit) * 100)),
                   })}
                   {draftBodyBytes > draftBodyLimit ? t('write.bodyOver') : ''}
                 </p>
@@ -2075,25 +2412,39 @@ export default function App() {
                   <span>{t('write.encrypt')}</span>
                 </label>
                 {encryptPost && <p className="hint">{t('write.encryptBody')}</p>}
-                <div className="actions publish-row">
-                  <button
-                    className="btn primary large"
-                    onClick={() => void handlePublish()}
-                    disabled={publishing || draftOverLimit}
-                  >
-                    {publishing ? t('write.publishing') : t('write.publish')}
-                  </button>
-                  <span className="muted-small">
-                    {draftOverLimit
-                      ? t('write.overLimit')
-                      : t('write.as', { pseudonym: identity.pseudonym })}
-                  </span>
-                </div>
                 <p className="hint">
                   {draftRestored ? t('write.draftRestored') : ''}
                   {t('write.draft')}
                 </p>
-                <p className="honest">{t('write.limits')}</p>
+                <div className="publish-bar">
+                  <div className="publish-bar-inner">
+                    <div className="publish-bar-text">
+                      {publishMessage ? (
+                        <p className="publish-message" role="alert">{publishMessage}</p>
+                      ) : (
+                        <>
+                          <p className="muted-small">
+                            {draftOverLimit
+                              ? t('write.overLimit')
+                              : !title.trim()
+                                ? t('write.needTitle')
+                                : !body.trim()
+                                  ? t('write.needBody')
+                                  : `${t('write.ready')} · ${t('write.as', { pseudonym: identity.pseudonym })}`}
+                          </p>
+                          <p className="muted-small">{t('write.noEdit')}</p>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      className="btn primary large"
+                      onClick={() => void handlePublish()}
+                      disabled={publishing || draftOverLimit || !title.trim() || !body.trim()}
+                    >
+                      {publishing ? t('write.publishing') : t('write.publish')}
+                    </button>
+                  </div>
+                </div>
                 {publishedKey && (
                   <section className="key-card">
                     <h2>{t('write.keyTitle')}</h2>
@@ -2309,8 +2660,7 @@ export default function App() {
                 <h2>{network.enabled ? t('network.on') : t('network.off')}</h2>
                 <p>{network.enabled ? t('network.onBody') : t('network.offBody')}</p>
                 <p className="muted-small">
-                  {t('network.thisNode')}
-                  {network.node_name ? ` · ${network.node_name}` : ''} ·{' '}
+                  {t('network.thisNode')} ·{' '}
                   {t('network.postsHere', { n: network.post_count })}
                 </p>
               </div>
@@ -2355,6 +2705,12 @@ export default function App() {
               </p>
             )}
 
+            {networkBusy && (networkPhase || networkBusy === 'sync_now') && (
+              <p className="message progress" role="status" aria-live="polite">
+                {t(networkPhase === 'testing' ? 'network.testing' : 'network.progress', { s: busySeconds })}
+              </p>
+            )}
+
             <section className="network-add">
               <h2>{t('network.addTitle')}</h2>
               <p className="hint">
@@ -2366,7 +2722,7 @@ export default function App() {
                   onChange={(e) => setPeerUrl(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && network.enabled && peerUrl.trim()) {
-                      void runNetwork('add_peer', peerUrl.trim(), 'network.added')
+                      void addPeer()
                     }
                   }}
                   placeholder={t('network.addPlaceholder')}
@@ -2378,7 +2734,7 @@ export default function App() {
                   className="btn primary"
                   disabled={!network.enabled || !peerUrl.trim() || networkBusy !== null}
                   onClick={() =>
-                    void runNetwork('add_peer', peerUrl.trim(), 'network.added')
+                    void addPeer()
                   }
                 >
                   {networkBusy === 'add_peer' ? t('network.busy') : t('network.add')}
@@ -2393,9 +2749,7 @@ export default function App() {
                   <button
                     className="btn"
                     disabled={networkBusy !== null}
-                    onClick={() =>
-                      void runNetwork('sync_now', undefined, 'network.synced')
-                    }
+                    onClick={() => void syncNow()}
                   >
                     {networkBusy === 'sync_now' ? t('network.syncing') : t('network.syncNow')}
                   </button>
@@ -2418,6 +2772,9 @@ export default function App() {
                         <div>
                           <p className="peer-url">{peer.url}</p>
                           <p className="muted-small">
+                            <strong>
+                              {t(peer.last_error ? 'network.stateBad' : peer.last_sync ? 'network.stateOk' : 'network.stateNever')}
+                            </strong>{' · '}
                             {peer.last_sync
                               ? t('network.lastSync', {
                                   when: formatSync(lang, peer.last_sync),
@@ -2446,6 +2803,7 @@ export default function App() {
                 </ul>
               )}
             </section>
+            {bridgeSection}
           </main>
         )}
 
@@ -2462,21 +2820,35 @@ export default function App() {
                   <p className="id-pseudonym">{identity.pseudonym}</p>
                   <span className="id-label">{t('identity.fingerprint')}</span>
                   <p><code>{shortKey(identity.publicKeyHex)}</code></p>
+                  <p className="id-note">{t('identity.fingerprintNote')}</p>
                 </section>
+                <p className="hint">{t('identity.penName')}</p>
                 <section className="key-card">
                   <h2>{t('identity.backupTitle')}</h2>
                   <p>{t('identity.backupBody')}</p>
-                  <textarea
-                    readOnly
-                    rows={2}
-                    value={backupHex(identity)}
-                    onFocus={(e) => e.target.select()}
-                    aria-label={t('identity.backupTitle')}
-                  />
-                  <div className="actions">
-                    <button className="btn" onClick={copyRecoveryKey}>
-                      {recoveryCopied ? t('common.copied') : t('identity.copyKey')}
-                    </button>
+                  {showKey ? (
+                    <>
+                      <textarea
+                        readOnly
+                        rows={2}
+                        value={formatRecoveryKey(identity)}
+                        onFocus={(e) => e.target.select()}
+                        aria-label={t('identity.backupTitle')}
+                      />
+                      {keyActions}
+                      <button className="btn ghost" onClick={() => setShowKey(false)}>
+                        {t('key.hide')}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="actions">
+                      <button className="btn" onClick={() => setShowKey(true)}>
+                        {t('key.show')}
+                      </button>
+                      <span className="muted-small">{t('key.hiddenNote')}</span>
+                    </div>
+                  )}
+                  <div className="actions forget-row">
                     <button className="btn danger" onClick={handleForgetIdentity}>
                       {forgetArmed ? t('identity.forgetConfirm') : t('identity.forget')}
                     </button>
@@ -2510,7 +2882,8 @@ export default function App() {
             <section className="plain-section">
               <h2>{t('identity.importTitle')}</h2>
               <p className="hint">
-                {t('identity.importBody')}
+                {t('identity.importBody')}{' '}
+                {t('identity.textsNote')}
                 {identity
                   ? t('identity.importReplaces', { pseudonym: identity.pseudonym })
                   : ''}
@@ -2519,31 +2892,72 @@ export default function App() {
                 value={importKey}
                 onChange={(e) => {
                   setImportKey(e.target.value)
-                  setImportArmed(false)
+                  setPendingImport(null)
+                  setImportError(null)
                 }}
                 placeholder={t('identity.importPlaceholder')}
                 aria-label={t('identity.importTitle')}
                 spellCheck={false}
+                type="password"
+                autoComplete="off"
               />
+              {importError && (
+                <p className="message error" role="alert">{importError}</p>
+              )}
+              {pendingImport ? (
+                <div className="warn-box pending-import">
+                  <p><strong>{t('identity.pending', { pseudonym: pendingImport.identity.pseudonym })}</strong></p>
+                  <p>{t(pendingImport.checked ? 'identity.pendingChecked' : 'identity.pendingUnchecked')}</p>
+                  {identity && identity.publicKeyHex !== pendingImport.identity.publicKeyHex && (
+                    <p>{t('identity.importWarning', { pseudonym: identity.pseudonym })}</p>
+                  )}
+                  <div className="actions">
+                    <button className="btn primary" onClick={confirmPendingImport}>
+                      {t('identity.pendingYes')}
+                    </button>
+                    <button className="btn ghost" onClick={() => setPendingImport(null)}>
+                      {t('common.cancel')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="actions">
+                  <button className="btn" onClick={handleImportIdentity} disabled={!importKey.trim()}>
+                    {identity ? t('identity.importReplacing') : t('identity.import')}
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <section className="plain-section">
+              <h2>{t('work.title')}</h2>
+              <p className="hint">{t('work.body')}</p>
               <div className="actions">
-                <button className="btn" onClick={handleImportIdentity} disabled={!importKey.trim()}>
-                  {identity && importArmed
-                    ? t('identity.importConfirm', { pseudonym: identity.pseudonym })
-                    : identity
-                      ? t('identity.importReplacing')
-                      : t('identity.import')}
-                </button>
-                {identity && importArmed && (
-                  <button className="btn ghost" onClick={() => setImportArmed(false)}>
-                    {t('common.cancel')}
+                {identity && (
+                  <button className="btn" onClick={exportWork}>
+                    {t('work.export', {
+                      n:
+                        posts.filter((x) => x.author === identity.publicKeyHex).length +
+                        encryptedPosts.filter((x) => x.author === identity.publicKeyHex).length,
+                    })}
                   </button>
                 )}
+                <label className="btn">
+                  {t('work.import')}
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="visually-hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      e.target.value = ''
+                      if (file) void importWork(file)
+                    }}
+                  />
+                </label>
               </div>
-              {identity && importArmed && (
-                <p className="warn-box">
-                  <strong>{t('identity.forgetWarningTitle')}</strong>{' '}
-                  {t('identity.importWarning', { pseudonym: identity.pseudonym })}
-                </p>
+              {workMessage && (
+                <p className="message progress" role="status">{workMessage}</p>
               )}
             </section>
 
@@ -2593,6 +3007,7 @@ export default function App() {
           </main>
         )}
 
+        {tab === 'identity' && (
         <footer>
           <p className="footer-line">{t('brand.line')}</p>
           <p>
@@ -2607,6 +3022,7 @@ export default function App() {
             .
           </p>
         </footer>
+        )}
       </div>
     </div>
   )
@@ -2738,12 +3154,14 @@ function RetractButton({
   armed,
   busy,
   onRetract,
+  onCancel,
 }: {
   t: Translator
   post: { cid: string; author: string }
   armed: boolean
   busy: boolean
   onRetract: (post: { cid: string; author: string }) => Promise<void>
+  onCancel?: () => void
 }) {
   const locked = post.cid.startsWith('cs1-enc-')
   return (
@@ -2757,6 +3175,11 @@ function RetractButton({
               ? t('retract.locked')
               : t('retract.post')}
       </button>
+      {armed && !busy && onCancel && (
+        <button className="btn small ghost" onClick={onCancel}>
+          {t('common.cancel')}
+        </button>
+      )}
       {armed && !busy && (
         <span className="hint">
           {' '}
@@ -2840,6 +3263,7 @@ function LockedPostCard({
   retractArmed,
   retracting,
   onRetract,
+  onCancel,
 }: {
   t: Translator
   lang: Lang
@@ -2853,6 +3277,7 @@ function LockedPostCard({
   retractArmed: boolean
   retracting: boolean
   onRetract: (post: { cid: string; author: string }) => Promise<void>
+  onCancel?: () => void
 }) {
   // Unlock state lives only in this component's memory: the decrypted
   // body is never written to localStorage, never cached, never sent
@@ -2947,6 +3372,7 @@ function LockedPostCard({
             armed={retractArmed}
             busy={retracting}
             onRetract={onRetract}
+            onCancel={onCancel}
           />
         )}
         <p className="cid">

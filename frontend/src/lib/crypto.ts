@@ -342,3 +342,94 @@ export async function verifyPost(post: Post): Promise<boolean> {
     return false
   }
 }
+
+// ---------------------------------------------------------------------------
+// The paper-proof recovery key
+//
+// What a person is shown, copies onto paper and types back is NOT
+// the raw 64-hex seed: one wrong character in a raw seed is a
+// different, valid identity, and the program used to greet that
+// stranger with a success message. The shown form is
+//
+//   CS1-XXXX-XXXX-…   (blocks of 4)
+//   └─ 64 hex seed + 8 hex checksum
+//
+// The checksum is the first 4 bytes of SHA-512 (tweetnacl's hash,
+// already in the bundle — no new dependency) over a domain string
+// of its own, a NUL, and the seed bytes, so it can never be
+// confused with a checksum of anything else. A single-character
+// substitution or a transposition changes the seed (or the
+// checksum itself) and is refused before any identity is adopted
+// — proved exhaustively for those error classes in
+// frontend/harness/recovery_key_harness.mjs. It is a typo catcher,
+// not security: 32 bits catch handwriting, they do not stop an
+// attacker, and the seed stays exactly as secret as before.
+//
+// Raw keys people already hold keep working: the 64-hex seed and
+// the legacy 128-hex form parse with `checked: false`, and the
+// interface must ask "this key opens anon-XXXX — is that you?"
+// before adopting one, saying plainly that an old key carries no
+// typo checker. `backupHex` (raw) is internal storage only now.
+
+const RECOVERY_DOMAIN = 'cypherstack-recovery-key-v1'
+
+function recoveryChecksum(seedHex: string): string {
+  const domain = new TextEncoder().encode(RECOVERY_DOMAIN)
+  const seed = fromHex(seedHex)
+  const input = new Uint8Array(domain.length + 1 + seed.length)
+  input.set(domain)
+  input[domain.length] = 0
+  input.set(seed, domain.length + 1)
+  return toHex(nacl.hash(input).slice(0, 4))
+}
+
+/** The recovery key as a person should see and keep it. */
+export function formatRecoveryKey(identity: Identity): string {
+  const seed = backupHex(identity)
+  const payload = seed + recoveryChecksum(seed)
+  const blocks = payload.match(/.{4}/g) ?? []
+  return `CS1-${blocks.join('-')}`
+}
+
+export interface ParsedRecoveryKey {
+  identity: Identity
+  /** True only for the CS1 form whose checksum verified. */
+  checked: boolean
+}
+
+export class RecoveryKeyError extends Error {
+  readonly reason: 'checksum' | 'shape'
+  constructor(reason: 'checksum' | 'shape') {
+    super(reason === 'checksum' ? 'recovery key checksum mismatch' : 'not a recovery key')
+    this.reason = reason
+  }
+}
+
+/**
+ * Parse a typed or pasted recovery key. The CS1 form tolerates
+ * case, spaces, line breaks and missing hyphens — paper does that
+ * to people — but never a wrong character: the checksum must
+ * verify. Raw 64/128-hex keys from before this format parse
+ * unchecked, for the caller to confirm out loud.
+ */
+export function parseRecoveryKey(input: string): ParsedRecoveryKey {
+  const text = typeof input === 'string' ? input.trim() : ''
+  if (/^cs1[\s-]/i.test(text) || /^cs1$/i.test(text)) {
+    const payload = text.slice(3).replace(/[\s-]/g, '').toLowerCase()
+    if (!/^[0-9a-f]{72}$/.test(payload)) throw new RecoveryKeyError('shape')
+    const seed = payload.slice(0, 64)
+    if (recoveryChecksum(seed) !== payload.slice(64)) {
+      throw new RecoveryKeyError('checksum')
+    }
+    return { identity: identityFromSecretHex(seed), checked: true }
+  }
+  const compact = text.replace(/[\s-]/g, '')
+  if (/^[0-9a-fA-F]{64}$/.test(compact) || /^[0-9a-fA-F]{128}$/.test(compact)) {
+    try {
+      return { identity: identityFromSecretHex(compact), checked: false }
+    } catch {
+      throw new RecoveryKeyError('shape')
+    }
+  }
+  throw new RecoveryKeyError('shape')
+}

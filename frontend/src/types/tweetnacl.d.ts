@@ -25,6 +25,8 @@ declare module 'tweetnacl' {
   }
   const nacl: {
     randomBytes(n: number): Uint8Array
+    // SHA-512 (the recovery-key typo checker, lib/crypto.ts).
+    hash(message: Uint8Array): Uint8Array
     secretbox: SecretboxFn
     sign: {
       keyPair: KeyPairFn
