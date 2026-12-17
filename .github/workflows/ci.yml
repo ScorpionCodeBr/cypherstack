@@ -1,0 +1,87 @@
+# CI for CypherStack
+#
+# Runs the Python test suite and the frontend production build on every
+# push and pull request. No secrets, no deployment, no network services.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      # The full suite exercises the TypeScript side and cuts releases,
+      # so it needs the frontend toolchain and a built frontend/dist.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install and build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Run tests
+        run: python -m pytest tests/ -v
+      - name: Run end-to-end demo
+        run: python scripts/demo.py
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Production build
+        working-directory: frontend
+        run: npm run build
+
+  interop:
+    name: Python <-> TypeScript interop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Cross-implementation interop check
+        run: python scripts/interop_check.py
+      - name: Tips Python <-> TypeScript check
+        run: python scripts/tips_check.py
+      - name: Encrypted-posts Python <-> TypeScript check
+        run: python scripts/encrypted_check.py
