@@ -77,6 +77,54 @@ VIAddVersionKey /LANG=1046 "ProductVersion" "${VERSION}"
 
 
 ; ------------------------------------------------------------------
+; A pasta do programa nunca pode ser a pasta de dados — nem dentro
+; dela, nem acima dela. Sem isto, escolher %LOCALAPPDATA%\CypherStack
+; na página de pasta fazia o desinstalador apagar identidade e textos
+; com o RMDir /r do programa (revisão de cliente rigoroso,
+; 2026-12-17), quebrando a promessa da primeira página dele.
+; $0 = 1 quando $INSTDIR se sobrepõe aos dados.
+!macro VerificarSobreposicaoDados PREFIXO
+Function ${PREFIXO}VerificarSobreposicaoDados
+  StrCpy $1 $INSTDIR
+  ; Tira a barra final (C:\pasta\ é a mesma pasta que C:\pasta).
+  StrLen $3 $1
+  IntCmp $3 3 raiz raiz 0
+  StrCpy $4 $1 1 -1
+  StrCmp $4 "\" 0 sem_barra
+    IntOp $3 $3 - 1
+    StrCpy $1 $1 $3
+  sem_barra:
+  StrCpy $2 "$LOCALAPPDATA\CypherStack"
+  StrCmp $1 $2 proibida
+  ; Programa dentro dos dados?
+  StrLen $3 $2
+  IntOp $3 $3 + 1
+  StrCpy $4 $1 $3
+  StrCmp $4 "$2\" proibida
+  ; Dados dentro do programa? (inclui %LOCALAPPDATA% e afins)
+  StrLen $3 $1
+  IntOp $3 $3 + 1
+  StrCpy $4 $2 $3
+  StrCmp $4 "$1\" proibida
+  StrCpy $0 0
+  Return
+  raiz:
+  proibida:
+  StrCpy $0 1
+FunctionEnd
+!macroend
+!insertmacro VerificarSobreposicaoDados ""
+!insertmacro VerificarSobreposicaoDados "un."
+
+; A página de pasta nem deixa avançar com uma pasta sobreposta.
+Function .onVerifyInstDir
+  Call VerificarSobreposicaoDados
+  StrCmp $0 1 0 fim
+    Abort
+  fim:
+FunctionEnd
+
+; ------------------------------------------------------------------
 ; Fechar o CypherStack em execução antes de gravar por cima dele.
 ; Só processos cujo executável fica dentro de $INSTDIR — nunca um
 ; Python qualquer da pessoa — sem reserva genérica por nome/módulo.
@@ -138,6 +186,12 @@ FunctionEnd
 
 Section "CypherStack (obrigatório)" SecMain
   SectionIn RO
+  ; Também aqui, porque a instalação silenciosa (/D=) não passa
+  ; pela página de pasta.
+  Call VerificarSobreposicaoDados
+  StrCmp $0 1 0 pasta_ok
+    Abort "Instalação cancelada: a pasta escolhida é a pasta de dados do CypherStack (ou contém essa pasta), onde moram a sua identidade e os seus textos. Escolha outra pasta para o programa — a sugerida serve. Nada foi alterado."
+  pasta_ok:
   Call FecharCypherStackEmExecucao
   SetOutPath "$INSTDIR"
   ; Atualização sobre instalação existente: sobrescreve os arquivos do
@@ -189,8 +243,30 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\CypherStack"
   ; Remove só o programa. Identidade e textos em
   ; %LOCALAPPDATA%\CypherStack são da pessoa e ficam — dito na
-  ; primeira página deste assistente.
-  RMDir /r "$INSTDIR"
+  ; primeira página deste assistente. O instalador atual recusa
+  ; sobrepor as pastas, mas uma instalação antiga (ou uma pasta
+  ; movida à mão) pode estar sobreposta: nesse caso, nunca um
+  ; RMDir /r na pasta inteira — só os arquivos conhecidos do
+  ; programa saem, um a um.
+  Call un.VerificarSobreposicaoDados
+  StrCmp $0 1 sobreposta normal
+  sobreposta:
+    DetailPrint "A pasta do programa se sobrepõe aos seus dados: removendo só os arquivos do programa, um a um."
+    RMDir /r "$INSTDIR\python"
+    RMDir /r "$INSTDIR\vendor"
+    RMDir /r "$INSTDIR\web"
+    Delete "$INSTDIR\cypherstack.pyz"
+    Delete "$INSTDIR\cypherstack_launcher.pyw"
+    Delete "$INSTDIR\CypherStack.cmd"
+    Delete "$INSTDIR\manifest.json"
+    Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\README-FIRST.txt"
+    Delete "$INSTDIR\cypherstack.ico"
+    Delete "$INSTDIR\Desinstalar.exe"
+    Goto removido
+  normal:
+    RMDir /r "$INSTDIR"
+  removido:
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CypherStack"
   DeleteRegKey HKCU "Software\CypherStack"
 SectionEnd

@@ -83,11 +83,29 @@ member on a person's machine.
   launcher waits for the
   ready-file and for real HTTP, then opens the app's own window
   (Edge `--app`, dedicated profile in `cypherstack-janela` inside
-  the data folder). Without Edge it falls back to the default
-  browser and logs that fallback — the browser is the exception,
-  never the product.
+  the data folder). **That profile is identity, not cache**: the
+  private key, drafts and follows live in its local storage,
+  scoped to the stable origin. Deleting it deletes the person;
+  backups of the data folder must include it, and the key backup
+  the reader offers is the other copy. Without Edge it falls back
+  to the default browser and logs that fallback — the browser is
+  the exception, never the product.
 - One instance per data folder: a second click finds the running
-  app (state file, proven over HTTP) and just opens its window.
+  app and just opens its window, but only when the address proves
+  itself this folder's own (stable port + instance id, state file
+  or not) — a foreign program, or another folder's app, is never
+  adopted, and `--stop` kills nothing on weaker proof.
+- The program folder may never overlap the data folder: the
+  installer refuses `%LOCALAPPDATA%\CypherStack`, anything inside
+  it, and anything containing it (silent installs included), and
+  the uninstaller, meeting an old overlapped install, removes
+  only the program's known files one by one — never the folder.
+- Tor in the installed app: set `CYPHERSTACK_TOR_PROXY`
+  (`127.0.0.1:9050`) and the launcher passes `--tor-proxy` to the
+  desktop, so `.onion` peers can be added and are reached only
+  through that SOCKS5 port. Tor itself stays outside the app; the
+  person runs it. Without the variable, `.onion` peers are refused
+  at the door and clearnet peers see the person's IP.
 - Closing the window stops the local app and cleans the state
   file. Honest exception: if the window was handed to an
   already-running profile process (the spawned process exits

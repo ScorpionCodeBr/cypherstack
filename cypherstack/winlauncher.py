@@ -23,11 +23,14 @@ app's address, and a second click that finds that address
 answering just opens a fresh app window onto it (Edge may instead
 focus the window already open for the same profile; either way no
 second server starts over the same identity and store). A stale
-state file never counts: the address must prove itself over HTTP.
-With no state file, the persisted stable origin
-(``app-origin.json``) is checked too, and a running app there is
-reused only when its instance id is this folder's own — another
-program, or another folder's CypherStack, is never adopted. If
+state file never counts, and neither path trusts a page that
+merely says "CypherStack": state file or stable origin
+(``app-origin.json``), a running app is reused only on this
+folder's stable port and only when the instance id it reports is
+this folder's own — a foreign program squatting the port, or
+another folder's CypherStack with another identity, is never
+adopted (the state path used to skip that proof; 2026-12-17
+rigorous-client review). If
 the stable port is held by something else the desktop refuses in
 plain Portuguese through the ready file, and that reason is what
 the message box shows.
@@ -59,6 +62,7 @@ fallback.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -66,8 +70,6 @@ import subprocess
 import sys
 import time
 import traceback
-import urllib.error
-import urllib.request
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -82,8 +84,13 @@ ERROR_LOG_NAME = "cypherstack-erro.log"
 # never mixes with the person's everyday Edge profile (history,
 # extensions and signed-in accounts stay out of CypherStack), and
 # a dedicated profile is what makes Edge treat the window as its
-# own application instead of another tab. It is disposable cache,
-# not identity or store data: deleting it loses only window state.
+# own application instead of another tab. It is IDENTITY, not
+# cache: the reader keeps the private key, drafts and follows in
+# this profile's local storage, scoped to the stable origin.
+# Deleting it deletes the person — nothing here or in the
+# installer may treat it as disposable, and backups of the data
+# folder must include it (the key backup the reader offers is the
+# other copy).
 APP_PROFILE_NAME = "cypherstack-janela"
 # Where Edge lives on a stock Windows install, relative to the
 # Program Files roots. Both roots are probed: 64-bit Edge usually
@@ -162,26 +169,43 @@ def _redirect_streams(data: Path) -> None:
         sys.stderr = stream
 
 
+def _get_loopback(url: str, timeout: float) -> tuple[int, bytes] | None:
+    """One direct loopback GET: no environment proxy, no redirect.
+
+    urllib would honour ``http_proxy`` (a loopback probe handed to
+    a proxy, or simply broken by one) and follow a redirect from
+    whatever squats the port; the launcher only ever talks to
+    127.0.0.1 itself.
+    """
+    match = _LOOPBACK_RE.match(url or "")
+    if not match:
+        return None
+    conn = http.client.HTTPConnection(
+        "127.0.0.1", int(match.group(1)), timeout=timeout)
+    try:
+        conn.request("GET", match.group(2) or "/",
+                     headers={"User-Agent": "cypherstack-launcher",
+                              "Connection": "close"})
+        resp = conn.getresponse()
+        return resp.status, resp.read(65536)
+    except (OSError, http.client.HTTPException, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
 def probe_app(url: str, timeout: float = 1.5) -> bool:
     """True when ``url`` answers HTTP 200 like the local app.
 
     The body must also name CypherStack (the reader page title
     does), so a foreign local server that inherited a stale port
-    never counts as this app.
+    never counts as this app. This is a liveness check, not proof
+    of identity — reuse additionally demands the instance id.
     """
-    if not _LOOPBACK_RE.match(url or ""):
-        return False
-    try:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "cypherstack-launcher"})
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            if resp.status != 200:
-                return False
-            body = resp.read(65536).decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
-    return "cypherstack" in body.lower()
-
+    answer = _get_loopback(url, timeout)
+    return bool(answer and answer[0] == 200
+                and "cypherstack" in answer[1].decode(
+                    "utf-8", "replace").lower())
 
 def _read_json(path: Path) -> dict | None:
     try:
@@ -195,47 +219,58 @@ def _fetch_instance(url: str, timeout: float = 1.5) -> str | None:
     """Instance id a running app reports on /app/network, if any."""
     if not _LOOPBACK_RE.match(url or ""):
         return None
+    answer = _get_loopback(url.rstrip("/") + "/app/network", timeout)
+    if not answer or answer[0] != 200:
+        return None
     try:
-        request = urllib.request.Request(
-            url.rstrip("/") + "/app/network",
-            headers={"User-Agent": "cypherstack-launcher"})
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            if resp.status != 200:
-                return None
-            data = json.loads(resp.read(65536).decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError):
+        data = json.loads(answer[1].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
         return None
     instance = data.get("instance") if isinstance(data, dict) else None
     return instance if isinstance(instance, str) and instance else None
+
+def _persisted_origin(data: Path) -> tuple[int, str] | None:
+    """This folder's (stable port, instance id), if it has one."""
+    origin = _read_json(data / ORIGIN_NAME)
+    if not origin:
+        return None
+    port, instance = origin.get("port"), origin.get("instance")
+    if (isinstance(port, int) and not isinstance(port, bool)
+            and 1024 <= port <= 65535
+            and isinstance(instance, str) and instance):
+        return port, instance
+    return None
 
 
 def find_running_app(data: Path, probe=probe_app,
                      fetch_instance=_fetch_instance) -> str | None:
     """URL of an already-running app for this data folder, if any.
 
-    First the state file written at startup, proved over HTTP.
-    Failing that, the stable origin: an app answering there counts
-    only when the instance id it reports is the one this folder
-    persisted — a foreign program (or another folder's app) on
-    that port is a refusal the desktop will explain, never an
-    adoption.
+    Both paths demand the same proof: this folder's stable port,
+    answering like the app, reporting this folder's own instance
+    id. The state file is only a hint that an app may be up — it
+    used to be adopted on a page merely naming CypherStack, so a
+    foreign program on the port (or another folder's app, another
+    identity and store) was opened as if it were this one. With no
+    persisted origin there is nothing to prove against and nothing
+    is adopted: the desktop starts, chooses the origin, and
+    refuses in plain Portuguese if the port it needs is held.
     """
+    origin = _persisted_origin(data)
+    if origin is None:
+        return None
+    port, instance = origin
+    url = f"http://127.0.0.1:{port}/"
     state = _read_json(data / STATE_NAME)
     if state:
-        url = str(state.get("url", ""))
-        if _LOOPBACK_RE.match(url) and probe(url):
-            return url
-    origin = _read_json(data / ORIGIN_NAME)
-    if origin:
-        port, instance = origin.get("port"), origin.get("instance")
-        if (isinstance(port, int) and not isinstance(port, bool)
-                and 1024 <= port <= 65535
-                and isinstance(instance, str) and instance):
-            url = f"http://127.0.0.1:{port}/"
-            if probe(url) and fetch_instance(url) == instance:
-                return url
+        named = str(state.get("url", ""))
+        match = _LOOPBACK_RE.match(named)
+        if not match or int(match.group(1)) != port:
+            state = None  # a state file naming anywhere else is stale
+    # State or no state, the proof is the live instance id.
+    if probe(url) and fetch_instance(url) == instance:
+        return url
     return None
-
 
 def install_root(env: dict | None = None) -> Path | None:
     """Folder the packaged app was installed into, if discoverable.
@@ -256,21 +291,35 @@ def install_root(env: dict | None = None) -> Path | None:
 
 
 def desktop_command(data: Path, ready: Path,
-                    executable: str | None = None) -> list[str]:
+                    executable: str | None = None,
+                    env: dict | None = None) -> list[str]:
     """The fixed backend contract, on the folder's stable address.
 
     Deliberately no ``--port``: the desktop owns the stable origin
     (chosen once, persisted in the data folder, refused rather
     than moved when held), because the identity in browser
     storage lives under exactly that origin.
+
+    ``CYPHERSTACK_TOR_PROXY`` (``127.0.0.1:9050``) is the installed
+    app's Tor switch: the desktop has always accepted
+    ``--tor-proxy``, but a person opening a shortcut has no command
+    line, so without this variable an ``.onion`` peer could never
+    be added in the installed app at all. Tor itself stays outside
+    the app — the person runs it; the app only dials its SOCKS5
+    port, and only for ``.onion`` peers they added.
     """
-    return [
+    command = [
         executable or sys.executable,
         "-m", "cypherstack.desktop",
         "--data", str(data),
         "--host", "127.0.0.1",
         "--ready-file", str(ready),
     ]
+    tor_proxy = (os.environ if env is None else env).get(
+        "CYPHERSTACK_TOR_PROXY", "").strip()
+    if tor_proxy:
+        command += ["--tor-proxy", tor_proxy]
+    return command
 
 
 def desktop_env(env: dict | None = None) -> dict:
@@ -475,15 +524,27 @@ def _fail(data: Path, exc: BaseException, show) -> int:
     return 1
 
 
-def stop_running(data: Path, probe=probe_app, kill=None) -> bool:
-    """``--stop``: end the app recorded for this data folder."""
+def stop_running(data: Path, probe=probe_app, kill=None,
+                 fetch_instance=_fetch_instance) -> bool:
+    """``--stop``: end the app recorded for this data folder.
+
+    The recorded pid is killed only when the address proves itself
+    this folder's own app (stable port + instance id): a stale or
+    planted state file must not turn ``--stop`` into killing an
+    arbitrary process that inherited a pid.
+    """
     state = _read_json(data / STATE_NAME)
-    if not state:
+    origin = _persisted_origin(data)
+    if not state or origin is None:
         return False
+    port, instance = origin
     url = str(state.get("url", ""))
     pid = state.get("pid")
-    if not (_LOOPBACK_RE.match(url) and probe(url)
-            and isinstance(pid, int) and pid > 0):
+    match = _LOOPBACK_RE.match(url)
+    if not (match and int(match.group(1)) == port and probe(url)
+            and fetch_instance(url) == instance
+            and isinstance(pid, int) and not isinstance(pid, bool)
+            and pid > 0):
         return False
     (kill or _kill_pid)(pid)
     try:
@@ -502,6 +563,7 @@ def _kill_pid(pid: int) -> None:
 def main(argv: list[str] | None = None, *,
          env: dict | None = None,
          opener=None, show=None, probe=probe_app,
+         fetch_instance=_fetch_instance,
          spawn_child=None, exists=None, spawn=None, startfile=None,
          serve_forever: bool = True,
          handoff_grace: float = _HANDOFF_GRACE) -> int:
@@ -522,14 +584,16 @@ def main(argv: list[str] | None = None, *,
     try:
         data.mkdir(parents=True, exist_ok=True)
         if "--stop" in argv:
-            stopped = stop_running(data, probe=probe)
+            stopped = stop_running(data, probe=probe,
+                                   fetch_instance=fetch_instance)
             print("CypherStack parado." if stopped else
                   "Nenhum CypherStack rodando nesta pasta de dados.")
             return 0
         _append_log(data / LOG_NAME,
                     f"[{_stamp()}] CypherStack iniciando "
                     f"(dados: {data})\n")
-        running = find_running_app(data, probe=probe)
+        running = find_running_app(data, probe=probe,
+                                   fetch_instance=fetch_instance)
         if running:
             _append_log(data / LOG_NAME,
                         f"[{_stamp()}] Já estava rodando em "
@@ -545,7 +609,7 @@ def main(argv: list[str] | None = None, *,
                 stale.unlink()
             except OSError:
                 pass
-        command = desktop_command(data, ready)
+        command = desktop_command(data, ready, env=env)
         if spawn_child is None:
             log = (data / LOG_NAME).open("a", encoding="utf-8",
                                          buffering=1)

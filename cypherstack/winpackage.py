@@ -383,10 +383,25 @@ Limites honestos / Honest limits
 - A janela do CypherStack é desenhada pelo Edge em modo
   aplicativo, com perfil próprio (pasta cypherstack-janela nos
   dados); se o Edge não existir na máquina, o programa abre no
-  navegador padrão e registra isso no cypherstack.log.
+  navegador padrão e registra isso no cypherstack.log. Essa pasta
+  cypherstack-janela NÃO é cache descartável: a sua chave privada,
+  os rascunhos e quem você segue moram nela. Não apague; inclua a
+  pasta de dados inteira nos seus backups e guarde também o backup
+  da chave que o programa oferece.
 - The window is rendered by Edge in app mode with its own
   profile; without Edge it opens in the default browser and logs
-  that fallback.
+  that fallback. That cypherstack-janela folder is NOT disposable
+  cache: your private key, drafts and follows live in it. Do not
+  delete it; back up the whole data folder, and keep the key
+  backup the program offers too.
+- Tor (opcional): com o Tor rodando na máquina, defina a variável
+  CYPHERSTACK_TOR_PROXY=127.0.0.1:9050 antes de abrir o programa
+  para poder adicionar nós .onion. Sem ela, nós .onion são
+  recusados e os nós comuns veem o seu IP.
+- Tor (optional): with Tor running, set
+  CYPHERSTACK_TOR_PROXY=127.0.0.1:9050 before opening the program
+  to add .onion nodes. Without it, .onion nodes are refused and
+  ordinary nodes see your IP.
 
 manifest.json registra a versão, o SHA-256 do aplicativo e os
 bytes exatos (versão, origem e SHA-256) do Python e das

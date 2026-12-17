@@ -13,6 +13,14 @@ This guide covers the operator side. The code side is
 `tor_proxy` / `onion_address` options on `VolunteerNode`, and the
 `--tor-proxy` / `--onion-address` flags on `scripts/run_node.py`.
 
+The installed desktop app reaches `.onion` peers too: with Tor
+running, set `CYPHERSTACK_TOR_PROXY=127.0.0.1:9050` before opening
+it and the launcher passes `--tor-proxy` to the local app (or pass
+the flag directly to `python -m cypherstack.desktop`). Without a
+proxy, an `.onion` peer — trailing dot included — is refused at the
+door and its name never reaches a clearnet resolver; clearnet peers
+still go direct and see the person's IP.
+
 ## 1. Install Tor
 
 Debian / Ubuntu:
