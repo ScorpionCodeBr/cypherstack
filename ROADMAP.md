@@ -247,6 +247,26 @@
   session-only identity is gone on reload without its backup, and
   the key is still plaintext in this browser's localStorage;
   16 assertions in `scripts/identity_check.py`.
+  Chosen node address persisted 2026-12-17 (post-v1.0
+  hardening): the toolbar node address lived only in component
+  state, so every reload silently reset a reader pointed at a
+  volunteer node back to the local default while identity,
+  follows/blocks, draft and caches all persisted — the address
+  had to be retyped after every reload or killed mobile tab,
+  and a publish before noticing went where no node answers.
+  `frontend/src/lib/nodeUrl.ts` persists it
+  (`cypherstack.nodeUrl`) with the same discipline: only a
+  well-formed base address (absolute http(s) URL or same-origin
+  absolute path) loads or saves, normalized trimmed with no
+  trailing slash (the client strips one too, so paths never
+  double to `//posts`), credentials/query/fragment refused and
+  never persisted, corrupt/invalid entries deleted with the
+  default applying, an invalid edit never clobbers the stored
+  address, failing storage never breaks the reader. Limits:
+  per-browser, clearing site data forgets it, and the stored
+  node is trusted as a typed one is — availability and lookup
+  metadata, never content; 37 assertions in
+  `scripts/node_url_check.py`, see `docs/MOBILE_AND_OFFLINE.md`.
 - [ ] Independent security review of the crypto and the threat model.
   No longer the next milestone: by maintainer decision
   2026-12-15 the internal adversarial review + multi-node emulation

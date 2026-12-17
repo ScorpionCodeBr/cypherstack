@@ -85,7 +85,14 @@ async function nodeError(res: Response): Promise<string | undefined> {
 }
 
 export class NodeClient {
-  constructor(public baseUrl: string) {}
+  public baseUrl: string
+
+  constructor(baseUrl: string) {
+    // A trailing slash typed or pasted into the address would
+    // make every request path `//posts`; strip it once here so
+    // every caller is safe, persisted address or not.
+    this.baseUrl = baseUrl.replace(/\/+$/, '')
+  }
 
   async info(): Promise<NodeInfo> {
     const res = await fetch(`${this.baseUrl}/info`)

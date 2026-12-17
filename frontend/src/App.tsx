@@ -55,6 +55,7 @@ import {
   loadAuthorSet,
   saveAuthorSet,
 } from './lib/authorSets'
+import { loadNodeUrl, normalizeNodeUrl, saveNodeUrl } from './lib/nodeUrl'
 import {
   MAX_CIPHERTEXT_BYTES,
   createEncryptedPost,
@@ -272,7 +273,13 @@ export default function App() {
     new Map(),
   )
   const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
-  const [nodeUrl, setNodeUrl] = useState<string>(defaultNodeUrl())
+  // The chosen node address persists in this browser
+  // (lib/nodeUrl.ts), so a reload does not silently reset a
+  // reader pointed at a volunteer node back to the local
+  // default; only a well-formed address ever loads.
+  const [nodeUrl, setNodeUrl] = useState<string>(() =>
+    loadNodeUrl(localStorage, defaultNodeUrl()),
+  )
   const [selected, setSelected] = useState<Post | null>(null)
   const [follows, setFollows] = useState<Set<string>>(() => loadAuthorSet(localStorage, FOLLOWS_KEY))
   const [blocked, setBlocked] = useState<Set<string>>(() => loadAuthorSet(localStorage, BLOCKED_KEY))
@@ -1417,7 +1424,17 @@ export default function App() {
               <input
                 value={nodeUrl}
                 onChange={(e) => setNodeUrl(e.target.value)}
-                onBlur={() => void loadPosts()}
+                onBlur={() => {
+                  // Persist only a well-formed address,
+                  // normalized; an invalid edit applies to
+                  // nothing and never clobbers the stored one.
+                  const normalized = normalizeNodeUrl(nodeUrl)
+                  if (normalized !== null) {
+                    setNodeUrl(normalized)
+                    saveNodeUrl(localStorage, normalized)
+                  }
+                  void loadPosts()
+                }}
                 spellCheck={false}
               />
             </label>

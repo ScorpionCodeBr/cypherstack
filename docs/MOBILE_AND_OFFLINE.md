@@ -292,6 +292,31 @@ Honest limits: both sets are per-browser, a toggle that could not
 persist may not survive a reload, and clearing site data forgets
 them. Neither set is ever sent anywhere.
 
+## The chosen node address
+
+The node address in the toolbar (`cypherstack.nodeUrl`,
+`frontend/src/lib/nodeUrl.ts`) persists too. It used to live only
+in component state, so every reload silently reset a reader
+pointed at a volunteer node back to the local default
+(`http://127.0.0.1:8777`) — the address had to be retyped after
+every reload or killed mobile tab, and a publish attempted before
+noticing the reset went where no node answers. Only a well-formed
+node base address loads or saves: an absolute `http:`/`https:` URL
+or a same-origin absolute path like the dev proxy's `/node`,
+normalized (trimmed, no trailing slash, so request paths never
+double to `//posts` — the client strips a trailing slash too).
+Credentials, a query string and a fragment are refused and never
+persisted; a corrupt or invalid stored entry is deleted and the
+default applies; an invalid edit never clobbers the stored
+address; failing storage never breaks the reader.
+
+Honest limits: per-browser (clearing site data forgets it), and
+the stored node is trusted exactly as a typed one is — for
+availability and for seeing this browser's address and CID
+lookups, never for content, which stays signature-checked in the
+reader. On a shared browser, check the address shown before
+publishing.
+
 ## Files
 
 - `frontend/src/lib/offline.ts` — the caches: `saveCachedPosts`,
@@ -349,6 +374,14 @@ them. Neither set is ever sent anywhere.
   — the check (26 assertions: round-trip in the plain-array format,
   junk/non-array refusal and healing, entry cap, failing storage).
 - `tests/test_author_sets.py` — pytest wrapper, same skip rule.
+- `frontend/src/lib/nodeUrl.ts` — the chosen node address:
+  `normalizeNodeUrl`, `loadNodeUrl`, `saveNodeUrl`, validated and
+  normalized, credentials/query/fragment refused.
+- `scripts/node_url_check.py` + `scripts/node_url_harness.mjs`
+  — the check (37 assertions: normalized round-trip,
+  invalid/corrupt refusal and deletion, no credentials persisted,
+  failing storage).
+- `tests/test_node_url.py` — pytest wrapper, same skip rule.
 
 ## What is still missing
 
