@@ -35,12 +35,20 @@ import json
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cypherstack.node import MAX_LISTING_BYTES, _json_object, _read_limited
 from cypherstack.status import collect_status, render_status_page
+from cypherstack.transport import open_peer
+
+
+def urlopen(request, timeout=10):
+    """Peer traffic under transport.py's rules (no redirect dialed
+    into the operator's LAN, no environment proxy, total deadline),
+    under the name the tests substitute."""
+    return open_peer(request.full_url, timeout=timeout)
 
 
 def fetch_listing(peer_url: str):

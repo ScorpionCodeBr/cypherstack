@@ -105,7 +105,21 @@ server is reachable by every web page in the person's browser:
   this app never grants; no CORS headers are sent at all, so a
   cross-origin page cannot read ``/app/network`` either;
 - request bodies are bounded, static paths cannot escape the web
-  directory, and nothing about the reader is logged.
+  directory, and nothing about the reader is logged;
+- one plain framing only, and every refusal issued before the body
+  was read closes the connection — unread body bytes on a
+  kept-alive connection are parsed as the next request, which is
+  how a cross-origin page forged a local control request out of
+  its own text body in the 2026-12-17 rigorous-client review;
+- the embedded node's socket is not a second, open door: it
+  demands a per-run secret only this module's proxy knows, checks
+  Host, and sends no CORS grant (the public volunteer node stays
+  open by design; the installed app's offline texts are not public
+  until their author says so);
+- peer traffic never follows a redirect, never honours an
+  environment proxy, and carries a total deadline per request and
+  per round (``transport.py``); switching the network off returns
+  at once and nothing a slow peer sends afterwards lands.
 
 What this cannot defend against is another program already running
 as the same user on this machine — it could read the data directory
@@ -123,6 +137,7 @@ import os
 import secrets
 import signal
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -133,9 +148,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlparse
 
 from .node import (
+    INTERNAL_TOKEN_HEADER,
     MAX_LISTING_BYTES,
     MAX_NODE_PEERS,
     VolunteerNode,
+    canonical_peer_host,
     is_self_peer_url,
     publish_encrypted_post,
     publish_post,
@@ -144,6 +161,7 @@ from .node import (
     publish_tips,
 )
 from .tor import is_onion_host
+from .transport import declared_body_length
 
 SETTINGS_FILENAME = "app-settings.json"
 #: The stable origin, kept apart from settings on purpose: corrupt
@@ -180,7 +198,34 @@ MAX_PUSH_STATEMENTS = 50
 #: Peers synced at once in one round. Sequential sync would let one
 #: dead peer's timeouts delay everyone behind it.
 SYNC_WORKERS = 4
+#: Total budget for one peer request — connect, headers and body
+#: together, not per socket operation (a dripping peer used to hold
+#: a round for hours two bytes at a time).
 PEER_TIMEOUT_SECONDS = 10
+#: Total budget for one whole sync round, every peer included. The
+#: next round continues where this one stopped.
+SYNC_ROUND_DEADLINE_SECONDS = 240.0
+#: Most stored content sync will grow this app to. Admission quotas
+#: bound the rate, not the total, and an installed app must not
+#: quietly eat a person's disk over months of gossip. Only sync is
+#: capped — the person's own writing is never refused by it — and
+#: a capped round says so (``last_error: "disk_full"``).
+MAX_SYNC_DISK_BYTES = 2 * 1024 * 1024 * 1024
+
+#: Content-Security-Policy for the reader this app serves. The
+#: built reader is its own assets with no inline script or style,
+#: so script/style stay ``'self'`` with no unsafe-inline/eval: a
+#: text that somehow reached the page as markup still cannot run.
+#: ``connect-src`` also allows http(s) because Advanced lets the
+#: person point the reader at a volunteer node they chose; that
+#: address is their choice, and breaking it would be a worse lie
+#: than the wider connect rule.
+READER_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data: blob:; font-src 'self' data:; "
+    "connect-src 'self' http: https:; worker-src 'self' blob:; "
+    "manifest-src 'self'; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'")
 
 #: Largest body this app will read from a local client. The node's
 #: own caps are smaller (2 MiB for a post); this only bounds the
@@ -283,22 +328,101 @@ def validate_peer_url(raw: object, *, tor_proxy: str | None) -> str:
             "without ?query or #fragment")
     if port is not None and not (1 <= port <= 65535):
         raise AppError("invalid_url", "peer address has an invalid port")
-    if ".." in parsed.path.split("/"):
+    if "\\" in url or any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        raise AppError("invalid_url", "peer address is not a valid URL")
+    if "%" in parsed.hostname:
+        # %31%32%37.0.0.1 and friends: a host is never percent-coded
+        # in an address a person should paste, and resolvers and
+        # proxies disagree about what it means.
+        raise AppError("invalid_url", "peer address has an invalid host")
+    host = canonical_peer_host(parsed.hostname)
+    if host is None:
+        raise AppError("invalid_url", "peer address has an invalid host")
+    # The path is judged decoded, repeatedly: %2e%2e, ..%2f and
+    # double-coded spellings are the same traversal a reverse proxy
+    # may decode on the way, and a decoded control character or
+    # backslash has no business in a node base address.
+    decoded = parsed.path
+    for _ in range(3):
+        again = unquote(decoded)
+        if again == decoded:
+            break
+        decoded = again
+    if (".." in decoded.split("/") or "." in decoded.split("/")
+            or "\\" in decoded or "\ufffd" in decoded
+            or any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)):
         raise AppError("invalid_url", "peer address has an invalid path")
-    if is_onion_host(parsed.hostname) and not tor_proxy:
+    if is_onion_host(host) and not tor_proxy:
         raise AppError(
             "invalid_url",
             "this is a .onion address and the app has no Tor proxy "
-            "configured (--tor-proxy), so it cannot be reached safely")
+            "configured (CYPHERSTACK_TOR_PROXY, or --tor-proxy), "
+            "so it cannot be reached safely")
     # Rebuild from the parsed parts so what is stored and dialed is
-    # exactly what was validated (scheme/host lowercased by urlparse,
-    # no trailing slash, default port left implicit).
-    host = parsed.hostname
+    # exactly what was validated: the host canonicalised (trailing
+    # dot dropped, 2130706433/127.1/0x7f000001 written 127.0.0.1),
+    # no trailing slash, default port left implicit.
     if ":" in host:  # IPv6 literal
         host = f"[{host}]"
     netloc = host if port is None else f"{host}:{port}"
     path = parsed.path.rstrip("/")
     return f"{parsed.scheme.lower()}://{netloc}{path}"
+
+
+class _SyncRound:
+    """One round's cancellation, deadline and disk budget.
+
+    ``going()`` is checked before every request; ``admit()`` wraps
+    every store and re-checks under the app lock — the same lock the
+    switch takes — so "still on?" and the store are one atomic
+    step and nothing lands after the person switched off, however
+    the threads interleave. The generation pins the round to the
+    switch-on it began under: off-and-on-again does not resurrect
+    it. Disk is re-measured every few stores (walking the store
+    per post would tax a big round; the overshoot is a handful of
+    bounded documents).
+    """
+
+    def __init__(self, app: "DesktopApp", deadline: float,
+                 generation: int) -> None:
+        self._app = app
+        self.deadline = deadline
+        self._generation = generation
+        self.disk_full = False
+        self._stores = 0
+
+    def _current(self) -> bool:
+        app = self._app
+        return (app._enabled
+                and app._sync_generation == self._generation
+                and not app._stopping.is_set()
+                and not self.disk_full
+                and time.monotonic() < self.deadline)
+
+    def going(self) -> bool:
+        with self._app._lock:
+            return self._current()
+
+    def cancelled(self) -> bool:
+        """Switched off (or stopping), as opposed to out of time."""
+        app = self._app
+        with app._lock:
+            return (not app._enabled
+                    or app._sync_generation != self._generation
+                    or app._stopping.is_set())
+
+    def admit(self, publish):
+        app = self._app
+        with app._lock:
+            if not self._current():
+                return None
+            if self._stores % 16 == 0 and \
+                    app.node.disk_usage_bytes() \
+                    >= app.max_sync_disk_bytes:
+                self.disk_full = True
+                return None
+            self._stores += 1
+            return publish()
 
 
 class DesktopApp:
@@ -315,7 +439,10 @@ class DesktopApp:
                  sync_interval: float = DEFAULT_SYNC_INTERVAL_SECONDS,
                  tor_proxy: str | None = None,
                  port_retry_seconds: float
-                 = STABLE_PORT_RETRY_SECONDS) -> None:
+                 = STABLE_PORT_RETRY_SECONDS,
+                 peer_timeout: float = PEER_TIMEOUT_SECONDS,
+                 round_deadline: float = SYNC_ROUND_DEADLINE_SECONDS,
+                 max_sync_disk_bytes: int = MAX_SYNC_DISK_BYTES) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError(
                 "the desktop app binds loopback only "
@@ -338,8 +465,21 @@ class DesktopApp:
         # The embedded node: same store and rules as a public node,
         # ephemeral internal port, and — load-bearing — an always
         # empty peer list (see the module docstring).
+        self.peer_timeout = max(0.1, float(peer_timeout))
+        self.round_deadline_seconds = max(0.1, float(round_deadline))
+        self.max_sync_disk_bytes = int(max_sync_disk_bytes)
+        # Per-run secret for the embedded node's socket, known only
+        # to this process's proxy: never persisted, never in a
+        # status answer, never logged. Without it the node port is
+        # a wall, not a second open door beside the guarded one.
+        self._node_token = secrets.token_urlsafe(32)
         self.node = VolunteerNode(NODE_NAME, self.data_dir, port=0,
-                                  tor_proxy=tor_proxy)
+                                  tor_proxy=tor_proxy,
+                                  internal_token=self._node_token)
+        # Bumped on every switch-off, so a round that began before
+        # it stays cancelled even if the person switches back on
+        # while a slow peer is still answering it.
+        self._sync_generation = 0
         self._lock = threading.RLock()       # settings + peer stats
         self._sync_lock = threading.Lock()   # one round at a time
         self._wake = threading.Event()       # scheduler nudge
@@ -381,9 +521,17 @@ class DesktopApp:
                 raise ValueError("settings must be an object")
         except (ValueError, UnicodeDecodeError):
             try:
+                # A second corrupt file is preserved beside the
+                # first, never left in place to be overwritten by
+                # the next save: each may hold a peer list the
+                # person can still read by eye.
                 preserved = path.with_name(path.name + ".corrupt")
-                if not preserved.exists():
-                    os.replace(path, preserved)
+                counter = 1
+                while preserved.exists():
+                    counter += 1
+                    preserved = path.with_name(
+                        f"{path.name}.corrupt-{counter}")
+                os.replace(path, preserved)
             except OSError:
                 pass
             return
@@ -406,8 +554,12 @@ class DesktopApp:
                     if isinstance(entry.get("last_sync"), str) else None,
                     "last_error": entry.get("last_error")
                     if isinstance(entry.get("last_error"), str) else None,
+                    # bool is an int in Python; "posts_received":
+                    # true is damage, not one post.
                     "posts_received": received
-                    if isinstance(received, int) and received >= 0 else 0,
+                    if (isinstance(received, int)
+                        and not isinstance(received, bool)
+                        and received >= 0) else 0,
                 }
 
     def _save_settings_locked(self) -> None:
@@ -463,17 +615,19 @@ class DesktopApp:
         elif action == "disable":
             with self._lock:
                 self._enabled = False
+                self._sync_generation += 1
                 self._save_settings_locked()
             self._wake.set()
-            # Off must mean off when this returns: a round that
-            # started a moment before the switch could otherwise
-            # still be pulling — and land a post published after
-            # the person switched off (seen for real under load).
-            # Waiting for the single-flight lock lets that round
-            # finish first; no new round can start, the flag is
-            # already down.
-            with self._sync_lock:
-                pass
+            # Off returns at once, and off means off. The old
+            # contract waited for a round in flight — a slow peer
+            # held the switch for its whole answer, and the post it
+            # was dripping still landed after the person said stop
+            # (2026-12-17 review). Now the flag and the generation
+            # move first, every request and store in the round
+            # checks them (the store atomically, under this same
+            # lock), and each request has a total deadline — so
+            # the round unwinds on its own and nothing it was
+            # carrying lands.
         elif action == "add_peer":
             url = validate_peer_url(payload.get("url"),
                                     tor_proxy=self.tor_proxy)
@@ -520,13 +674,16 @@ class DesktopApp:
 
     # -- sync -----------------------------------------------------------------
 
-    def _peer_json(self, url: str) -> dict:
+    def _peer_json(self, url: str,
+                   round_: _SyncRound | None = None) -> dict:
         """One bounded JSON listing from a peer (raises on any failure).
 
-        Goes through the node's opener so HTTPS is verified and an
-        ``.onion`` peer is reached only through the Tor proxy.
+        Under transport.py's rules: verified HTTPS, ``.onion`` only
+        through Tor, no redirect followed, a total deadline.
         """
-        with self.node._open(url, timeout=PEER_TIMEOUT_SECONDS) as resp:
+        with self.node._open(
+                url, timeout=self.peer_timeout,
+                deadline=round_.deadline if round_ else None) as resp:
             raw = resp.read(MAX_LISTING_BYTES + 1)
         if len(raw) > MAX_LISTING_BYTES:
             raise ValueError("peer listing is too large")
@@ -542,7 +699,8 @@ class DesktopApp:
             return set()
         return {item for item in value if isinstance(item, str)}
 
-    def _push_to_peer(self, peer: str, peer_cids: set[str]) -> None:
+    def _push_to_peer(self, peer: str, peer_cids: set[str],
+                      round_: _SyncRound) -> None:
         """Send, bounded, what we hold that the peer lacks.
 
         Every item is a signed document the peer verifies at its own
@@ -560,64 +718,79 @@ class DesktopApp:
         node = self.node
         sent = 0
         for post in node.list_posts():
-            if sent >= MAX_PUSH_POSTS:
+            if sent >= MAX_PUSH_POSTS or not round_.going():
                 break
             if post.cid not in peer_cids:
                 sent += 1
-                publish_post(peer, post, timeout=PEER_TIMEOUT_SECONDS,
-                             tor_proxy=self.tor_proxy)
+                publish_post(peer, post, timeout=self.peer_timeout,
+                             tor_proxy=self.tor_proxy,
+                             deadline=round_.deadline)
+        if not round_.going():
+            return
         try:
             peer_retracts = self._listed(
-                self._peer_json(f"{peer}/retracts"), "cids")
+                self._peer_json(f"{peer}/retracts", round_), "cids")
             for cid in node.retract_cids()[:MAX_PUSH_STATEMENTS]:
+                if not round_.going():
+                    break
                 statement = node.get_retract(cid)
                 if statement is not None and cid not in peer_retracts:
                     publish_retract_statement(
-                        peer, statement, timeout=PEER_TIMEOUT_SECONDS,
-                        tor_proxy=self.tor_proxy)
+                        peer, statement, timeout=self.peer_timeout,
+                        tor_proxy=self.tor_proxy,
+                        deadline=round_.deadline)
         except (URLError, OSError, ValueError):
             pass
+        if not round_.going():
+            return
         try:
             peer_encrypted = self._listed(
-                self._peer_json(f"{peer}/encrypted"), "cids")
+                self._peer_json(f"{peer}/encrypted", round_), "cids")
             sent = 0
             for cid in node.encrypted_cids():
-                if sent >= MAX_PUSH_ENCRYPTED:
+                if sent >= MAX_PUSH_ENCRYPTED or not round_.going():
                     break
                 envelope = node.get_encrypted(cid)
                 if envelope is not None and cid not in peer_encrypted:
                     sent += 1
                     publish_encrypted_post(
-                        peer, envelope, timeout=PEER_TIMEOUT_SECONDS,
-                        tor_proxy=self.tor_proxy)
+                        peer, envelope, timeout=self.peer_timeout,
+                        tor_proxy=self.tor_proxy,
+                        deadline=round_.deadline)
         except (URLError, OSError, ValueError):
             pass
         sent = 0
         for author in node.revocation_authors():
+            if not round_.going():
+                break
             for statement in node.get_revocation_statements(author):
-                if sent >= MAX_PUSH_STATEMENTS:
+                if sent >= MAX_PUSH_STATEMENTS or not round_.going():
                     break
                 sent += 1
                 publish_revocation_statement(
-                    peer, statement, timeout=PEER_TIMEOUT_SECONDS,
-                    tor_proxy=self.tor_proxy)
+                    peer, statement, timeout=self.peer_timeout,
+                    tor_proxy=self.tor_proxy,
+                    deadline=round_.deadline)
+        if not round_.going():
+            return
         try:
-            peer_tips = self._listed(self._peer_json(f"{peer}/tips"),
+            peer_tips = self._listed(self._peer_json(f"{peer}/tips", round_),
                                      "authors")
             sent = 0
             for author in node.tip_authors():
-                if sent >= MAX_PUSH_STATEMENTS:
+                if sent >= MAX_PUSH_STATEMENTS or not round_.going():
                     break
                 profile = node.get_tips(author)
                 if profile is not None and author not in peer_tips:
                     sent += 1
                     publish_tips(peer, profile,
-                                 timeout=PEER_TIMEOUT_SECONDS,
-                                 tor_proxy=self.tor_proxy)
+                                 timeout=self.peer_timeout,
+                                 tor_proxy=self.tor_proxy,
+                                 deadline=round_.deadline)
         except (URLError, OSError, ValueError):
             pass
 
-    def _sync_one_peer(self, peer: str) -> int:
+    def _sync_one_peer(self, peer: str, round_: _SyncRound) -> int:
         """Pull then push with one peer; record the outcome per peer.
 
         The probe listing comes first because the node's gossip
@@ -625,10 +798,10 @@ class DesktopApp:
         dead peer must say so in ``last_error``. Returns new posts
         received (0 on failure).
         """
-        if not self.enabled or self._stopping.is_set():
+        if not round_.going():
             return 0
         try:
-            listing = self._peer_json(f"{peer}/posts")
+            listing = self._peer_json(f"{peer}/posts", round_)
             peer_cids = self._listed(listing, "cids")
         except HTTPError as exc:
             self._record_peer(peer, error=f"http_{exc.code}")
@@ -636,15 +809,24 @@ class DesktopApp:
         except (URLError, OSError, ValueError) as exc:
             self._record_peer(peer, error=_short_error(exc))
             return 0
-        if not self.enabled or self._stopping.is_set():
+        if not round_.going():
             return 0  # switched off during the probe: pull nothing
-        received = self.node.sync_with_peer(peer)
-        if self.enabled and not self._stopping.is_set():
+        received = self.node.sync_with_peer(
+            peer, request_timeout=self.peer_timeout,
+            deadline=round_.deadline, should_continue=round_.going,
+            admit=round_.admit)
+        if round_.going():
             try:
-                self._push_to_peer(peer, peer_cids)
+                self._push_to_peer(peer, peer_cids, round_)
             except Exception:  # a push failure is not a failed sync:
                 pass            # the pull landed, next round retries
-        self._record_peer(peer, received=received)
+        if round_.disk_full:
+            # Honest, stable code: sync stopped at the disk budget,
+            # not because the peer failed.
+            self._record_peer(peer, received=received,
+                              error="disk_full")
+        elif not round_.cancelled():
+            self._record_peer(peer, received=received)
         return received
 
     def _record_peer(self, peer: str, *, received: int = 0,
@@ -653,10 +835,10 @@ class DesktopApp:
             stats = self._peers.get(peer)
             if stats is None:
                 return  # removed mid-round; its stats go with it
+            stats["posts_received"] += received
             if error is None:
                 stats["last_sync"] = _now_iso()
                 stats["last_error"] = None
-                stats["posts_received"] += received
             else:
                 stats["last_error"] = error
             try:
@@ -670,19 +852,27 @@ class DesktopApp:
 
         Single-flight: a manual sync during a scheduled round waits
         for it and then runs its own, rather than dialing every peer
-        twice at once.
+        twice at once. The whole round — every peer, pull and push
+        — ends by one deadline, and a switch-off cancels it where
+        it stands (see _SyncRound); peers still queued when either
+        happens are simply not dialed.
         """
         with self._sync_lock:
             if not self.enabled:
                 return {}
             with self._lock:
                 peers = list(self._peers)
+                generation = self._sync_generation
+            round_ = _SyncRound(
+                self, time.monotonic() + self.round_deadline_seconds,
+                generation)
             if not peers:
                 return {}
             results: dict[str, int] = {}
             with concurrent.futures.ThreadPoolExecutor(
                     max_workers=min(SYNC_WORKERS, len(peers))) as pool:
-                futures = {pool.submit(self._sync_one_peer, peer): peer
+                futures = {pool.submit(self._sync_one_peer, peer,
+                                       round_): peer
                            for peer in peers}
                 for future in concurrent.futures.as_completed(futures):
                     peer = futures[future]
@@ -867,13 +1057,18 @@ def _short_error(exc: BaseException) -> str:
     The reader maps these codes to plain Portuguese/English; an
     unmapped code falls back to a generic sentence there.
     """
-    reason = getattr(exc, "reason", exc)  # URLError wraps the cause
+    # URLError wraps the cause; an SSLError's .reason is only text.
+    reason = exc.reason if isinstance(exc, URLError) else exc
     if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
         return "timeout"
     if isinstance(reason, ConnectionRefusedError):
         return "unreachable"
     if isinstance(reason, socket.gaierror):
         return "unknown_host"  # name resolution failed
+    if isinstance(reason, ssl.SSLError):
+        # Also a ValueError, so this must come first: an untrusted
+        # or broken certificate is not "not a CypherStack node".
+        return "tls_error"
     if isinstance(exc, ValueError):
         return "bad_response"
     if isinstance(reason, OSError) or isinstance(exc, URLError):
@@ -937,6 +1132,39 @@ def _make_handler(app: DesktopApp):
         def log_message(self, *args):  # no access logs, by design
             pass
 
+        def send_error(self, *args, **kwargs):
+            # 501 for PUT/DELETE/anything unimplemented, a bad
+            # request line: the body was never read, so this
+            # connection must not be parsed further (smuggling).
+            self.close_connection = True
+            super().send_error(*args, **kwargs)
+
+        def _refuse(self, status: int, payload: dict):
+            """A refusal issued before the body was read: always close.
+
+            Unread body bytes on a kept-alive connection are parsed
+            as the next request — the 2026-12-17 review turned a
+            cross-origin fetch's text body into a forged local
+            control request (app header included) through exactly
+            the Origin, Host, header, 413 and 404 refusals. Closing
+            is the whole fix, and it is applied at every such door.
+            """
+            self.close_connection = True
+            self._send_json(status, payload)
+
+        def _guard_framing(self, *, body_allowed: bool) -> bool:
+            """One plain Content-Length, or refuse and close.
+
+            Chunked encoding, a duplicated or broken length, or a
+            body on GET/HEAD leaves no safe request boundary.
+            """
+            length = declared_body_length(self.headers)
+            if length is None or (length and not body_allowed):
+                self._refuse(400, {"error": "invalid request framing"})
+                return False
+            self._declared_length = length
+            return True
+
         # -- guards -----------------------------------------------------
 
         def _host_ok(self) -> bool:
@@ -967,7 +1195,8 @@ def _make_handler(app: DesktopApp):
         # -- plumbing -----------------------------------------------------
 
         def _send(self, status: int, body: bytes,
-                  content_type: str, *, cache: str | None = None):
+                  content_type: str, *, cache: str | None = None,
+                  csp: str | None = None):
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
@@ -975,6 +1204,10 @@ def _make_handler(app: DesktopApp):
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("X-Frame-Options", "DENY")
+                if csp:
+                    self.send_header("Content-Security-Policy", csp)
+                if self.close_connection:
+                    self.send_header("Connection", "close")
                 if cache:
                     self.send_header("Cache-Control", cache)
                 self.end_headers()
@@ -991,14 +1224,11 @@ def _make_handler(app: DesktopApp):
                        cache="no-store")
 
         def _read_body(self, limit: int) -> bytes | None:
-            raw = self.headers.get("Content-Length")
-            if raw is None:
-                return b""
-            try:
-                length = int(raw)
-            except ValueError:
-                return None
-            if length < 0 or length > limit:
+            """The body, or None when it is over ``limit`` (the caller
+            refuses and closes — the unread bytes are never parsed
+            as another request). Framing was settled by the guard."""
+            length = self._declared_length
+            if length > limit:
                 return None
             return self.rfile.read(length) if length else b""
 
@@ -1007,13 +1237,15 @@ def _make_handler(app: DesktopApp):
 
             Only Content-Type travels with it: cookies, Origin and
             anything else a browser attached stay at this door, and
-            the node's CORS header is not passed back — the reader is
-            same-origin here and no other origin gets a grant.
+            no CORS header is passed back — the reader is
+            same-origin here and no other origin gets a grant. The
+            per-run internal secret is added here and nowhere else:
+            this proxy is the embedded node's only caller.
             """
             conn = http.client.HTTPConnection(
                 "127.0.0.1", app.node.port, timeout=60)
             try:
-                headers = {}
+                headers = {INTERNAL_TOKEN_HEADER: app._node_token}
                 content_type = self.headers.get("Content-Type")
                 if content_type:
                     headers["Content-Type"] = content_type
@@ -1042,7 +1274,7 @@ def _make_handler(app: DesktopApp):
                 if path in ("/", "/index.html"):
                     self._send(200, _MISSING_WEB_PAGE.encode(),
                                "text/html; charset=utf-8",
-                               cache="no-store")
+                               cache="no-store", csp=READER_CSP)
                 else:
                     self._send_json(404, {"error": "not found"})
                 return
@@ -1079,13 +1311,15 @@ def _make_handler(app: DesktopApp):
                        + ("; charset=utf-8" if (kind or "").startswith(
                            ("text/", "application/json",
                             "image/svg")) else ""),
-                       cache=cache)
+                       cache=cache, csp=READER_CSP)
 
         # -- routes ---------------------------------------------------------
 
         def do_GET(self):  # noqa: N802 - http.server naming
+            if not self._guard_framing(body_allowed=False):
+                return
             if not self._host_ok():
-                self._send_json(403, {"error": "forbidden host"})
+                self._refuse(403, {"error": "forbidden host"})
                 return
             parsed = urlparse(self.path)
             path = parsed.path
@@ -1104,23 +1338,25 @@ def _make_handler(app: DesktopApp):
             self.do_GET()
 
         def do_POST(self):  # noqa: N802
+            if not self._guard_framing(body_allowed=True):
+                return
             if not self._host_ok():
-                self._send_json(403, {"error": "forbidden host"})
+                self._refuse(403, {"error": "forbidden host"})
                 return
             if not self._origin_ok():
                 # A web page from another origin cannot publish,
                 # retract or flip the switch through this app.
-                self._send_json(403, {"error": "forbidden origin"})
+                self._refuse(403, {"error": "forbidden origin"})
                 return
             path = urlparse(self.path).path
             if path == "/app/network":
                 if self.headers.get(APP_HEADER) != "1":
-                    self._send_json(403, {
+                    self._refuse(403, {
                         "error": f"{APP_HEADER}: 1 header required"})
                     return
                 body = self._read_body(MAX_CONTROL_BYTES)
                 if body is None:
-                    self._send_json(413, {"error": "request too large"})
+                    self._refuse(413, {"error": "request too large"})
                     return
                 try:
                     payload = json.loads(body.decode("utf-8")) \
@@ -1139,24 +1375,26 @@ def _make_handler(app: DesktopApp):
                                           "message": exc.message})
                 return
             if path.startswith("/app/"):
-                self._send_json(404, {"error": "unknown endpoint"})
+                self._refuse(404, {"error": "unknown endpoint"})
                 return
             if path == "/sync":
                 # Answered here, in the node's shape: the embedded
                 # node's peer list is empty by design, and a round
                 # happens only when the person switched the network
                 # on. Off is an honest empty result, not a dial.
-                self._read_body(MAX_CONTROL_BYTES)
+                if self._read_body(MAX_CONTROL_BYTES) is None:
+                    self._refuse(413, {"error": "request too large"})
+                    return
                 self._send_json(200, {"synced": app.sync_round()})
                 return
             if path in _NODE_POST_EXACT:
                 body = self._read_body(MAX_REQUEST_BYTES)
                 if body is None:
-                    self._send_json(413, {"error": "request too large"})
+                    self._refuse(413, {"error": "request too large"})
                     return
                 self._proxy("POST", path, body)
                 return
-            self._send_json(404, {"error": "unknown endpoint"})
+            self._refuse(404, {"error": "unknown endpoint"})
 
     return Handler
 

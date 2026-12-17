@@ -39,14 +39,10 @@ What it does NOT do, deliberately:
 
 from __future__ import annotations
 
-import http.client
 import socket
 import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
-
-from .tls import load_client_context
 
 #: Tor's default SOCKS5 port. Only a default — pass the real one.
 DEFAULT_TOR_SOCKS_PORT = 9050
@@ -76,7 +72,12 @@ def is_onion_host(host: str | None) -> bool:
     length, because a malformed name should fail at the proxy (or at
     Tor) with a clear error, not be silently treated as clearnet.
     """
-    return bool(host) and host.lower().endswith(".onion")
+    # The trailing dot is the same name (``x.onion.`` resolves like
+    # ``x.onion``) and used to slip past every fail-closed check
+    # built on this function — validation, gossip, publish,
+    # WebSocket — handing the onion name to a clearnet resolver.
+    # Normalised here, once, so no caller can forget it.
+    return bool(host) and host.lower().rstrip(".").endswith(".onion")
 
 
 def is_onion_url(url: str) -> bool:
@@ -192,81 +193,9 @@ def socks5_connect(proxy_host: str, proxy_port: int,
 
 # -- HTTP(S) over a SOCKS5 tunnel -------------------------------------------
 #
-# urllib's handlers build http.client connections; these subclasses
-# swap the plain TCP connect for a SOCKS5 CONNECT, then (for HTTPS)
-# wrap the tunnel in TLS exactly as http.client would have.
-
-class _Socks5HTTPConnection(http.client.HTTPConnection):
-    """An HTTP connection whose TCP socket comes from a SOCKS5 proxy."""
-
-    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
-                 proxy: tuple[str, int] | None = None, **kwargs):
-        super().__init__(host, port, timeout=timeout, **kwargs)
-        self._socks5_proxy = proxy
-
-    def connect(self) -> None:
-        proxy_host, proxy_port = self._socks5_proxy
-        self.sock = socks5_connect(proxy_host, proxy_port,
-                                   self.host, self.port,
-                                   timeout=self.timeout)
-
-
-class _Socks5HTTPSConnection(http.client.HTTPSConnection):
-    """An HTTPS connection whose TCP socket comes from a SOCKS5 proxy,
-    then wrapped in TLS (verified, hostname-checked) as usual."""
-
-    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
-                 proxy: tuple[str, int] | None = None, **kwargs):
-        super().__init__(host, port, timeout=timeout, **kwargs)
-        self._socks5_proxy = proxy
-
-    def connect(self) -> None:
-        proxy_host, proxy_port = self._socks5_proxy
-        sock = socks5_connect(proxy_host, proxy_port,
-                              self.host, self.port,
-                              timeout=self.timeout)
-        if self._context is not None:
-            self.sock = self._context.wrap_socket(
-                sock, server_hostname=self.host)
-        else:  # pragma: no cover - HTTPSConnection always sets a context
-            self.sock = sock
-
-
-class _Socks5HTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, proxy: tuple[str, int]):
-        super().__init__()
-        self._proxy = proxy
-
-    def http_open(self, req):
-        return self.do_open(_Socks5HTTPConnection, req, proxy=self._proxy)
-
-
-class _Socks5HTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, proxy: tuple[str, int],
-                 cafile: str | Path | None = None):
-        super().__init__(context=load_client_context(cafile))
-        self._proxy = proxy
-
-    def https_open(self, req):
-        return self.do_open(_Socks5HTTPSConnection, req,
-                            context=self._context, proxy=self._proxy)
-
-
-def build_tor_opener(proxy: tuple[str, int],
-                     cafile: str | Path | None = None) -> urllib.request.OpenerDirector:
-    """Build a urllib opener that tunnels every request through a
-    SOCKS5 proxy (Tor). Use it only for ``.onion`` URLs — clearnet
-    requests keep the normal opener, so a proxy outage cannot take
-    the whole node offline.
-
-    The opener installs an empty ProxyHandler on purpose: urllib
-    otherwise reads ``http_proxy`` from the environment, which would
-    hand the .onion name (and the request) to an unrelated HTTP
-    proxy — exactly the leak Tor is meant to prevent.
-    """
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _Socks5HTTPHandler(proxy), _Socks5HTTPSHandler(proxy, cafile))
+# The request itself lives in transport.py, the one peer-HTTP path
+# (no redirects, no environment proxy, a total deadline); these two
+# names stay because they are this module's public vocabulary.
 
 
 def open_via_socks5(url: str, *, proxy: tuple[str, int],
@@ -284,10 +213,11 @@ def open_via_socks5(url: str, *, proxy: tuple[str, int],
     and the certificate is verified (system trust store, or
     ``cafile``), exactly as for a direct connection.
     """
-    opener = build_tor_opener(proxy, cafile)
-    req = urllib.request.Request(url, data=data,
-                                 headers=headers or {}, method=method)
-    return opener.open(req, timeout=timeout)
+    from .transport import open_peer  # local: transport imports us
+
+    return open_peer(url, data=data, headers=headers, method=method,
+                     timeout=timeout, cafile=cafile, tor_proxy=proxy,
+                     force_proxy=True)
 
 
 def open_onion_url(url: str, *, proxy: tuple[str, int] | None,

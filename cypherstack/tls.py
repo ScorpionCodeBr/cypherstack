@@ -62,12 +62,20 @@ def load_client_context(cafile: str | Path | None = None) -> ssl.SSLContext:
     "trust everything" mode, because that would be worse than plain
     HTTP (it would look secure while a middlebox reads everything).
     """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # create_default_context, never a bare PROTOCOL_TLS_CLIENT: the
+    # bare constructor verifies against an *empty* trust store (no
+    # load_default_certs), so every https peer with a publicly
+    # trusted certificate failed — HTTPS was broken for exactly the
+    # recommended reverse-proxy setup, and only the cafile path the
+    # tests exercised worked (rigorous-client review, 2026-12-17).
+    # With a cafile, create_default_context trusts that file instead
+    # of the system store; without one it loads the system store
+    # (honouring SSL_CERT_FILE/SSL_CERT_DIR, as OpenSSL does).
+    context = ssl.create_default_context(
+        cafile=str(cafile) if cafile is not None else None)
     context.minimum_version = MIN_TLS_VERSION
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
-    if cafile is not None:
-        context.load_verify_locations(cafile=str(cafile))
     return context
 
 
@@ -116,4 +124,14 @@ def _openssl_available() -> bool:
 
 def is_loopback_host(host: str) -> bool:
     """True for addresses that only ever reach this machine."""
-    return host in ("127.0.0.1", "::1", "localhost")
+    import ipaddress
+
+    name = (host or "").strip().lower().rstrip(".")
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return address.is_loopback or bool(mapped and mapped.is_loopback)

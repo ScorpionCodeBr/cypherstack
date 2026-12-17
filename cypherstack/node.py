@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import ipaddress
 import json
 import os
 import queue
+import secrets
 import sys
 import tempfile
 import threading
@@ -43,7 +45,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 from urllib.error import URLError
 
 from .antispam import (ADMISSION_STATE_FILE, AdmissionLedger,
@@ -71,8 +72,10 @@ from .search import search_encrypted_posts
 from .store import ContentStore, is_valid_cid, is_valid_content_id
 from .timekeeping import TIMEKEEPING_POLICY
 from .tips import TipProfile, is_valid_tip_tid
-from .tls import is_loopback_host, load_client_context, load_server_context
-from .tor import (is_onion_host, is_onion_url, open_onion_url, parse_proxy)
+from .tls import is_loopback_host, load_server_context
+from . import __version__
+from .tor import is_onion_host, parse_proxy
+from .transport import declared_body_length, open_peer
 from .websocket import (MAX_MESSAGE_BYTES, WebSocketConnection,
                         WebSocketError, client_connect,
                         is_websocket_request, server_accept)
@@ -82,6 +85,101 @@ DEFAULT_PORT = 8777
 _DEFAULT_SCHEME_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
 _LOOPBACK_ALIASES = {"localhost", "127.0.0.1", "::1"}
 _UNSPECIFIED_HOSTS = {"", "0.0.0.0", "::"}
+
+#: Header carrying the per-run secret of an embedded (desktop) node.
+#: A public volunteer node has no token and never looks at it.
+INTERNAL_TOKEN_HEADER = "X-CypherStack-Internal"
+
+
+def _loose_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """An IPv4 address under every spelling a resolver accepts.
+
+    ``2130706433``, ``127.1``, ``0x7f000001`` and ``0177.0.0.1`` are
+    all 127.0.0.1 to ``inet_aton`` (and to Windows), and each one
+    used to walk past the self-peer check and dial this very app
+    (rigorous-client review, 2026-12-17). Parsed here in pure
+    Python — no DNS, no platform variance: one to four parts,
+    decimal, octal (leading 0) or hex (0x), the last part filling
+    the bytes the earlier ones left.
+    """
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = []
+    for part in parts:
+        if not part or not part.isascii():
+            return None
+        try:
+            if part[:2].lower() == "0x":
+                if len(part) == 2:
+                    return None
+                value = int(part, 16)
+            elif len(part) > 1 and part[0] == "0":
+                value = int(part, 8)
+            elif part.isdigit():
+                value = int(part, 10)
+            else:
+                return None
+        except ValueError:
+            return None
+        if value < 0:
+            return None
+        values.append(value)
+    if any(value > 255 for value in values[:-1]):
+        return None
+    if values[-1] >= 256 ** (5 - len(values)):
+        return None
+    address = values[-1]
+    for index, value in enumerate(values[:-1]):
+        address += value << (8 * (3 - index))
+    return ipaddress.IPv4Address(address)
+
+
+def canonical_peer_host(host: str) -> str | None:
+    """One spelling per host, or None for a broken address literal.
+
+    Lowercased, trailing dot dropped (``x.onion.`` is ``x.onion``),
+    every loose IPv4 spelling written as a dotted quad, IPv6
+    compressed. A host that *looks* like an address literal but is
+    not one (``256.0.0.1``, ``1.2.3.4.5``, a bad IPv6 literal) is
+    None rather than a name to hand a resolver, which might read it
+    some third way.
+    """
+    name = (host or "").strip().lower().rstrip(".")
+    if not name:
+        return None
+    if ":" in name:
+        try:
+            return ipaddress.IPv6Address(name).compressed
+        except ValueError:
+            return None
+    loose = _loose_ipv4(name)
+    if loose is not None:
+        return str(loose)
+    parts = name.split(".")
+    if (len(parts) > 1 or name[0].isdigit()) and all(
+            part and all(c in "0123456789abcdefx" for c in part)
+            and any(c.isdigit() for c in part) for part in parts):
+        return None  # address-shaped, but not an address
+    return name
+
+
+def _host_kind(host: str) -> str | None:
+    """``"loopback"``, ``"unspecified"`` or None, for a canonical host."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return "loopback"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if address.is_loopback:
+        return "loopback"
+    if address.is_unspecified:
+        return "unspecified"
+    return None
 
 
 def is_self_peer_url(url: str, port: int, *,
@@ -95,8 +193,14 @@ def is_self_peer_url(url: str, port: int, *,
     ``0.0.0.0``, ``[::1]`` and the node's own ``.onion`` address on
     the same port were adopted as a "peer", so every gossip round
     synced the node with itself and reported a healthy-looking
-    zero while no other node was ever contacted. Any scheme on a
-    loopback alias at this node's port is itself, as is its own
+    zero while no other node was ever contacted. Hosts are compared
+    canonicalised (:func:`canonical_peer_host`), so the numeric
+    spellings a resolver also accepts — ``2130706433``, ``127.1``,
+    ``0x7f000001``, ``0177.0.0.1``, ``[::ffff:127.0.0.1]``,
+    ``localhost.`` — are this machine too, and the whole 127/8
+    counts as loopback (a node bound to one 127.x address at this
+    port is refused with it: a small, stated over-refusal). Any
+    scheme on loopback at this node's port is itself, as is its own
     onion address at any port (the onion service forwards here).
     A node bound to one specific non-loopback address is *not*
     reached through loopback, so a loopback URL at the same port
@@ -109,22 +213,21 @@ def is_self_peer_url(url: str, port: int, *,
         scheme = parsed.scheme.lower()
         if scheme not in _DEFAULT_SCHEME_PORTS or not parsed.hostname:
             return False
-        host = parsed.hostname.lower().rstrip(".")
-        if onion_address and host == onion_address.lower().rstrip("."):
+        host = canonical_peer_host(parsed.hostname)
+        if host is None:
+            return False
+        if onion_address and host == canonical_peer_host(onion_address):
             return True
         effective_port = parsed.port or _DEFAULT_SCHEME_PORTS[scheme]
     except ValueError:
         return False
     if effective_port != port:
         return False
-    bind = (bind_host or "").strip().lower().rstrip(".")
+    bind = canonical_peer_host(bind_host or "") or ""
     if host == bind:
         return True
-    if bind in _UNSPECIFIED_HOSTS:
-        return host in _LOOPBACK_ALIASES or host in _UNSPECIFIED_HOSTS \
-            or host.startswith("127.")
-    if bind in _LOOPBACK_ALIASES:
-        return host in _LOOPBACK_ALIASES or host in _UNSPECIFIED_HOSTS
+    if bind in _UNSPECIFIED_HOSTS or _host_kind(bind) == "loopback":
+        return _host_kind(host) in ("loopback", "unspecified")
     return False
 
 # -- abuse bounds (internal adversarial review 2026-12-15, F1/F2/F3/F7) -----
@@ -202,6 +305,18 @@ SYNC_COOLDOWN_SECONDS = 30.0
 #: are refused instead of spawning unbounded threads (slowloris, F1).
 MAX_HTTP_CONNECTIONS = 64
 HTTP_TIMEOUT_SECONDS = 30
+
+#: Total budget for one peer's pull in a sync round when the caller
+#: sets no earlier deadline. Per-request deadlines alone still let
+#: a peer with a thousand slow items hold a round for hours; the
+#: next round continues where this one stopped.
+SYNC_PEER_DEADLINE_SECONDS = 180.0
+#: Total budget for a volunteer node's whole gossip round.
+GOSSIP_DEADLINE_SECONDS = 600.0
+#: Largest body ``POST /sync`` will read (it needs none; the bound
+#: exists so the body is consumed, never left to be parsed as the
+#: next request).
+MAX_SYNC_TRIGGER_BYTES = 16 * 1024
 
 
 def _str_list(value) -> list[str]:
@@ -461,7 +576,8 @@ class VolunteerNode:
                  tls_key: str | Path | None = None,
                  tls_cafile: str | Path | None = None,
                  tor_proxy: str | None = None,
-                 onion_address: str | None = None) -> None:
+                 onion_address: str | None = None,
+                 internal_token: str | None = None) -> None:
         self.name = name
         self.port = port
         self.store = ContentStore(Path(data_dir))
@@ -487,6 +603,17 @@ class VolunteerNode:
             raise ValueError(
                 f"onion_address must be a .onion hostname: {onion_address!r}")
         self.onion_address = onion_address
+        # Embedded mode (the desktop app): a per-run secret only the
+        # app's own proxy knows. With it set, every request must
+        # carry it, the Host must name this loopback socket, and no
+        # CORS grant is ever sent — a loopback port is reachable by
+        # every web page in the person's browser, and the public
+        # node's open, CORS-* surface let a random site read texts
+        # written offline and inject signed spam into the installed
+        # app (rigorous-client review, 2026-12-17). A public
+        # volunteer node passes no token and stays public by design:
+        # everything it serves is published on purpose.
+        self.internal_token = internal_token
         self.peers: list[str] = []          # peer base URLs, e.g. https://host:8777
         # Tip profiles (v0.4, see docs/TIPS.md): one signed profile per
         # author key, kept in memory and on disk under <data_dir>/tips/.
@@ -622,29 +749,19 @@ class VolunteerNode:
 
     def _open(self, url: str, data: bytes | None = None,
               headers: dict[str, str] | None = None,
-              method: str | None = None, timeout: int = 10):
-        """Open a URL, verifying TLS for https peers.
+              method: str | None = None, timeout: float = 10,
+              deadline: float | None = None):
+        """One peer request, under transport.py's rules.
 
-        Plain-http peers work exactly as before. For https peers the
-        certificate is verified against the system trust store, or
-        against ``tls_cafile`` when set — a self-signed peer that is
-        not trusted is unreachable, by design, rather than silently
-        downgraded.
-
-        A ``.onion`` peer is reached only through the configured Tor
-        SOCKS5 proxy; without one it raises URLError, so a .onion
-        name never leaks to a clearnet DNS resolver. See docs/TOR.md.
+        Verified TLS, ``.onion`` only through the configured Tor
+        proxy (fail-closed, trailing dot included), redirects never
+        followed (a peer cannot point this node at a LAN service),
+        no environment proxy, and ``timeout`` a total deadline for
+        the whole request, capped by the round's ``deadline``.
         """
-        if is_onion_host(urlparse(url).hostname):
-            return open_onion_url(url, proxy=self.tor_proxy,
-                                  cafile=self.tls_cafile,
-                                  timeout=timeout, data=data,
-                                  headers=headers, method=method)
-        kwargs: dict = {"timeout": timeout}
-        if url.startswith("https://"):
-            kwargs["context"] = load_client_context(self.tls_cafile)
-        req = Request(url, data=data, headers=headers or {}, method=method)
-        return urlopen(req, **kwargs)
+        return open_peer(url, data=data, headers=headers, method=method,
+                         timeout=timeout, cafile=self.tls_cafile,
+                         tor_proxy=self.tor_proxy, deadline=deadline)
 
     # -- publishing & reading ----------------------------------------------
     def publish(self, post: Post) -> bool:
@@ -1711,7 +1828,10 @@ class VolunteerNode:
         scheme = "https" if self.tls_enabled else "http"
         return f"{scheme}://127.0.0.1:{self.port}"
 
-    def sync_with_peer(self, peer_url: str) -> int:
+    def sync_with_peer(self, peer_url: str, *,
+                       request_timeout: float = 10,
+                       deadline: float | None = None,
+                       should_continue=None, admit=None) -> int:
         """Pull every post the peer has that we lack. Returns new posts.
 
         ``ws://`` / ``wss://`` peers sync over a single WebSocket
@@ -1727,15 +1847,46 @@ class VolunteerNode:
         cannot stall the round. Every response body is read with a
         byte bound. At most MAX_SYNC_ITEMS per category move per
         round; the next round continues.
+
+        The round is cancellable and hard-bounded in time, because
+        "switch the network off" must mean it: ``should_continue``
+        is checked before every request and every category,
+        ``admit`` (when given) wraps each store so the caller can
+        make "still on?" and the store one atomic step — nothing
+        lands after the switch went off, however slow the peer —
+        every request carries a total deadline, and the whole pull
+        ends by ``deadline`` (a ``time.monotonic()`` instant;
+        SYNC_PEER_DEADLINE_SECONDS from now by default).
         """
+        if deadline is None:
+            deadline = time.monotonic() + SYNC_PEER_DEADLINE_SECONDS
+
+        def going() -> bool:
+            return (time.monotonic() < deadline
+                    and (should_continue is None or should_continue()))
+
+        def store(publish):
+            if admit is not None:
+                return admit(publish)
+            return publish() if going() else None
+
         scheme = urlparse(peer_url).scheme.lower()
         if scheme in ("ws", "wss"):
-            return self.sync_with_peer_ws(peer_url)
-        if scheme not in ("http", "https"):
+            # The desktop app speaks http(s) only; a volunteer node's
+            # WebSocket session keeps its own per-message timeouts
+            # and is at least never started past the deadline or
+            # after a cancellation.
+            return self.sync_with_peer_ws(peer_url) if going() else 0
+        if scheme not in ("http", "https") or not going():
             return 0
         peer = peer_url.rstrip("/")
+
+        def fetch(path: str):
+            return self._open(f"{peer}{path}", timeout=request_timeout,
+                              deadline=deadline)
+
         try:
-            with self._open(f"{peer}/posts", timeout=10) as resp:
+            with fetch("/posts") as resp:
                 listing = _json_object(
                     _read_limited(resp, MAX_LISTING_BYTES).decode("utf-8"))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
@@ -1748,7 +1899,7 @@ class VolunteerNode:
             MAX_LISTING_BYTES // 64)
         fetched = 0
         for cid in cids:
-            if fetched >= MAX_SYNC_ITEMS:
+            if fetched >= MAX_SYNC_ITEMS or not going():
                 break
             if self.store.has(cid) or self.store.refuses(cid):
                 # Deleted or pruned here: do not even download it.
@@ -1757,7 +1908,7 @@ class VolunteerNode:
                 continue
             fetched += 1
             try:
-                with self._open(f"{peer}/post/{cid}", timeout=10) as resp:
+                with fetch(f"/post/{cid}") as resp:
                     post = Post.from_json(
                         _read_limited(resp, MAX_POST_JSON_BYTES)
                         .decode("utf-8"))
@@ -1768,15 +1919,17 @@ class VolunteerNode:
                 continue  # served a different post than asked for
             # Same admission door as direct publication: gossip is
             # how spam amplifies, so quota applies here too.
-            if self.publish_status(post) == "new":
+            if store(lambda: self.publish_status(post)) == "new":
                 new += 1
+        if not going():
+            return new
         # Tip profiles replicate the same way (v0.4, see docs/TIPS.md):
         # list the authors with a profile, fetch each profile, keep it
         # only if it verifies and is newer than ours. A failure here
         # syncs no tips, and never affects the post count returned.
         # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
-            with self._open(f"{peer}/tips", timeout=10) as resp:
+            with fetch("/tips") as resp:
                 tip_listing = _json_object(
                     _read_limited(resp, MAX_LISTING_BYTES)
                     .decode("utf-8")) or {}
@@ -1784,9 +1937,10 @@ class VolunteerNode:
                 _str_list(tip_listing.get("authors")), is_author_hex,
                 MAX_SYNC_ITEMS)
             for author in authors:
+                if not going():
+                    break
                 try:
-                    with self._open(f"{peer}/author/{author}/tips",
-                                    timeout=10) as resp:
+                    with fetch(f"/author/{author}/tips") as resp:
                         profile = TipProfile.from_json(
                             _read_limited(resp, MAX_TIPS_JSON_BYTES)
                             .decode("utf-8"))
@@ -1794,9 +1948,11 @@ class VolunteerNode:
                         json.JSONDecodeError):
                     continue
                 if profile.author == author:
-                    self.publish_tips(profile)
+                    store(lambda: self.publish_tips(profile))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
+        if not going():
+            return new
         # Encrypted envelopes replicate the same way (v0.4, see
         # docs/ENCRYPTED_POSTS.md): list the CIDs, fetch each
         # envelope, keep it only if it verifies. A failure here
@@ -1805,7 +1961,7 @@ class VolunteerNode:
         # envelope too large for one WebSocket message — see
         # _encrypted_ws_payload.)
         try:
-            with self._open(f"{peer}/encrypted", timeout=10) as resp:
+            with fetch("/encrypted") as resp:
                 enc_listing = _json_object(
                     _read_limited(resp, MAX_LISTING_BYTES)
                     .decode("utf-8")) or {}
@@ -1814,7 +1970,7 @@ class VolunteerNode:
                 is_valid_encrypted_cid, MAX_LISTING_BYTES // 64)
             fetched = 0
             for cid in enc_cids:
-                if fetched >= MAX_SYNC_ITEMS:
+                if fetched >= MAX_SYNC_ITEMS or not going():
                     break
                 if self.get_encrypted(cid) is not None \
                         or self.store.refuses(cid):
@@ -1823,8 +1979,7 @@ class VolunteerNode:
                     continue
                 fetched += 1
                 try:
-                    with self._open(f"{peer}/encrypted/{cid}",
-                                    timeout=10) as resp:
+                    with fetch(f"/encrypted/{cid}") as resp:
                         envelope = EncryptedPost.from_json(
                             _read_limited(resp, MAX_ENVELOPE_JSON_BYTES)
                             .decode("utf-8"))
@@ -1832,9 +1987,11 @@ class VolunteerNode:
                         json.JSONDecodeError):
                     continue
                 if envelope.cid == cid:
-                    self.publish_encrypted(envelope)
+                    store(lambda: self.publish_encrypted(envelope))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
+        if not going():
+            return new
         # Revocation statements replicate the same way (see
         # docs/REVOCATION.md): list the authors with a statement,
         # fetch each author's statements, keep them only if they
@@ -1844,7 +2001,7 @@ class VolunteerNode:
         # statements, and never affects the post count returned.
         # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
-            with self._open(f"{peer}/revocations", timeout=10) as resp:
+            with fetch("/revocations") as resp:
                 rev_listing = _json_object(
                     _read_limited(resp, MAX_LISTING_BYTES)
                     .decode("utf-8")) or {}
@@ -1852,10 +2009,10 @@ class VolunteerNode:
                 _str_list(rev_listing.get("authors")), is_author_hex,
                 MAX_SYNC_ITEMS)
             for author in authors:
+                if not going():
+                    break
                 try:
-                    with self._open(
-                            f"{peer}/author/{author}/revocation",
-                            timeout=10) as resp:
+                    with fetch(f"/author/{author}/revocation") as resp:
                         payload = _json_object(
                             _read_limited(resp, MAX_REVOCATION_JSON_BYTES)
                             .decode("utf-8")) or {}
@@ -1875,16 +2032,19 @@ class VolunteerNode:
                         statements.append(statement)
                 for statement in sorted(
                         statements, key=lambda st: (st.seq, st.rid)):
-                    self.publish_revocation(statement)
+                    store(lambda st=statement:
+                          self.publish_revocation(st))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
+        if not going():
+            return new
         # Retract tombstones replicate the same way (spec v1 freeze):
         # list retracted CIDs, fetch each tombstone, keep it only if
         # it verifies and names that CID. Applied after posts, so a
         # post fetched this round is still tombstoned this round.
         # (WebSocket gossip carries them too — see _ws_sync_exchange.)
         try:
-            with self._open(f"{peer}/retracts", timeout=10) as resp:
+            with fetch("/retracts") as resp:
                 ret_listing = _json_object(
                     _read_limited(resp, MAX_LISTING_BYTES)
                     .decode("utf-8")) or {}
@@ -1892,11 +2052,12 @@ class VolunteerNode:
                 _str_list(ret_listing.get("cids")), is_retractable_cid,
                 MAX_SYNC_ITEMS)
             for cid in ret_cids:
+                if not going():
+                    break
                 if self.get_retract(cid) is not None:
                     continue
                 try:
-                    with self._open(f"{peer}/retract/{cid}",
-                                    timeout=10) as resp:
+                    with fetch(f"/retract/{cid}") as resp:
                         statement = RetractStatement.from_json(
                             _read_limited(resp, MAX_RETRACT_JSON_BYTES)
                             .decode("utf-8"))
@@ -1904,7 +2065,7 @@ class VolunteerNode:
                         TypeError, json.JSONDecodeError):
                     continue
                 if statement.cid == cid:
-                    self.publish_retract(statement)
+                    store(lambda: self.publish_retract(statement))
         except (URLError, OSError, ValueError, json.JSONDecodeError):
             pass
         return new
@@ -2344,10 +2505,22 @@ class VolunteerNode:
             return status
 
     def gossip(self) -> dict[str, int]:
-        """One sync round with every known peer. Returns {peer: new_posts}."""
+        """One sync round with every known peer. Returns {peer: new_posts}.
+
+        One deadline for the whole round: per-peer bounds alone let
+        a hundred slow peers hold an unauthenticated ``POST /sync``
+        for hours. Peers past the deadline sync nothing this round;
+        the next round reaches them.
+        """
         with self._state_lock:
             peers = list(self.peers)
-        return {peer: self.sync_with_peer(peer) for peer in peers}
+        deadline = time.monotonic() + GOSSIP_DEADLINE_SECONDS
+        return {peer: self.sync_with_peer(
+                    peer, deadline=min(
+                        deadline,
+                        time.monotonic()
+                        + SYNC_PEER_DEADLINE_SECONDS))
+                for peer in peers}
 
     # -- WebSocket gossip (server side) -------------------------------------
     def _handle_gossip_ws(self, ws: WebSocketConnection) -> None:
@@ -2613,6 +2786,59 @@ class VolunteerNode:
             def log_message(self, *args):  # no access logs, by design
                 pass
 
+            def send_error(self, *args, **kwargs):
+                # 501 for an unknown method, a bad request line: the
+                # body (if any) was never read, so this connection
+                # must not be parsed further (request smuggling).
+                self.close_connection = True
+                super().send_error(*args, **kwargs)
+
+            def _refuse(self, payload: dict, status: int) -> None:
+                """A refusal issued before the body was read.
+
+                The connection always closes: unread body bytes left
+                on a kept-alive connection are parsed as the next
+                request, which is exactly how a cross-origin page
+                forged local requests in the 2026-12-17 review.
+                """
+                self.close_connection = True
+                self._send_json(payload, status=status)
+
+            def _guard(self, *, body_allowed: bool) -> bool:
+                """Embedded-mode secret + one plain framing, or refuse.
+
+                With an internal token (the desktop app's node) the
+                request must carry it and name this loopback socket
+                in Host; without one this is a public volunteer node
+                and only the framing rules apply. A body on a method
+                that reads none, chunked encoding, or a duplicated /
+                broken Content-Length is refused with the connection
+                closed — there is no safe request boundary to resume
+                from.
+                """
+                if node.internal_token is not None:
+                    given = self.headers.get(INTERNAL_TOKEN_HEADER) or ""
+                    host = (self.headers.get("Host") or "").strip().lower()
+                    try:
+                        parsed = urlparse(f"//{host}")
+                        name, port = parsed.hostname, parsed.port
+                    except ValueError:
+                        name, port = None, None
+                    if not (secrets.compare_digest(
+                                given, node.internal_token)
+                            and canonical_peer_host(name or "")
+                            in ("127.0.0.1", "localhost", "::1")
+                            and port == self.server.server_address[1]):
+                        self._refuse({"error": "forbidden"}, 403)
+                        return False
+                length = declared_body_length(self.headers)
+                if length is None or (length and not body_allowed):
+                    self._refuse({"error": "invalid request framing"},
+                                 400)
+                    return False
+                self._declared_length = length
+                return True
+
             def _send_cors_headers(self) -> None:
                 # The reader is a static page that may be served from
                 # any origin, so the public API answers CORS for every
@@ -2623,14 +2849,22 @@ class VolunteerNode:
                 # everything readable is public by design. Never add
                 # Access-Control-Allow-Credentials: there is no
                 # credential to allow, and sending it would invite
-                # browsers to attach some future one.
-                self.send_header("Access-Control-Allow-Origin", "*")
+                # browsers to attach some future one. The embedded
+                # desktop node is the opposite case — private, with
+                # a secret — and gets no CORS grant at all.
+                if node.internal_token is None:
+                    self.send_header("Access-Control-Allow-Origin", "*")
 
             def do_OPTIONS(self):  # noqa: N802 - http.server naming
                 # CORS preflight: a browser reader publishing with
                 # Content-Type: application/json asks permission first.
                 # Answer for any path — the real request still gets
                 # its own 404/400 if the endpoint or body is wrong.
+                if not self._guard(body_allowed=False):
+                    return
+                if node.internal_token is not None:
+                    self._refuse({"error": "forbidden"}, 403)
+                    return
                 try:
                     self.send_response(204)
                     self._send_cors_headers()
@@ -2652,6 +2886,8 @@ class VolunteerNode:
                     self._send_cors_headers()
                     self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(data)))
+                    if self.close_connection:
+                        self.send_header("Connection", "close")
                     self.end_headers()
                     self.wfile.write(data)
                 except (BrokenPipeError, ConnectionResetError):
@@ -2765,6 +3001,8 @@ class VolunteerNode:
                 # docs/PUBLICATIONS.md): /author/<hex>, /page/<cid>,
                 # /author/<hex>/feed.xml (RSS) and /atom.xml (Atom).
                 # Query strings are ignored — the path is the address.
+                if not self._guard(body_allowed=False):
+                    return
                 path = urlparse(self.path).path
                 if path.startswith("/author/"):
                     rest = path[len("/author/"):]
@@ -2909,7 +3147,7 @@ class VolunteerNode:
                         "revocations": True,
                         "encrypted_posts": True,
                         "status_page": True,
-                        "version": "cypherstack/0.1",
+                        "version": f"cypherstack/{__version__}",
                     }
                     if node.onion_address is not None:
                         info["onion_address"] = node.onion_address
@@ -2950,37 +3188,31 @@ class VolunteerNode:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
             def _read_body(self, max_bytes: int) -> bytes | None:
-                """Request body, or None (error already sent).
+                """Request body, or None (error already sent, closed).
 
                 The declared length is capped *before* reading (F1):
                 a 1 GB Content-Length is refused with 413 without
-                buffering or waiting for the body. A negative or
-                non-numeric length is a 400, never a read-until-EOF.
+                buffering or waiting for the body — and the
+                connection closes, so the unread bytes can never be
+                parsed as the next request. Framing itself was
+                already settled by _guard.
                 """
-                try:
-                    length = int(self.headers.get("Content-Length", 0))
-                except (TypeError, ValueError):
-                    length = -1
-                if length < 0:
-                    self._send_json({"error": "invalid Content-Length"},
-                                    status=400)
-                    self.close_connection = True
-                    return None
+                length = self._declared_length
                 if length > max_bytes:
-                    self._send_json({"error": "body too large"}, status=413)
-                    self.close_connection = True
+                    self._refuse({"error": "body too large"}, 413)
                     return None
-                return self.rfile.read(length)
+                return self.rfile.read(length) if length else b""
 
             def _ingress_gate(self) -> bool:
                 """Rate-limit direct ingress; False means 429 was sent."""
                 if node._allow_ingress():
                     return True
-                self._send_json({"error": "rate limited"}, status=429)
-                self.close_connection = True
+                self._refuse({"error": "rate limited"}, 429)
                 return False
 
             def do_POST(self):  # noqa: N802 - http.server naming
+                if not self._guard(body_allowed=True):
+                    return
                 path = urlparse(self.path).path
                 if path == "/post":
                     if not self._ingress_gate():
@@ -3102,7 +3334,11 @@ class VolunteerNode:
                     # Unauthenticated by design (anyone may ask a node
                     # to gossip), but single-flight with a cooldown:
                     # it cannot be used to make the node dial its
-                    # whole peer list in a tight loop (F1).
+                    # whole peer list in a tight loop (F1). The body
+                    # is consumed first (bounded): left unread, it
+                    # would be parsed as the next request.
+                    if self._read_body(MAX_SYNC_TRIGGER_BYTES) is None:
+                        return
                     with node._sync_trigger_lock:
                         now = time.monotonic()
                         if now - node._last_sync_trigger < \
@@ -3114,7 +3350,7 @@ class VolunteerNode:
                     results = node.gossip()
                     self._send_json({"synced": results})
                 else:
-                    self._send_json({"error": "unknown endpoint"}, status=404)
+                    self._refuse({"error": "unknown endpoint"}, 404)
 
         self._bind_host = host
         self._server = _BoundedThreadingHTTPServer((host, self.port), Handler)
@@ -3162,6 +3398,7 @@ def _remote_request(node_url: str, path: str, *,
                     tor_proxy: str | None = None,
                     data: bytes | None = None,
                     max_bytes: int = MAX_LISTING_BYTES,
+                    deadline: float | None = None,
                     ) -> tuple[int, bytes] | None:
     """One request to a remote node; ``(status, body)`` or None.
 
@@ -3169,7 +3406,10 @@ def _remote_request(node_url: str, path: str, *,
     ``https://`` node's certificate is verified (system trust
     store, or ``cafile`` for a self-signed peer), and a ``.onion``
     node needs ``tor_proxy`` or the request fails closed — a
-    .onion name is never resolved on the clearnet. None means no
+    .onion name is never resolved on the clearnet, a redirect is
+    an answer and never an instruction to dial somewhere else, the
+    environment proxy gets no vote, and ``timeout`` bounds the
+    whole request (transport.py). None means no
     usable answer (unreachable, untrusted certificate, missing Tor
     proxy); an HTTP error status is returned, not raised, with at
     most ``max_bytes`` of body read.
@@ -3178,18 +3418,10 @@ def _remote_request(node_url: str, path: str, *,
     headers = {"Content-Type": "application/json"} if data else {}
     method = "POST" if data is not None else "GET"
     try:
-        if is_onion_url(node_url):
-            proxy = parse_proxy(tor_proxy) if tor_proxy else None
-            with open_onion_url(
-                    url, proxy=proxy, cafile=cafile, timeout=timeout,
-                    data=data, headers=headers,
-                    method=method) as resp:
-                return resp.status, resp.read(max_bytes)
-        kwargs: dict = {"timeout": timeout}
-        if node_url.startswith("https://"):
-            kwargs["context"] = load_client_context(cafile)
-        req = Request(url, data=data, headers=headers, method=method)
-        with urlopen(req, **kwargs) as resp:
+        proxy = parse_proxy(tor_proxy) if tor_proxy else None
+        with open_peer(url, data=data, headers=headers, method=method,
+                       timeout=timeout, cafile=cafile, tor_proxy=proxy,
+                       deadline=deadline) as resp:
             return resp.status, resp.read(max_bytes)
     except URLError as error:
         # An HTTP error status is an answer (e.g. the 400 a forged
@@ -3207,9 +3439,10 @@ def _remote_request(node_url: str, path: str, *,
 
 def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
                        read_back_path: str, max_bytes: int,
-                       matches, *, timeout: int,
+                       matches, *, timeout: float,
                        cafile: str | Path | None,
-                       tor_proxy: str | None) -> bool:
+                       tor_proxy: str | None,
+                       deadline: float | None = None) -> bool:
     """POST a document, then confirm by reading it back.
 
     The POST answer cannot be trusted in either direction, for
@@ -3238,16 +3471,17 @@ def _publish_confirmed(node_url: str, post_path: str, payload: bytes,
     """
     _remote_request(node_url, post_path, timeout=timeout,
                     cafile=cafile, tor_proxy=tor_proxy,
-                    data=payload)
+                    data=payload, deadline=deadline)
     back = _remote_request(node_url, read_back_path, timeout=timeout,
                            cafile=cafile, tor_proxy=tor_proxy,
-                           max_bytes=max_bytes)
+                           max_bytes=max_bytes, deadline=deadline)
     return back is not None and back[0] == 200 and matches(back[1])
 
 
 def publish_post(node_url: str, post: Post, timeout: int = 10,
                  cafile: str | Path | None = None,
-                 tor_proxy: str | None = None) -> bool:
+                 tor_proxy: str | None = None,
+                 deadline: float | None = None) -> bool:
     """Publish a post to a remote node over HTTP(S).
 
     Returns True only when the node afterwards serves the exact
@@ -3287,13 +3521,15 @@ def publish_post(node_url: str, post: Post, timeout: int = 10,
     return _publish_confirmed(
         node_url, "/post", post.to_json().encode("utf-8"),
         f"/post/{post.cid}", MAX_POST_JSON_BYTES, matches,
-        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy,
+        deadline=deadline)
 
 
 def publish_encrypted_post(node_url: str, post: EncryptedPost,
                            timeout: int = 10,
                            cafile: str | Path | None = None,
-                           tor_proxy: str | None = None) -> bool:
+                           tor_proxy: str | None = None,
+                           deadline: float | None = None) -> bool:
     """Publish an encrypted envelope to a remote node over HTTP(S).
 
     Same transport rules as :func:`publish_post`: ``https://``
@@ -3324,12 +3560,14 @@ def publish_encrypted_post(node_url: str, post: EncryptedPost,
     return _publish_confirmed(
         node_url, "/encrypted-post", post.to_json().encode("utf-8"),
         f"/encrypted/{post.cid}", MAX_ENVELOPE_JSON_BYTES, matches,
-        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy,
+        deadline=deadline)
 
 
 def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
                  cafile: str | Path | None = None,
-                 tor_proxy: str | None = None) -> bool:
+                 tor_proxy: str | None = None,
+                 deadline: float | None = None) -> bool:
     """Publish a tip profile to a remote node over HTTP(S).
 
     Same transport rules as :func:`publish_post`: ``https://``
@@ -3365,14 +3603,15 @@ def publish_tips(node_url: str, profile: TipProfile, timeout: int = 10,
         node_url, "/tips", profile.to_json().encode("utf-8"),
         f"/author/{profile.author}/tips", MAX_TIPS_JSON_BYTES,
         matches, timeout=timeout, cafile=cafile,
-        tor_proxy=tor_proxy)
+        tor_proxy=tor_proxy, deadline=deadline)
 
 
 def publish_revocation_statement(node_url: str,
                                  statement: RevocationStatement,
                                  timeout: int = 10,
                                  cafile: str | Path | None = None,
-                                 tor_proxy: str | None = None) -> bool:
+                                 tor_proxy: str | None = None,
+                                 deadline: float | None = None) -> bool:
     """Publish a revocation statement to a remote node over HTTP(S).
 
     Same transport rules as :func:`publish_post`: ``https://``
@@ -3421,14 +3660,16 @@ def publish_revocation_statement(node_url: str,
         statement.to_json().encode("utf-8"),
         f"/author/{statement.author}/revocation",
         4 * MAX_REVOCATION_JSON_BYTES, matches,
-        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy)
+        timeout=timeout, cafile=cafile, tor_proxy=tor_proxy,
+        deadline=deadline)
 
 
 def publish_retract_statement(node_url: str,
                               statement: RetractStatement,
                               timeout: int = 10,
                               cafile: str | Path | None = None,
-                              tor_proxy: str | None = None) -> bool:
+                              tor_proxy: str | None = None,
+                              deadline: float | None = None) -> bool:
     """Publish a retract tombstone to a remote node over HTTP(S).
 
     Same transport rules as :func:`publish_post`: ``https://``
@@ -3479,4 +3720,4 @@ def publish_retract_statement(node_url: str,
         statement.to_json().encode("utf-8"),
         f"/retract/{statement.cid}", MAX_RETRACT_JSON_BYTES,
         matches, timeout=timeout, cafile=cafile,
-        tor_proxy=tor_proxy)
+        tor_proxy=tor_proxy, deadline=deadline)
