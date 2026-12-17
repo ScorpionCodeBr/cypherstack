@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CypherStack — publish under a pseudonym, with no company in the middle</title>
+<meta name="description" content="Write and read under a pseudonym, with no account and no company in the middle. Volunteer nodes store and replicate posts. Open source, limits stated plainly.">
+<link rel="stylesheet" href="../style.css">
+<link rel="icon" href="../logo.jpg">
+</head>
+<body>
+<header><nav class="wrap" aria-label="Main navigation">
+<a class="brand" href="./">Cypher<span>Stack</span></a>
+<a href="#how">How it works</a><a href="#today">What exists today</a>
+<a href="#limits">Limits</a><a href="#download">Download</a>
+<a href="../" lang="pt-BR">Português</a>
+</nav></header>
+<main>
+<div class="hero"><div class="wrap hero-grid">
+<div>
+<p class="eyebrow">Free publishing · open source</p>
+<h1>Publish under a pseudonym. <em>Ask no permission.</em></h1>
+<p class="lede">CypherStack lets you write and read <strong>with no account, no company in the middle, and no central delete button</strong>. You sign posts on your own computer; volunteer nodes can store and replicate copies.</p>
+<div class="actions"><a class="btn btn-primary" href="#download">Download for Windows</a>
+<a class="btn btn-ghost" href="#how">See how it works</a></div>
+<p class="hero-note">Version 0.2.0 · Windows 11 · nothing to pre-install · networking off by default</p>
+</div>
+<img class="logo" src="../logo.jpg" width="720" height="576" alt="CypherStack logo: a dark chrome scorpion before a circular emblem, with pink and cyan accents">
+</div></div>
+<div class="tagline"><div class="wrap"><p>“Ideas are not crimes. Anonymity is a shield, not a mask.”</p></div></div>
+
+<section id="how"><div class="wrap">
+<h2>How it works, in three steps</h2>
+<p class="intro">No sign-up, email, or phone number. Your identity here is a key you hold — not a profile kept by someone else.</p>
+<div class="steps">
+<article class="step"><span class="num" aria-hidden="true">1</span><h3>Create your pseudonym in one click</h3><p>The app generates your key on your computer. Keep the recovery key safe: it is the only proof the pseudonym is yours.</p></article>
+<article class="step"><span class="num" aria-hidden="true">2</span><h3>Write and sign on your computer</h3><p>Every post is signed with your key. Anyone can check it came from that pseudonym and was not altered on the way.</p></article>
+<article class="step"><span class="num" aria-hidden="true">3</span><h3>Volunteer nodes store and replicate</h3><p>If you choose, connect to a node by pasting its address. Connected nodes exchange copies of signed posts, with no central server in charge.</p></article>
+</div></div></section>
+
+<section id="today"><div class="wrap">
+<h2>What exists today, really</h2>
+<p class="intro">This is already in the app and the public code — not a list of promises. The project has <strong>603 tests</strong> and is open source under the MIT license.</p>
+<div class="cards">
+<article class="card"><h3>Write, read, follow, search</h3><p>Publish posts, follow pseudonyms, and search what your app already holds. Your filters shape your reading, never anyone else's.</p></article>
+<article class="card"><h3>Locked posts</h3><p>An author can lock a post body with a key and share it through their own channel. A node storing the copy never receives that key.</p></article>
+<article class="card"><h3>Direct tips</h3><p>Authors can publish signed payment addresses and readers can tip them directly, with no CypherStack intermediary taking a cut.</p></article>
+<article class="card"><h3>Offline reading</h3><p>What has reached your computer stays readable without internet. Writing does not depend on a service being up.</p></article>
+<article class="card"><h3>Networking only if you choose</h3><p>Node-to-node networking is opt-in and <strong>off by default</strong>. You connect by pasting a node's address.</p></article>
+<article class="card"><h3>Open source, MIT</h3><p>Read it, copy it, improve it, run your own version. There is no account to cancel and no owner who can lock the app later.</p></article>
+</div></div></section>
+
+<section id="limits" class="limits"><div class="wrap">
+<h2>The limits, in plain sight</h2>
+<p class="intro">A program about freedom should not begin by hiding what it cannot do yet.</p>
+<ul class="limit-list">
+<li><strong>There is no live volunteer network yet.</strong>The app works on your computer and between nodes people connect to each other. We will not invent users, nodes, or adoption.</li>
+<li><strong>A direct connection shows your IP.</strong>A pseudonym protects your name, not automatically your connection. Network anonymity depends on Tor or a VPN.</li>
+<li><strong>With no copy, a post disappears.</strong>There is no central delete button, but no magic either: if no node keeps a post, it stops being available.</li>
+<li><strong>Paid subscriptions are a design.</strong>Locked posts and direct tips exist; recurring paid subscriptions are not a finished product.</li>
+<li><strong>Lose the key, lose the pseudonym.</strong>There is no password reset, because no company holds your account.</li>
+<li><strong>It is young software.</strong>603 tests help, but they do not replace time in use or an independent security review. Keep copies of what you cannot lose.</li>
+</ul></div></section>
+
+<section id="download"><div class="wrap"><div class="download-box">
+<p class="version">Version 0.2.0</p><h2>Download CypherStack</h2>
+<p class="intro" style="margin-bottom:30px">A Windows 11 installer. You do not need to install anything else first, create an account, or open a terminal to begin.</p>
+<div class="actions"><!-- Integration: provide ../download/CypherStack-Setup-0.2.0.exe and replace __INSTALLER_SHA256__ and __INSTALLER_BYTES__. -->
+<a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.0.exe" download>Download for Windows · 0.2.0</a></div>
+<div class="meta">
+<div><strong>Requirements</strong>Windows 11. Nothing pre-installed.</div>
+<div><strong>Installer size</strong><code>__INSTALLER_BYTES__</code> bytes</div>
+<div><strong>Networking</strong>Off by default. Connect when you choose.</div>
+</div>
+<p><strong>Installer fingerprint (SHA-256):</strong><br><code>__INSTALLER_SHA256__</code></p>
+<div class="notice"><p><strong>A blue Windows warning may appear. That is expected.</strong></p>
+<p>The installer has no commercial digital signature yet, so SmartScreen may say “Windows protected your PC.” That alone does not prove the file is dangerous; it means Windows does not know this new program yet. If you downloaded it here, check the SHA-256 above and, if you want to continue, choose <strong>“More info”</strong> and then <strong>“Run anyway.”</strong> If the fingerprint does not match, do not run it.</p></div>
+<!-- Integration: provide ../download/cypherstack.pyz or remove this paragraph before publishing. -->
+<p class="alt">Prefer a single file and already have Python? Download <a href="../download/cypherstack.pyz" download>cypherstack.pyz</a>. For most people, the Windows installer is the simple path.</p>
+</div></div></section>
+
+<section id="help"><div class="wrap help">
+<div><h2>Want to help this exist?</h2>
+<p>A volunteer network is not born from an announcement. It comes from people running nodes, reading code, reporting flaws, and writing the first posts — with no promise of money and no owner.</p>
+<p><a class="btn btn-ghost" href="https://github.com/ScorpionCodeBr/cypherstack">See the code on GitHub</a></p></div>
+<ul><li><strong>Run a volunteer node</strong> and share its address with people you want to connect to.</li>
+<li><strong>Open an issue</strong> when something breaks, confuses, or overclaims.</li>
+<li><strong>Review the security and the writing</strong> — evidence beats praise.</li>
+<li><strong>Write.</strong> A publishing program becomes a place when someone publishes.</li></ul>
+</div></section>
+</main>
+<footer><div class="wrap">
+<p>CypherStack · open source under the MIT license · no account, no trackers, and no external fonts on this page.</p>
+<p><a href="https://github.com/ScorpionCodeBr/cypherstack">GitHub</a> · <a href="#limits">Limits</a> · <a href="../" lang="pt-BR">Português</a></p>
+</div></footer>
+</body>
+</html>
