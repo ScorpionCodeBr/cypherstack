@@ -25,10 +25,10 @@
 <h1>Publique com pseudônimo. <em>Sem pedir licença.</em></h1>
 <p class="lede">O CypherStack é um programa para você escrever e ler <strong>sem conta, sem empresa no meio e sem um botão central de apagar</strong>. Você assina os seus textos no seu computador; nós voluntários podem guardar e replicar cópias.</p>
 <div class="actions">
-<a class="btn btn-primary" href="#baixar">Baixar para Windows</a>
+<a class="btn btn-primary" href="download/CypherStack-Setup-0.2.0.exe" download>Baixar grátis para Windows · cerca de 11 MB</a>
 <a class="btn btn-ghost" href="#como-funciona">Ver como funciona</a>
 </div>
-<p class="hero-note">Versão 0.2.0 · Windows 11 · nada precisa estar pré-instalado · rede desligada por padrão</p>
+<p class="hero-note">Grátis, sem conta e sem anúncio · versão 0.2.0 · feito para Windows 11 · nada pré-instalado · rede desligada por padrão. <a href="#baixar">Como conferir o arquivo antes de executar</a></p>
 </div>
 <img class="logo" src="logo.jpg" width="720" height="576" alt="Logotipo do CypherStack: um escorpião escuro de cromo diante de um emblema circular, com acentos rosa e ciano">
 </div></div>
@@ -54,13 +54,29 @@
 </div>
 </div></section>
 
+<section id="programa"><div class="wrap">
+<h2>O programa, como ele é</h2>
+<p class="intro">Uma tela real de leitura, sem maquiagem: é isto que abre no seu computador.</p>
+<img class="shot" src="programa.jpg" width="1024" height="720" loading="lazy" alt="Tela real do CypherStack lendo um texto, com o menu Ler, Seguindo, Busca, Escrever, Rede e Identidade">
+</div></section>
+
+<section id="leitor"><div class="wrap">
+<h2>Como você encontra um leitor, hoje</h2>
+<p class="intro">Ainda não existe uma rede viva nem uma lista pública de nós — e não vamos inventar uma. O caminho real é este:</p>
+<ol class="bridge">
+<li>Uma pessoa (você, uma amiga, um grupo) roda um <strong>nó voluntário alcançável</strong> pela internet e compartilha o endereço. O <a href="https://github.com/ScorpionCodeBr/cypherstack/blob/main/docs/DECENTRALIZED_DB.md#6-volunteer-node-operator-guide">guia do nó</a> explica como, passo a passo.</li>
+<li>As duas colam esse mesmo endereço no programa, em <strong>Rede</strong>. É por esse nó que os textos de uma chegam à outra; programas instalados não se alcançam diretamente.</li>
+<li>Não conhece ninguém com um nó? Peça ou ofereça um nas <a href="https://github.com/ScorpionCodeBr/cypherstack/discussions">Discussões do projeto</a> — é lá que voluntários podem se encontrar, em público. Dentro do programa, em Rede, há também um convite pronto para copiar e mandar a uma pessoa.</li>
+</ol>
+</div></section>
+
 <section id="hoje"><div class="wrap">
 <h2>O que tem hoje, de verdade</h2>
 <p class="intro">Isto já está no programa e no código público — não é uma lista de promessas. O projeto passa por <strong>677 testes</strong> e o código é aberto, sob a licença MIT, para qualquer pessoa conferir.</p>
 <div class="cards">
 <article class="card"><h3>Escrever, ler, seguir e buscar</h3><p>Publique textos, siga pseudônimos, monte a sua leitura e busque no que o seu programa já guarda. Você decide o que quer ver; os seus filtros não mandam na leitura de ninguém.</p></article>
 <article class="card"><h3>Textos trancados</h3><p>Um autor pode trancar o corpo de um texto com uma chave e entregá-la pelo canal que ele próprio escolher. O nó que guarda a cópia não recebe essa chave.</p></article>
-<article class="card"><h3>Gorjetas diretas</h3><p>Autores podem publicar endereços de pagamento assinados e leitores podem contribuir diretamente, sem um intermediário do CypherStack ficando com uma parte.</p></article>
+<article class="card"><h3>Gorjetas diretas</h3><p>Só em criptomoeda — Pix e cartão dizem o seu nome, e aqui ninguém precisa saber quem você é. Autores publicam endereços assinados e leitores contribuem diretamente, sem intermediário ficando com uma parte.</p></article>
 <article class="card"><h3>Leitura offline</h3><p>O que já chegou ao seu computador continua legível sem internet. Escrever e guardar os seus textos também não depende de um serviço estar no ar.</p></article>
 <article class="card"><h3>Rede só se você quiser</h3><p>A ligação entre nós é opcional e vem <strong>desligada por padrão</strong>. Para conectar, você cola o endereço de um nó. Nada de entrar numa rede sem saber.</p></article>
 <article class="card"><h3>Código aberto, licença MIT</h3><p>Leia, copie, melhore e rode a sua própria versão. Não há conta para cancelar nem dono que possa trancar o programa depois.</p></article>
@@ -77,6 +93,7 @@
 <li><strong>Sem cópia, o texto some.</strong>Não há um botão central de apagar, mas também não há mágica: se nenhum nó guardar um texto — nem o seu computador —, ele deixa de estar disponível.</li>
 <li><strong>Assinatura paga ainda é desenho.</strong>Textos trancados e gorjetas diretas existem; assinaturas pagas recorrentes estão desenhadas no projeto, mas ainda não são um produto pronto.</li>
 <li><strong>Perdeu a chave, perdeu o pseudônimo.</strong>Não há “esqueci minha senha”, porque não há uma empresa com a sua conta. Sem a chave de recuperação, ninguém consegue provar que aquele pseudônimo é seu.</li>
+<li><strong>O pseudônimo ainda não é um nome de pena.</strong>Hoje ele é um código como anon-883200433010; o protocolo ainda não tem onde guardar um nome escolhido sem quebrar as assinaturas. Quando tiver, será anunciado — não fingido.</li>
 <li><strong>É um programa jovem.</strong>Os 677 testes ajudam, mas não substituem tempo de uso nem uma revisão de segurança independente. Guarde cópias dos textos que você não pode perder.</li>
 </ul>
 </div></section>
@@ -85,16 +102,26 @@
 <div class="download-box">
 <p class="version">Versão 0.2.0</p>
 <h2>Baixar o CypherStack</h2>
-<p class="intro" style="margin-bottom:30px">Um instalador em português para o Windows 11. Você não precisa instalar nenhum outro programa antes, criar conta ou abrir terminal para começar.</p>
+<p class="intro" style="margin-bottom:30px">Grátis. Um instalador em português, feito para o Windows 11 — no Windows 10 ele não foi testado por nós e não é prometido. Você não precisa instalar nenhum outro programa antes nem criar conta para começar.</p>
 <div class="actions">
 <a class="btn btn-primary" href="download/CypherStack-Setup-0.2.0.exe" download>Baixar para Windows · 0.2.0</a>
 </div>
 <div class="meta">
-<div><strong>Requisitos</strong>Windows 11. Nada pré-instalado.</div>
-<div><strong>Tamanho do instalador</strong><code>11133300</code> bytes</div>
+<div><strong>Requisitos</strong>Windows 11 (Windows 10 não testado). Nada pré-instalado.</div>
+<!-- RELEASE: ao republicar, troque MB, bytes e SHA-256 aqui e em en/index.html (marcadores data-release) -->
+<div><strong>Tamanho do instalador</strong><span data-release="installer-mb">cerca de 11 MB</span> (<code data-release="installer-bytes">11133300</code> bytes)</div>
 <div><strong>Rede</strong>Desligada por padrão. Você conecta quando quiser.</div>
 </div>
-<p><strong>Impressão digital do instalador (SHA-256):</strong><br><code>967d09c16b3e4bf16a94bed3e431ed21cb1fc70cb1d4222d3d0d56c7f2a9affc</code></p>
+<p><strong>Impressão digital do instalador (SHA-256):</strong><br><code data-release="installer-sha256">967d09c16b3e4bf16a94bed3e431ed21cb1fc70cb1d4222d3d0d56c7f2a9affc</code></p>
+<div class="notice">
+<p><strong>Como conferir o SHA-256 no Windows, passo a passo (2 minutos):</strong></p>
+<ol>
+<li>Baixe o instalador e abra a pasta <strong>Downloads</strong>.</li>
+<li>Clique com o botão direito num espaço vazio da pasta e escolha <strong>“Abrir no Terminal”</strong>.</li>
+<li>Cole este comando e aperte Enter:<br><code>certutil -hashfile CypherStack-Setup-0.2.0.exe SHA256</code></li>
+<li>O Windows mostra uma sequência de letras e números. Ela tem de ser <strong>exatamente</strong> a impressão digital acima (maiúsculas não importam). Se um caractere for diferente, apague o arquivo e não execute.</li>
+</ol>
+</div>
 <div class="notice">
 <p><strong>Um aviso azul do Windows pode aparecer. É esperado, e é melhor dizer isso aqui do que esconder.</strong></p>
 <p>O instalador ainda não tem assinatura digital comercial, então o SmartScreen pode mostrar “O Windows protegeu o seu PC”. Isso, sozinho, não prova que o arquivo seja perigoso — quer dizer que o Windows ainda não conhece este programa novo. Se você baixou desta página, confira o SHA-256 acima e, querendo continuar, clique em <strong>“Mais informações”</strong> e depois em <strong>“Executar assim mesmo”</strong>. Se a impressão digital não bater, não execute.</p>
