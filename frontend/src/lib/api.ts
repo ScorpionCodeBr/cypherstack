@@ -392,11 +392,28 @@ export class NodeClient {
   }
 }
 
-/** Default node URL: the Vite dev proxy when running `npm run dev`,
- *  otherwise a local node on the default port. */
+/**
+ * Default node URL.
+ *
+ * Served over http(s), the reader's node is its own origin: the
+ * installed app's embedded node serves the reader and the node
+ * API from the same place, so a common person never sees, types,
+ * or pastes an address to read and write. The one exception is
+ * the Vite dev server (:5173), which proxies `/node` to a local
+ * volunteer node. A static copy with no node at its origin simply
+ * gets no answer there and falls back to the local cache or the
+ * labelled examples, exactly as before. Opened from a file (no
+ * origin to speak of), a local node on the default port applies.
+ *
+ * An address a person explicitly chose in Advanced still wins
+ * over this default — see lib/nodeUrl.ts, unchanged.
+ */
 export function defaultNodeUrl(): string {
-  if (typeof window !== 'undefined' && window.location.port === '5173') {
-    return '/node'
+  if (typeof window !== 'undefined') {
+    const { protocol, port, origin } = window.location
+    if (protocol === 'http:' || protocol === 'https:') {
+      return port === '5173' ? '/node' : origin
+    }
   }
   return 'http://127.0.0.1:8777'
 }

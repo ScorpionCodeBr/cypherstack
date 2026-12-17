@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   MAX_BODY_BYTES,
   MAX_TAGS,
@@ -55,7 +55,12 @@ import {
   loadAuthorSet,
   saveAuthorSet,
 } from './lib/authorSets'
-import { loadNodeUrl, normalizeNodeUrl, saveNodeUrl } from './lib/nodeUrl'
+import {
+  NODE_URL_KEY,
+  loadNodeUrl,
+  normalizeNodeUrl,
+  saveNodeUrl,
+} from './lib/nodeUrl'
 import {
   MAX_CIPHERTEXT_BYTES,
   createEncryptedPost,
@@ -86,17 +91,59 @@ import {
   statementRetractsPost,
   type RetractStatement,
 } from './lib/retract'
+import {
+  loadLang,
+  makeTranslator,
+  saveLang,
+  type Lang,
+  type MessageKey,
+  type Translator,
+} from './lib/i18n'
+import {
+  fetchNetwork,
+  postNetwork,
+  type NetworkAction,
+  type NetworkStatus,
+} from './lib/network'
+import logoUrl from './assets/logo.png'
 
-type Tab = 'read' | 'write' | 'identity'
+type Tab =
+  | 'welcome'
+  | 'read'
+  | 'following'
+  | 'search'
+  | 'write'
+  | 'network'
+  | 'identity'
 
-function formatDate(ts: number): string {
-  return new Date(ts * 1000).toLocaleString(undefined, {
+/** Set once the welcome has been seen through, so the guided
+ *  first opening never ambushes a returning reader. */
+const WELCOMED_KEY = 'cypherstack.welcomed'
+
+function localeOf(lang: Lang): string {
+  return lang === 'pt' ? 'pt-BR' : 'en-US'
+}
+
+function formatDate(lang: Lang, ts: number): string {
+  return new Date(ts * 1000).toLocaleString(localeOf(lang), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   })
+}
+
+/** A feed excerpt: the text's own opening words as one flowing
+ *  paragraph — markdown marks and line shape stripped, cut at a
+ *  word, never a raw slice of the source. */
+function excerptOf(body: string): string {
+  const flat = body
+    .replace(/[#>*`_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (flat.length <= 190) return flat
+  return `${flat.slice(0, flat.lastIndexOf(' ', 190))}…`
 }
 
 function shortKey(hex: string): string {
@@ -223,8 +270,40 @@ async function learnedTipProfile(
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('read')
+  // Brazilian Portuguese by default; English only when chosen.
+  // Every visible word comes from lib/i18n.ts.
+  const [lang, setLang] = useState<Lang>(() => loadLang(localStorage))
+  const t = useMemo(() => makeTranslator(lang), [lang])
+  const changeLang = (next: Lang) => {
+    setLang(next)
+    saveLang(localStorage, next)
+  }
+  useEffect(() => {
+    document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en'
+  }, [lang])
   const [identity, setIdentity] = useState<Identity | null>(() => loadIdentity(localStorage))
+  // The guided first opening: only for someone with no identity
+  // who has never been through it. Reading without creating one
+  // is always offered, and everything works offline from here.
+  const [tab, setTab] = useState<Tab>(() => {
+    try {
+      return !identity && localStorage.getItem(WELCOMED_KEY) !== '1'
+        ? 'welcome'
+        : 'read'
+    } catch {
+      return identity ? 'read' : 'welcome'
+    }
+  })
+  const [welcomeDone, setWelcomeDone] = useState(false)
+  const [recoveryCopied, setRecoveryCopied] = useState(false)
+  const finishWelcome = (next: Tab) => {
+    try {
+      localStorage.setItem(WELCOMED_KEY, '1')
+    } catch {
+      // Blocked storage: the welcome simply returns next time.
+    }
+    setTab(next)
+  }
   // Start from the offline cache, so already-fetched posts are readable
   // immediately — even before the node answers, and even with no
   // connection at all. The node refresh replaces them when it can.
@@ -272,7 +351,8 @@ export default function App() {
   const [tipProfiles, setTipProfiles] = useState<Map<string, TipProfile>>(
     new Map(),
   )
-  const [nodeStatus, setNodeStatus] = useState<string>('connecting…')
+  const [nodeStatus, setNodeStatus] = useState<string | null>(null)
+  const [nodeOk, setNodeOk] = useState(false)
   // The chosen node address persists in this browser
   // (lib/nodeUrl.ts), so a reload does not silently reset a
   // reader pointed at a volunteer node back to the local
@@ -283,9 +363,45 @@ export default function App() {
   const [selected, setSelected] = useState<Post | null>(null)
   const [follows, setFollows] = useState<Set<string>>(() => loadAuthorSet(localStorage, FOLLOWS_KEY))
   const [blocked, setBlocked] = useState<Set<string>>(() => loadAuthorSet(localStorage, BLOCKED_KEY))
-  const [showFollowedOnly, setShowFollowedOnly] = useState(false)
+  // "Seguindo" is its own place now, not a hidden filter; the
+  // search words apply only on the search page.
+  const showFollowedOnly = tab === 'following'
   const [notice, setNotice] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const activeQuery = tab === 'search' ? query : ''
+  // The embedded app's network panel (lib/network.ts). Null until
+  // /app/network answers with a real status: a dev server, a
+  // remote node, or a static copy has no panel, and none is shown.
+  const [network, setNetwork] = useState<NetworkStatus | null>(null)
+  const [peerUrl, setPeerUrl] = useState('')
+  const [networkBusy, setNetworkBusy] = useState<NetworkAction | null>(null)
+  const [networkMessage, setNetworkMessage] = useState<{
+    kind: 'ok' | 'error'
+    text: string
+  } | null>(null)
+  const [nodeDraft, setNodeDraft] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    void fetchNetwork().then((status) => {
+      if (!cancelled && status) setNetwork(status)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  // Entering the network page re-reads the truth: posts published
+  // since the program opened, peers synced in the background, and
+  // errors that happened meanwhile must not be shown stale.
+  useEffect(() => {
+    if (tab !== 'network') return
+    let cancelled = false
+    void fetchNetwork().then((status) => {
+      if (!cancelled && status) setNetwork(status)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [tab])
 
   // Writer state. The unpublished draft autosaves to this browser
   // (lib/draft.ts), bound to the author's key, so a reload or a
@@ -665,14 +781,18 @@ export default function App() {
       // status must not credit them to the node.
       const cacheOnlyShown =
         union.length - new Set(visible.map((p) => p.cid)).size
+      setNodeOk(true)
       setNodeStatus(
-        `connected to node — ${visible.length} post(s)` +
+        t('status.connected', { n: visible.length }) +
           (cacheOnlyShown > 0
-            ? `, ${cacheOnlyShown} more only in this browser's cache`
+            ? t('status.cacheExtra', { n: cacheOnlyShown })
             : '') +
-          `, ${orderedLocked.length} locked`,
+          (orderedLocked.length > 0
+            ? t('status.locked', { n: orderedLocked.length })
+            : ''),
       )
     } catch {
+      setNodeOk(false)
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts and
       // envelopes are still signature-verified before display,
@@ -710,21 +830,34 @@ export default function App() {
           hidden.length + (lockedSplit?.hidden.length ?? 0)
         applyPosts(visible)
         setNodeStatus(
-          `offline — showing ${visible.length} cached post(s)${lockedSplit ? ` and ${lockedSplit.visible.length} locked` : ''} from ${formatDate(cached.savedAt / 1000)}${hiddenCount > 0 ? `; ${hiddenCount} retracted item(s) hidden by a remembered tombstone` : ''}`,
+          t('status.offline', {
+            n: visible.length,
+            date: formatDate(lang, cached.savedAt / 1000),
+          }) +
+            (lockedSplit && lockedSplit.visible.length > 0
+              ? t('status.offlineLocked', { n: lockedSplit.visible.length })
+              : '') +
+            (hiddenCount > 0 ? t('status.hidden', { n: hiddenCount }) : ''),
         )
       } else if (cachedLocked && lockedSplit) {
-        const demo = await buildDemoPosts()
+        const demo = await buildDemoPosts(lang).catch(() => [])
         applyPosts(demo)
         setNodeStatus(
-          `offline — showing ${lockedSplit.visible.length} cached locked post(s) from ${formatDate(cachedLocked.savedAt / 1000)} (open posts: demo, run a volunteer node to go live)${lockedSplit.hidden.length > 0 ? `; ${lockedSplit.hidden.length} retracted item(s) hidden by a remembered tombstone` : ''}`,
+          t('status.offlineDemo', {
+            n: lockedSplit.visible.length,
+            date: formatDate(lang, cachedLocked.savedAt / 1000),
+          }) +
+            (lockedSplit.hidden.length > 0
+              ? t('status.hidden', { n: lockedSplit.hidden.length })
+              : ''),
         )
       } else {
-        const demo = await buildDemoPosts()
+        const demo = await buildDemoPosts(lang).catch(() => [])
         applyPosts(demo)
-        setNodeStatus('no node reachable — showing demo posts (run a volunteer node to go live)')
+        setNodeStatus(t('status.demo'))
       }
     }
-  }, [nodeUrl, applyPosts, firstSeen])
+  }, [nodeUrl, applyPosts, firstSeen, lang, t])
 
   useEffect(() => {
     void loadPosts()
@@ -882,14 +1015,14 @@ export default function App() {
   // Full-text search runs locally, over the posts already fetched — no
   // server is asked. An empty query shows the feed as usual.
   const searchedPosts = useMemo(() => {
-    if (!query.trim()) return visiblePosts
+    if (!activeQuery.trim()) return visiblePosts
     // Score ties break by effective time from the reader's local
     // first-seen record, so a future-dated post cannot win a
     // search tie over earlier arrivals (docs/RELIABLE_TIME.md).
-    return searchPosts(visiblePosts, query, undefined, firstSeen).map(
+    return searchPosts(visiblePosts, activeQuery, undefined, firstSeen).map(
       (r) => r.post,
     )
-  }, [visiblePosts, query, firstSeen])
+  }, [visiblePosts, activeQuery, firstSeen])
 
   // Locked posts are listed separately, below the feed. Search never
   // touches a ciphertext: it matches the plaintext title and tags
@@ -902,11 +1035,11 @@ export default function App() {
       if (showFollowedOnly && !follows.has(p.author)) return false
       return true
     })
-    if (!query.trim()) return eligible
-    return searchEncryptedPosts(eligible, query, undefined, firstSeen).map(
+    if (!activeQuery.trim()) return eligible
+    return searchEncryptedPosts(eligible, activeQuery, undefined, firstSeen).map(
       (r) => r.post,
     )
-  }, [encryptedPosts, blocked, follows, showFollowedOnly, query, firstSeen])
+  }, [encryptedPosts, blocked, follows, showFollowedOnly, activeQuery, firstSeen])
 
   const toggleFollow = (author: string) => {
     setFollows((prev) => {
@@ -932,12 +1065,9 @@ export default function App() {
     const created = generateIdentity()
     const saved = saveIdentity(localStorage, created)
     setIdentity(created)
+    setRecoveryCopied(false)
     applyDraftFor(created.publicKeyHex)
-    setNotice(
-      saved
-        ? 'Identity created locally. Your private key never leaves this browser — back it up below.'
-        : 'Identity created for this session only: this browser refused to store the private key (storage full or blocked), so it will not survive a reload. Back it up below right now.',
-    )
+    setNotice(saved ? t('notice.idCreated') : t('notice.idSession'))
   }
 
   const handleForgetIdentity = () => {
@@ -949,13 +1079,13 @@ export default function App() {
     }
     if (!forgetIdentity(localStorage)) {
       setForgetArmed(false)
-      setNotice('Could not delete the private key from this browser (storage blocked) — it is still stored here. Clear this site\'s data in your browser settings to remove it.')
+      setNotice(t('notice.forgetFailed'))
       return
     }
     setIdentity(null)
     applyDraftFor(null)
     setForgetArmed(false)
-    setNotice('Identity forgotten in this browser. The key still exists wherever you backed it up.')
+    setNotice(t('notice.forgotten'))
   }
 
   const handleImportIdentity = () => {
@@ -977,22 +1107,22 @@ export default function App() {
       setForgetArmed(false)
       setNotice(
         saved
-          ? `Identity imported: ${imported.pseudonym}`
-          : `Identity imported for this session only: ${imported.pseudonym}. This browser refused to store the private key (storage full or blocked), so it will not survive a reload — keep your backup.`,
+          ? t('notice.imported', { pseudonym: imported.pseudonym })
+          : t('notice.importedSession', { pseudonym: imported.pseudonym }),
       )
     } catch {
       setImportArmed(false)
-      setNotice('Invalid key — expected 64 hex characters (32 bytes).')
+      setNotice(t('notice.invalidKey'))
     }
   }
 
   const handlePublish = async () => {
     if (!identity) {
-      setNotice('Create an identity first (Identity tab).')
+      setNotice(t('notice.needIdentity'))
       return
     }
     if (!title.trim() || !body.trim()) {
-      setNotice('A post needs a title and a body.')
+      setNotice(t('notice.needTitleBody'))
       return
     }
     // Protocol limits are checked here, in the open, before signing —
@@ -1001,19 +1131,25 @@ export default function App() {
     const bodyBytes = new TextEncoder().encode(body).length
     const bodyLimit = encryptPost ? MAX_CIPHERTEXT_BYTES : MAX_BODY_BYTES
     if (title.trim().length > MAX_TITLE_CHARS) {
-      setNotice(`Not published: the title is ${title.trim().length} characters and the protocol limit is ${MAX_TITLE_CHARS}. Shorten it — your draft is untouched.`)
+      setNotice(t('notice.titleLimit', { n: title.trim().length, max: MAX_TITLE_CHARS }))
       return
     }
     if (bodyBytes > bodyLimit) {
-      setNotice(`Not published: the body is ${bodyBytes.toLocaleString()} bytes and the limit is ${bodyLimit.toLocaleString()} bytes${encryptPost ? ' of ciphertext (about 1 MiB of text)' : ' (256 KiB)'}. Shorten it — your draft is untouched.`)
+      setNotice(
+        t('notice.bodyLimit', {
+          n: bodyBytes.toLocaleString(localeOf(lang)),
+          max: bodyLimit.toLocaleString(localeOf(lang)),
+          kind: t(encryptPost ? 'write.bodyKindEncrypted' : 'write.bodyKind'),
+        }),
+      )
       return
     }
     if (tagList.length > MAX_TAGS || tagList.some((t) => t.length > MAX_TAG_CHARS)) {
-      setNotice(`Not published: at most ${MAX_TAGS} tags, each at most ${MAX_TAG_CHARS} characters. Fix the tags — your draft is untouched.`)
+      setNotice(t('notice.tagsLimit', { max: MAX_TAGS, chars: MAX_TAG_CHARS }))
       return
     }
     if (new Set(tagList).size !== tagList.length) {
-      setNotice('Not published: tags must be unique — remove the duplicate. Your draft is untouched.')
+      setNotice(t('notice.tagsDup'))
       return
     }
     setPublishing(true)
@@ -1045,21 +1181,13 @@ export default function App() {
           setBody('')
           setTags('')
           setDraftRestored(false)
-          setNotice(
-            `Encrypted post published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — save the key below now: it is shown once and never sent to the node.`,
-          )
+          setNotice(t('notice.encPublished'))
         } else if (result.status === null) {
-          setNotice(
-            `Not published: no node answered at ${nodeUrl}. Your draft is kept below — check the node address or run a volunteer node, then publish again. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…); publishing the draft again creates a fresh envelope with a fresh key.`,
-          )
+          setNotice(t('notice.encNoNode'))
         } else if (result.error) {
-          setNotice(
-            `Not published: the node refused it (HTTP ${result.status}: ${result.error}). Your draft is kept below. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…); publishing the draft again creates a fresh envelope with a fresh key.`,
-          )
+          setNotice(t('notice.encRefused', { error: `HTTP ${result.status}: ${result.error}` }))
         } else {
-          setNotice(
-            `Not published: the node answered but does not hold this envelope — it refused it under its local policy (anti-spam quota, denylist, or pruning). Your draft is kept below; try another node or wait for the quota window. The key below unlocks only this unconfirmed envelope (CID ${post.cid.slice(0, 24)}…).`,
-          )
+          setNotice(t('notice.encNotHeld'))
         }
         // Stay on the Write tab: the key box below is the only copy.
         return
@@ -1078,17 +1206,11 @@ export default function App() {
       const result = await client.publish(post)
       if (!result.confirmed) {
         if (result.status === null) {
-          setNotice(
-            `Not published: no node answered at ${nodeUrl}. Your draft is kept below — check the node address or run a volunteer node, then publish again.`,
-          )
+          setNotice(t('notice.pubNoNode'))
         } else if (result.error) {
-          setNotice(
-            `Not published: the node refused it (HTTP ${result.status}: ${result.error}). Your draft is kept below.`,
-          )
+          setNotice(t('notice.pubRefused', { error: `HTTP ${result.status}: ${result.error}` }))
         } else {
-          setNotice(
-            'Not published: the node answered but does not hold this post — it refused it under its local policy (anti-spam quota, denylist, or pruning). Your draft is kept below; try another node or wait for the quota window.',
-          )
+          setNotice(t('notice.pubNotHeld'))
         }
         return
       }
@@ -1101,15 +1223,15 @@ export default function App() {
       setBody('')
       setTags('')
       setDraftRestored(false)
-      setNotice(
-        `Published and confirmed on the node. CID: ${post.cid.slice(0, 24)}… — volunteers will replicate it.`,
-      )
+      setNotice(t('notice.published'))
       setTab('read')
     } catch (error) {
       // Signing/encryption itself failed (for example a body that
       // seals past the ciphertext cap): say so, keep the draft.
       setNotice(
-        `Not published: ${error instanceof Error ? error.message : 'could not sign the post'}. Your draft is kept below.`,
+        t('notice.publishFailed', {
+          error: error instanceof Error ? error.message : t('notice.signFailed'),
+        }),
       )
     } finally {
       setPublishing(false)
@@ -1127,7 +1249,7 @@ export default function App() {
     ]
     const error = validateTipAddresses(candidate)
     if (error) {
-      setNotice(`Tip address rejected: ${error}`)
+      setNotice(t('notice.tipRejected', { error }))
       return
     }
     setTipList(candidate)
@@ -1164,7 +1286,7 @@ export default function App() {
 
   const handlePublishTips = async () => {
     if (!identity) {
-      setNotice('Create an identity first (Identity tab).')
+      setNotice(t('notice.needIdentity'))
       return
     }
     if (tipList.length === 0) return
@@ -1174,8 +1296,8 @@ export default function App() {
       const confirmed = await publishTipsConfirmed(profile)
       setNotice(
         confirmed
-          ? `Tip addresses published — readers can now tip ${identity.pseudonym} directly, with no platform and no cut.`
-          : 'Signed locally, but the node did not confirm holding this profile (unreachable, or it already holds a newer one) — not published yet. Try again when a node answers.',
+          ? t('notice.tipsPublished', { pseudonym: identity.pseudonym })
+          : t('notice.tipsUnconfirmed'),
       )
     } finally {
       setPublishingTips(false)
@@ -1184,7 +1306,7 @@ export default function App() {
 
   const handleRetractTips = async () => {
     if (!identity) {
-      setNotice('Create an identity first (Identity tab).')
+      setNotice(t('notice.needIdentity'))
       return
     }
     if (!retractTipsArmed) {
@@ -1200,11 +1322,7 @@ export default function App() {
       const profile = await createTipProfile(identity, [])
       const confirmed = await publishTipsConfirmed(profile)
       if (confirmed) setTipList([])
-      setNotice(
-        confirmed
-          ? 'Tip addresses retracted — the node now serves your signed empty profile, so readers are told not to send to your previously published addresses. Nodes that never sync (or older nodes) may still show the old ones.'
-          : 'Signed locally, but the node did not confirm holding the retraction (unreachable, an older node that rejects empty profiles, or it already holds a newer profile) — your old addresses may still be served. Try again when a current node answers.',
-      )
+      setNotice(confirmed ? t('notice.tipsRetracted') : t('notice.tipsRetractUnconfirmed'))
     } finally {
       setPublishingTips(false)
     }
@@ -1241,7 +1359,7 @@ export default function App() {
   const parseRevocationSeq = (): number | null => {
     const seq = Number(revocationSeq)
     if (!Number.isSafeInteger(seq) || seq < 1) {
-      setNotice('Sequence number must be a whole number starting at 1, higher than any you have used before for this key.')
+      setNotice(t('notice.seqInvalid'))
       return null
     }
     return seq
@@ -1249,7 +1367,7 @@ export default function App() {
 
   const handlePublishCommitment = async () => {
     if (!identity) {
-      setNotice('Create an identity first (Identity tab).')
+      setNotice(t('notice.needIdentity'))
       return
     }
     const seq = parseRevocationSeq()
@@ -1260,13 +1378,9 @@ export default function App() {
       const client = new NodeClient(nodeUrl)
       const ok = await client.publishRevocation(statement).catch(() => false)
       if (ok) await refreshOwnKeyStatus(identity.publicKeyHex)
-      setNotice(
-        ok
-          ? `Successor pre-commitment published (seq ${seq}). Only the hash of the successor key was revealed. Back up the successor private key offline — if you lose it, a later rotation points readers to a dead identity.`
-          : 'Signed locally, but the node did not confirm holding this exact statement — it may be unreachable, or it may already hold a newer or different statement for this key. Check the sequence number is higher than any you used before, then try again when a node answers.',
-      )
+      setNotice(ok ? t('notice.commitOk', { seq }) : t('notice.statementUnconfirmed'))
     } catch (error) {
-      setNotice(`Pre-commitment rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+      setNotice(t('notice.commitRejected', { error: error instanceof Error ? error.message : t('notice.invalidInput') }))
     } finally {
       setPublishingRevocation(false)
     }
@@ -1274,7 +1388,7 @@ export default function App() {
 
   const handleRevokeKey = async () => {
     if (!identity) {
-      setNotice('Create an identity first (Identity tab).')
+      setNotice(t('notice.needIdentity'))
       return
     }
     // Two-step confirm: the first click arms, the second signs and
@@ -1295,12 +1409,12 @@ export default function App() {
       setNotice(
         ok
           ? successor
-            ? `Key revoked and rotated (seq ${seq}). Readers will see the banner and may choose to follow the successor — followers do not transfer automatically. Publish under the successor key from now on (import it in the Identity tab).`
-            : `Key revoked with no successor (seq ${seq}). Readers will see this key as retired. This cannot be undone.`
-          : 'Signed locally, but the node did not confirm holding this exact statement — it may be unreachable, or it may already hold a newer or different statement for this key. Check the sequence number is higher than any you used before, then try again when a node answers.',
+            ? t('notice.revokedRotated', { seq })
+            : t('notice.revoked', { seq })
+          : t('notice.statementUnconfirmed'),
       )
     } catch (error) {
-      setNotice(`Revocation rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+      setNotice(t('notice.revokeRejected', { error: error instanceof Error ? error.message : t('notice.invalidInput') }))
     } finally {
       setPublishingRevocation(false)
       setRevokeArmed(false)
@@ -1353,22 +1467,97 @@ export default function App() {
           )
           if (selected?.cid === post.cid) setSelected(null)
         }
-        setNotice(
-          locked
-            ? 'Retract tombstone published and confirmed on the node. Nodes that verify it stop serving the locked post and pass the tombstone on — but copies already downloaded are not erased, a key already sold or shared still opens them, and an older node may keep serving the envelope.'
-            : 'Retract tombstone published and confirmed on the node. Nodes that verify it stop serving the post and pass the tombstone on — but copies already downloaded or archived are not erased, and a node may refuse tombstones.',
-        )
+        setNotice(locked ? t('notice.retractOkLocked') : t('notice.retractOk'))
       } else {
-        setNotice(
-          `Signed locally, but the node did not confirm holding your tombstone — it may be unreachable, an older node that rejects this tombstone, or it may already hold a stranger's pre-tombstone for this ${locked ? 'locked post' : 'post'}, which retracts nothing. The ${locked ? 'locked post' : 'post'} may still be served; try another node.`,
-        )
+        setNotice(t('notice.retractUnconfirmed'))
       }
     } catch (error) {
-      setNotice(`Retract rejected: ${error instanceof Error ? error.message : 'invalid input'}`)
+      setNotice(t('notice.retractRejected', { error: error instanceof Error ? error.message : t('notice.invalidInput') }))
     } finally {
       setRetractingCid(null)
       setRetractArmedCid(null)
     }
+  }
+
+
+  // One act in the network panel. The backend answers with the
+  // whole status or a named error code; every code becomes a
+  // sentence a person can act on (lib/i18n.ts), never a raw code
+  // on screen. A sync also reloads the feed, so what arrived is
+  // simply there under Ler.
+  const runNetwork = async (
+    action: NetworkAction,
+    url: string | undefined,
+    successKey: MessageKey,
+  ) => {
+    setNetworkBusy(action)
+    setNetworkMessage(null)
+    try {
+      const result = await postNetwork(action, url)
+      if (result.ok) {
+        setNetwork(result.status)
+        setNetworkMessage({ kind: 'ok', text: t(successKey) })
+        if (action === 'add_peer') setPeerUrl('')
+        if (action === 'sync_now' || action === 'add_peer') {
+          void loadPosts()
+        }
+      } else {
+        setNetworkMessage({
+          kind: 'error',
+          text: t(`network.error.${result.errorCode}` as MessageKey),
+        })
+        // The panel may be stale (for example a peer already
+        // gone): re-read the truth, quietly.
+        const fresh = await fetchNetwork()
+        if (fresh) setNetwork(fresh)
+      }
+    } finally {
+      setNetworkBusy(null)
+    }
+  }
+
+  const copyRecoveryKey = () => {
+    if (!identity) return
+    void navigator.clipboard
+      .writeText(backupHex(identity))
+      .then(() => setRecoveryCopied(true))
+      .catch(() => setNotice(t('notice.copyKeyFailed')))
+  }
+
+  // Advanced only: point the reader at another node, or come back
+  // to this computer's own. Only a well-formed address is ever
+  // persisted (lib/nodeUrl.ts); an invalid edit changes nothing.
+  const applyNodeDraft = () => {
+    const normalized = normalizeNodeUrl(nodeDraft ?? nodeUrl)
+    if (normalized === null) {
+      setNotice(t('advanced.nodeInvalid'))
+      return
+    }
+    setNodeUrl(normalized)
+    setNodeDraft(null)
+    saveNodeUrl(localStorage, normalized)
+    setNotice(t('advanced.nodeSaved'))
+  }
+
+  const resetNode = () => {
+    const own = defaultNodeUrl()
+    setNodeUrl(own)
+    setNodeDraft(null)
+    // Forget the explicit choice rather than persisting today's
+    // origin: the default must stay "wherever this program is
+    // served from", even if that changes.
+    try {
+      localStorage.removeItem(NODE_URL_KEY)
+    } catch {
+      // Blocked storage: this session still uses the own node.
+    }
+    setNotice(t('advanced.nodeSaved'))
+  }
+
+  const go = (next: Tab) => {
+    setSelected(null)
+    setNotice(null)
+    setTab(next)
   }
 
   // Draft size against the protocol limits, shown live under the
@@ -1383,181 +1572,391 @@ export default function App() {
     draftTagList.some((t) => t.length > MAX_TAG_CHARS) ||
     new Set(draftTagList).size !== draftTagList.length
 
+  const feedTab = tab === 'read' || tab === 'following' || tab === 'search'
+  const navItems: Array<{ tab: Tab; label: MessageKey; icon: IconName }> = [
+    { tab: 'read', label: 'nav.read', icon: 'book' },
+    { tab: 'following', label: 'nav.following', icon: 'people' },
+    { tab: 'search', label: 'nav.search', icon: 'search' },
+    { tab: 'write', label: 'nav.write', icon: 'pen' },
+    // The network panel exists only where the embedded backend
+    // answers /app/network; elsewhere it is not a dead door.
+    ...(network
+      ? [{ tab: 'network' as Tab, label: 'nav.network' as MessageKey, icon: 'network' as IconName }]
+      : []),
+    { tab: 'identity', label: 'nav.identity', icon: 'key' },
+  ]
+
   return (
     <div className="app">
-      <header className="header">
+      <aside className="sidebar">
         <div className="brand">
-          <span className="logo">▚ CYPHERSTACK</span>
-          <span className="tagline">the uncensorable substack</span>
-        </div>
-        <p className="manifesto-line">
-          Ideas are not crimes. No accounts. No takedowns. Keys, hashes, and volunteers.
-        </p>
-      </header>
-
-      <nav className="tabs">
-        <button className={tab === 'read' ? 'active' : ''} onClick={() => setTab('read')}>
-          ▤ Read
-        </button>
-        <button className={tab === 'write' ? 'active' : ''} onClick={() => setTab('write')}>
-          ✎ Write
-        </button>
-        <button className={tab === 'identity' ? 'active' : ''} onClick={() => setTab('identity')}>
-          ⚿ Identity {identity ? `(${identity.pseudonym})` : '(none)'}
-        </button>
-      </nav>
-
-      {notice && (
-        <div className="notice" onClick={() => setNotice(null)}>
-          {notice} <span className="dismiss">×</span>
-        </div>
-      )}
-
-      {tab === 'read' && (
-        <main>
-          <div className="toolbar">
-            <span className={`status ${nodeStatus.startsWith('connected') ? 'ok' : 'warn'}`}>
-              ● {nodeStatus}
-            </span>
-            <label className="node-url">
-              node:
-              <input
-                value={nodeUrl}
-                onChange={(e) => setNodeUrl(e.target.value)}
-                onBlur={() => {
-                  // Persist only a well-formed address,
-                  // normalized; an invalid edit applies to
-                  // nothing and never clobbers the stored one.
-                  const normalized = normalizeNodeUrl(nodeUrl)
-                  if (normalized !== null) {
-                    setNodeUrl(normalized)
-                    saveNodeUrl(localStorage, normalized)
-                  }
-                  void loadPosts()
-                }}
-                spellCheck={false}
-              />
-            </label>
-            <button className="btn small" onClick={() => void loadPosts()}>
-              ↻ refresh
-            </button>
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={showFollowedOnly}
-                onChange={(e) => setShowFollowedOnly(e.target.checked)}
-              />
-              followed only
-            </label>
-            <label className="node-url">
-              search:
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="words, &quot;exact phrase&quot;, prefix*"
-                spellCheck={false}
-              />
-            </label>
-            <span className="count">
-              {query.trim()
-                ? `${searchedPosts.length} match(es) for “${query.trim()}” · `
-                : ''}
-              {visiblePosts.length} post(s) · {visibleLocked.length} locked · {follows.size} followed · {blocked.size} blocked
-            </span>
+          <img className="brand-logo" src={logoUrl} alt="" />
+          <div>
+            <span className="brand-name">CypherStack</span>
+            <span className="brand-tagline">{t('brand.tagline')}</span>
           </div>
-
-          {selected ? (
-            <article className="post-full">
-              <button className="btn small" onClick={() => setSelected(null)}>
-                ← back to feed
-              </button>
-              <h1>{selected.title}</h1>
-              <PostMeta
-                post={selected}
-                verified={verified.get(selected.cid)}
-                follows={follows}
-                onFollow={toggleFollow}
-                onBlock={toggleBlock}
-                nodeUrl={nodeUrl}
-                tipProfile={tipProfiles.get(selected.author)}
-                onTipProfile={applyTipProfiles}
-              />
-              <RevocationBanner
-                status={keyStatuses.get(selected.author)}
-                follows={follows}
-                onFollow={toggleFollow}
-              />
-              <div
-                className="post-body"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(selected.body) }}
-              />
-              <p className="cid">CID: <code>{selected.cid}</code></p>
-              {identity && identity.publicKeyHex === selected.author && (
-                <RetractButton
-                  post={selected}
-                  armed={retractArmedCid === selected.cid}
-                  busy={retractingCid === selected.cid}
-                  onRetract={handleRetract}
-                />
+        </div>
+        <nav className="nav" aria-label="CypherStack">
+          {navItems.map((item) => (
+            <button
+              key={item.tab}
+              className={tab === item.tab ? 'active' : ''}
+              aria-current={tab === item.tab ? 'page' : undefined}
+              onClick={() => go(item.tab)}
+            >
+              <Icon name={item.icon} />
+              <span>{t(item.label)}</span>
+              {item.tab === 'network' && network?.enabled && (
+                <span className="nav-dot" aria-hidden="true" />
               )}
-            </article>
-          ) : searchedPosts.length === 0 ? (
-            <p className="empty">
-              {query.trim()
-                ? `No posts match “${query.trim()}”. Search only covers posts this browser already fetched — try fewer words, or “exact phrase”, or a prefix like mesh*.`
-                : 'Nothing here yet. '}
-              {!query.trim() && (showFollowedOnly ? 'Follow a publication, or turn off “followed only”.' : 'Run a volunteer node and publish the first post.')}
-            </p>
-          ) : (
-            <ul className="feed">
-              {searchedPosts.map((post) => (
-                <li key={post.cid} className="card" onClick={() => setSelected(post)}>
-                  <h2>{post.title}</h2>
-                  <PostMeta
-                    post={post}
-                    verified={verified.get(post.cid)}
-                    follows={follows}
-                    onFollow={toggleFollow}
-                    onBlock={toggleBlock}
-                    nodeUrl={nodeUrl}
-                    tipProfile={tipProfiles.get(post.author)}
-                    onTipProfile={applyTipProfiles}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="sidebar-you">
+            <span className="sidebar-you-label">{t('nav.you')}</span>
+            {identity ? (
+              <button className="sidebar-pseudonym" onClick={() => go('identity')}>
+                {identity.pseudonym}
+              </button>
+            ) : (
+              <>
+                <span className="sidebar-none">{t('nav.noIdentity')}</span>
+                <button
+                  className="btn primary small"
+                  onClick={() => {
+                    setWelcomeDone(false)
+                    go('welcome')
+                  }}
+                >
+                  {t('nav.createIdentity')}
+                </button>
+              </>
+            )}
+          </div>
+          <div className="lang-switch" role="group" aria-label={t('lang.label')}>
+            <button
+              className={lang === 'pt' ? 'active' : ''}
+              aria-pressed={lang === 'pt'}
+              onClick={() => changeLang('pt')}
+            >
+              Português
+            </button>
+            <button
+              className={lang === 'en' ? 'active' : ''}
+              aria-pressed={lang === 'en'}
+              onClick={() => changeLang('en')}
+            >
+              English
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="main-col">
+        {notice && (
+          <div className="notice" role="status">
+            <p>{notice}</p>
+            <button
+              className="notice-close"
+              aria-label={t('common.close')}
+              onClick={() => setNotice(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {tab === 'welcome' && (
+          <main className="welcome">
+            {welcomeDone && identity ? (
+              <>
+                <p className="eyebrow">{t('welcome.eyebrow')}</p>
+                <h1>{t('welcome.doneTitle', { pseudonym: identity.pseudonym })}</h1>
+                <p className="lede">{t('welcome.doneBody')}</p>
+                <section className="key-card">
+                  <h2>{t('welcome.backupTitle')}</h2>
+                  <p>
+                    {t('welcome.backupBody', { pseudonym: identity.pseudonym })}
+                  </p>
+                  <textarea
+                    readOnly
+                    rows={2}
+                    value={backupHex(identity)}
+                    onFocus={(e) => e.target.select()}
+                    aria-label={t('welcome.backupTitle')}
                   />
-                  <RevocationBanner
-                    status={keyStatuses.get(post.author)}
-                    follows={follows}
-                    onFollow={toggleFollow}
-                  />
-                  <p className="excerpt">{post.body.slice(0, 200)}{post.body.length > 200 ? '…' : ''}</p>
+                  <div className="actions">
+                    <button className="btn" onClick={copyRecoveryKey}>
+                      {recoveryCopied ? t('welcome.keyCopied') : t('welcome.copyKey')}
+                    </button>
+                    <span className="muted-small">{t('welcome.savedNote')}</span>
+                  </div>
+                </section>
+                <div className="actions welcome-actions">
+                  <button
+                    className="btn primary large"
+                    onClick={() => finishWelcome('write')}
+                  >
+                    {t('welcome.writeFirst')}
+                  </button>
+                  <button className="btn large" onClick={() => finishWelcome('read')}>
+                    {t('welcome.read')}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="eyebrow">{t('welcome.eyebrow')}</p>
+                <h1>{t('welcome.title')}</h1>
+                <p className="lede">{t('welcome.body')}</p>
+                <div className="welcome-points">
+                  {(['point1', 'point2', 'point3'] as const).map((point) => (
+                    <section key={point}>
+                      <h2>{t(`welcome.${point}.title` as MessageKey)}</h2>
+                      <p>{t(`welcome.${point}.body` as MessageKey)}</p>
+                    </section>
+                  ))}
+                </div>
+                <div className="actions welcome-actions">
+                  <button
+                    className="btn primary large"
+                    onClick={() => {
+                      if (!identity) handleCreateIdentity()
+                      setWelcomeDone(true)
+                    }}
+                  >
+                    {t('welcome.create')}
+                  </button>
+                  <span className="muted-small">{t('welcome.createHint')}</span>
+                </div>
+                <div className="actions">
+                  <button className="btn ghost" onClick={() => finishWelcome('read')}>
+                    {t('welcome.justRead')}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    onClick={() => finishWelcome('identity')}
+                  >
+                    {t('welcome.haveBackup')}
+                  </button>
+                </div>
+                <p className="honest">{t('welcome.honest')}</p>
+              </>
+            )}
+          </main>
+        )}
+
+        {feedTab && (
+          <main>
+            <header className="page-head">
+              <h1>
+                {t(
+                  tab === 'following'
+                    ? 'following.title'
+                    : tab === 'search'
+                      ? 'search.title'
+                      : 'read.title',
+                )}
+              </h1>
+              <p>
+                {t(
+                  tab === 'following'
+                    ? 'following.sub'
+                    : tab === 'search'
+                      ? 'search.sub'
+                      : 'read.sub',
+                )}
+              </p>
+              <div className="status-row">
+                <span className={`status ${nodeOk ? 'ok' : 'off'}`}>
+                  <span className="status-dot" aria-hidden="true" />
+                  {nodeStatus ?? t('status.connecting')}
+                </span>
+                <button className="btn small ghost" onClick={() => void loadPosts()}>
+                  {t('common.refresh')}
+                </button>
+              </div>
+            </header>
+
+            {tab === 'search' && !selected && (
+              <div className="search-box">
+                <Icon name="search" />
+                <input
+                  autoFocus
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t('search.placeholder')}
+                  aria-label={t('search.label')}
+                  spellCheck={false}
+                />
+                {query.trim() && (
+                  <button className="btn small ghost" onClick={() => setQuery('')}>
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
+            {!selected && tab === 'search' && query.trim() && (
+              <p className="counts">
+                {t('search.results', {
+                  n: searchedPosts.length + visibleLocked.length,
+                  query: query.trim(),
+                })}
+              </p>
+            )}
+
+            {selected ? (
+              <article className="post-full">
+                <button className="btn small ghost" onClick={() => setSelected(null)}>
+                  {t('read.back')}
+                </button>
+                <h1>{selected.title}</h1>
+                <PostMeta
+                  t={t}
+                  lang={lang}
+                  post={selected}
+                  verified={verified.get(selected.cid)}
+                  follows={follows}
+                  onFollow={toggleFollow}
+                  onBlock={toggleBlock}
+                  nodeUrl={nodeUrl}
+                  own={identity?.publicKeyHex === selected.author}
+                  tipProfile={tipProfiles.get(selected.author)}
+                  onTipProfile={applyTipProfiles}
+                />
+                <RevocationBanner
+                  t={t}
+                  status={keyStatuses.get(selected.author)}
+                  follows={follows}
+                  onFollow={toggleFollow}
+                />
+                <div
+                  className="post-body"
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(selected.body) }}
+                />
+                {selected.tags.length > 0 && (
                   <div className="tags">
-                    {post.tags.map((t) => (
-                      <span key={t} className="tag">#{t}</span>
+                    {selected.tags.map((tag) => (
+                      <span key={tag} className="tag">#{tag}</span>
                     ))}
                   </div>
-                  {identity && identity.publicKeyHex === post.author && (
-                    <RetractButton
-                      post={post}
-                      armed={retractArmedCid === post.cid}
-                      busy={retractingCid === post.cid}
-                      onRetract={handleRetract}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {!selected && visibleLocked.length > 0 && (
-            <section className="locked-section">
-              <h2>🔒 Locked posts — encrypted, key required</h2>
-              <p className="hint">
-                These bodies are encrypted: the node hosts only the envelope, and the author sells
-                or shares the key through their own channel. Unlocking happens here, in this
-                browser — the key is never sent anywhere.
-              </p>
+                )}
+                <p className="cid">
+                  {t('post.technical')}: <code>{selected.cid}</code>
+                </p>
+                {identity && identity.publicKeyHex === selected.author && (
+                  <RetractButton
+                    t={t}
+                    post={selected}
+                    armed={retractArmedCid === selected.cid}
+                    busy={retractingCid === selected.cid}
+                    onRetract={handleRetract}
+                  />
+                )}
+              </article>
+            ) : nodeStatus === null ? null : searchedPosts.length === 0 && visibleLocked.length === 0 ? (
+              tab === 'search' && !query.trim() ? (
+                <EmptyState
+                  title={t('empty.searchStartTitle')}
+                  body={t('empty.searchStartBody')}
+                />
+              ) : tab === 'search' ? (
+                <EmptyState
+                  title={t('empty.searchTitle', { query: query.trim() })}
+                  body={t('empty.searchBody')}
+                  action={t('empty.searchClear')}
+                  onAction={() => setQuery('')}
+                />
+              ) : tab === 'following' ? (
+                <EmptyState
+                  title={t('empty.followingTitle')}
+                  body={t('empty.followingBody')}
+                  action={t('empty.followingAction')}
+                  onAction={() => go('read')}
+                />
+              ) : (
+                <EmptyState
+                  title={t('empty.readTitle')}
+                  body={t('empty.readBody')}
+                  action={t('empty.readWrite')}
+                  onAction={() => go(identity ? 'write' : 'welcome')}
+                  secondAction={network ? t('empty.readNetwork') : undefined}
+                  onSecondAction={() => go('network')}
+                />
+              )
+            ) : (
+              <ul className="feed">
+                {searchedPosts.map((post) => (
+                  <li key={post.cid}>
+                    <article className="card" onClick={() => setSelected(post)}>
+                      <h2>
+                        <button
+                          className="title-button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setSelected(post)
+                          }}
+                        >
+                          {post.title}
+                        </button>
+                      </h2>
+                      <p className="excerpt">
+                        {excerptOf(post.body)}
+                      </p>
+                      <PostMeta
+                        t={t}
+                        lang={lang}
+                        post={post}
+                        verified={verified.get(post.cid)}
+                        follows={follows}
+                        onFollow={toggleFollow}
+                        onBlock={toggleBlock}
+                        nodeUrl={nodeUrl}
+                        own={identity?.publicKeyHex === post.author}
+                        tipProfile={tipProfiles.get(post.author)}
+                        onTipProfile={applyTipProfiles}
+                      />
+                      <RevocationBanner
+                        t={t}
+                        status={keyStatuses.get(post.author)}
+                        follows={follows}
+                        onFollow={toggleFollow}
+                      />
+                      {post.tags.length > 0 && (
+                        <div className="tags">
+                          {post.tags.map((tag) => (
+                            <span key={tag} className="tag">#{tag}</span>
+                          ))}
+                        </div>
+                      )}
+                      {identity && identity.publicKeyHex === post.author && (
+                        <RetractButton
+                          t={t}
+                          post={post}
+                          armed={retractArmedCid === post.cid}
+                          busy={retractingCid === post.cid}
+                          onRetract={handleRetract}
+                        />
+                      )}
+                    </article>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!selected && visibleLocked.length > 0 && searchedPosts.length > 0 && (
+              <section className="locked-section">
+                <h2>{t('locked.title')}</h2>
+                <p className="hint">{t('locked.sub')}</p>
+              </section>
+            )}
+            {!selected && visibleLocked.length > 0 && (
               <ul className="feed">
                 {visibleLocked.map((post) => (
                   <LockedPostCard
                     key={post.cid}
+                    t={t}
+                    lang={lang}
                     post={post}
                     verified={encryptedVerified.get(post.cid)}
                     follows={follows}
@@ -1571,397 +1970,743 @@ export default function App() {
                   />
                 ))}
               </ul>
-            </section>
-          )}
-        </main>
-      )}
-
-      {tab === 'write' && (
-        <main className="writer">
-          <h1>Write &amp; publish</h1>
-          <p className="hint">
-            Your post is signed locally with your key and sent to a volunteer node as a signed,
-            content-addressed document. The node can verify it — it cannot edit it. Other nodes
-            replicate it. There is no editor, no review queue, no delete button that works
-            across the network.
-          </p>
-          <p className="hint">
-            {draftRestored
-              ? 'Restored your unsaved draft from this browser. '
-              : ''}
-            Your draft autosaves in this browser only — never sent anywhere — and survives a
-            reload. It is forgotten when publishing is confirmed or you empty the fields;
-            clearing site data forgets it too.
-          </p>
-          {!identity && (
-            <p className="warn-box">
-              You have no identity yet. Go to the <strong>Identity</strong> tab and create one —
-              it takes one click and asks for nothing about you.
-            </p>
-          )}
-          <label>
-            Title
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Ideas are not crimes" />
-          </label>
-          <p className="hint">
-            {title.trim().length} / {MAX_TITLE_CHARS} characters
-            {title.trim().length > MAX_TITLE_CHARS ? ' — over the protocol limit; shorten the title to publish.' : ''}
-          </p>
-          <label>
-            Body (Markdown)
-            <textarea
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              rows={12}
-              placeholder={'Write freely.\n\nYour key is your byline. The network is your publisher.'}
-            />
-          </label>
-          <p className="hint">
-            {draftBodyBytes.toLocaleString()} / {draftBodyLimit.toLocaleString()} bytes
-            {encryptPost ? ' of ciphertext (about 1 MiB of text)' : ' (256 KiB)'}
-            {draftBodyBytes > draftBodyLimit ? ' — over the protocol limit; shorten the body to publish.' : ''}
-          </p>
-          <label>
-            Tags (comma-separated)
-            <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="freedom, essay" />
-          </label>
-          <p className="hint">
-            {draftTagList.length} / {MAX_TAGS} tags, each at most {MAX_TAG_CHARS} characters, no duplicates
-            {draftTagList.length > MAX_TAGS || draftTagList.some((t) => t.length > MAX_TAG_CHARS)
-              ? ' — over the protocol limit; fix the tags to publish.'
-              : new Set(draftTagList).size !== draftTagList.length
-                ? ' — a tag is duplicated; remove it to publish.'
-                : ''}
-          </p>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={encryptPost}
-              onChange={(e) => setEncryptPost(e.target.checked)}
-            />
-            Encrypt this post — only readers with the key can read it
-          </label>
-          {encryptPost && (
-            <p className="hint">
-              The body is encrypted in this browser with a fresh random key before anything is
-              sent. The title and tags stay public, as a teaser. The key is shown once after
-              publishing — save it, then sell or share it through your own channel. The protocol
-              never enforces a paywall and never sees the key; lose the key and the body is
-              unreadable forever.
-            </p>
-          )}
-          <div className="writer-actions">
-            <button className="btn primary" onClick={() => void handlePublish()} disabled={publishing || !identity || draftOverLimit}>
-              {publishing ? 'Signing, publishing & confirming…' : 'Sign locally & publish'}
-            </button>
-            {draftOverLimit && <span className="as">over a protocol limit above — nothing will be sent until it fits</span>}
-            {identity && <span className="as">as {identity.pseudonym}</span>}
-          </div>
-          {publishedKey && (
-            <div className="warn-box">
-              <p><strong>Save this decryption key now — it is shown once.</strong></p>
-              <p>
-                This is the only copy. It was never sent to the node and is not stored anywhere.
-                Share or sell it through your own channel; anyone with it can read the post, and
-                anyone without it cannot — not even the node that hosts it.
-              </p>
-              <textarea readOnly rows={2} value={publishedKey} onFocus={(e) => e.target.select()} />
-              <div className="writer-actions">
-                <button
-                  className="btn"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(publishedKey).then(() => setKeyCopied(true)).catch(() => setNotice('Copy failed — select the key manually.'))
-                  }}
-                >
-                  {keyCopied ? 'Key copied' : 'Copy key'}
-                </button>
-                <button className="btn" onClick={() => setPublishedKey(null)}>
-                  I saved it — hide the key
-                </button>
-              </div>
-            </div>
-          )}
-
-          <h2>Your tip addresses</h2>
-          <p className="hint">
-            Optional. Publish the payment addresses readers can tip you at — signed with your key,
-            served by the node, no processor and no cut. The signature proves these addresses came
-            from your key; it does not prove you control the payment address, and readers are warned
-            to verify the full address before sending anything. Publishing replaces your previous
-            profile. To stop receiving tips entirely, retract: that publishes a signed empty
-            profile, and readers who fetch it are told not to send to your previously
-            published addresses.
-          </p>
-          {tipList.length > 0 && (
-            <div className="tips-list">
-              {tipList.map((a, i) => (
-                <p key={a.address}>
-                  <strong>{a.network}:</strong> <code>{a.address}</code>
-                  {a.label ? ` (${a.label})` : ''}{' '}
-                  <button className="btn tiny" onClick={() => handleRemoveTipAddress(i)}>
-                    remove
-                  </button>
-                </p>
-              ))}
-            </div>
-          )}
-          <div className="tips-form">
-            <select value={tipNetwork} onChange={(e) => setTipNetwork(e.target.value)}>
-              {SUPPORTED_NETWORKS.map((n) => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
-            <input
-              value={tipAddress}
-              onChange={(e) => setTipAddress(e.target.value)}
-              placeholder="payment address"
-              spellCheck={false}
-            />
-            <input
-              value={tipLabel}
-              onChange={(e) => setTipLabel(e.target.value)}
-              placeholder="label (optional)"
-              spellCheck={false}
-            />
-            <button className="btn small" onClick={handleAddTipAddress} disabled={tipList.length >= 8 || !tipAddress.trim()}>
-              Add address
-            </button>
-          </div>
-          <div className="writer-actions">
-            <button className="btn" onClick={() => void handlePublishTips()} disabled={publishingTips || !identity || tipList.length === 0}>
-              {publishingTips ? 'Signing & publishing…' : 'Sign & publish tip addresses'}
-            </button>
-            {tipList.length > 0 && <span className="as">{tipList.length} address(es)</span>}
-            <button
-              className="btn danger"
-              onClick={() => void handleRetractTips()}
-              disabled={publishingTips || !identity}
-            >
-              {retractTipsArmed
-                ? 'Confirm: retract all tip addresses'
-                : 'Retract all tip addresses…'}
-            </button>
-            {retractTipsArmed && (
-              <button className="btn" onClick={() => setRetractTipsArmed(false)}>
-                Cancel
-              </button>
             )}
-          </div>
-          {retractTipsArmed && (
-            <p className="warn-box">
-              <strong>This publishes a signed empty profile.</strong> Nodes that store it stop
-              serving your old addresses and tell readers not to send to them. You can publish
-              new addresses later; nodes that never sync may keep showing the old ones.
-            </p>
-          )}
-          <h2>Key revocation &amp; rotation</h2>
-          <p className="hint">
-            If this key is ever lost or stolen, a signed revocation is how you tell readers
-            &ldquo;that key is no longer me&rdquo;. The strong form is planned ahead: generate a
-            successor identity offline, back up its private key, and publish a{' '}
-            <strong>pre-commitment</strong> now — only the hash of the successor public key is
-            revealed. A later rotation to that successor is then a <em>committed</em> rotation.
-            Without a pre-commitment, a rotation is <em>uncommitted</em>: anyone holding this key
-            could have signed it, and readers are told to verify the successor out-of-band.
-            Revoking is <strong>irreversible</strong> — no statement can un-revoke a key — and it
-            is not a takedown: your posts stay readable, with a banner. Followers, tip profiles,
-            and reputation do not transfer to the successor automatically.
-          </p>
-          {identity && keyStatuses.get(identity.publicKeyHex) && (
-            <p className="hint">
-              This key&rsquo;s current status on the node:{' '}
-              <strong>{keyStatuses.get(identity.publicKeyHex)?.state}</strong>
-              {keyStatuses.get(identity.publicKeyHex)?.seq != null
-                ? ` (seq ${keyStatuses.get(identity.publicKeyHex)?.seq})`
-                : ''}
-              . Your next statement needs a higher sequence number.
-            </p>
-          )}
-          <div className="tips-form">
-            <input
-              value={successorKey}
-              onChange={(e) => {
-                setSuccessorKey(e.target.value)
-                setRevokeArmed(false)
-              }}
-              placeholder="successor PUBLIC key (64 hex chars) — never a private key"
-              spellCheck={false}
-              style={{ flex: '1 1 320px' }}
-            />
-            <label className="node-url">
-              seq:
-              <input
-                value={revocationSeq}
-                onChange={(e) => {
-                  setRevocationSeq(e.target.value)
-                  setRevokeArmed(false)
+          </main>
+        )}
+
+        {tab === 'write' && (
+          <main className="writer">
+            <header className="page-head">
+              <h1>{t('write.title')}</h1>
+              <p>{t('write.sub')}</p>
+            </header>
+            {!identity ? (
+              <EmptyState
+                title={t('write.noIdentityTitle')}
+                body={t('write.noIdentityBody')}
+                action={t('welcome.create')}
+                onAction={() => {
+                  setWelcomeDone(false)
+                  go('welcome')
                 }}
-                inputMode="numeric"
-                spellCheck={false}
-                style={{ width: '70px' }}
               />
-            </label>
-          </div>
-          <p className="hint">
-            The sequence number must increase with every statement for this key (first statement:
-            1; pre-commitment first, then a higher number to revoke). Paste only the
-            successor&rsquo;s <strong>public</strong> key here. For a plain retirement with no
-            successor, leave the successor field empty and revoke.
-          </p>
-          <div className="writer-actions">
-            <button
-              className="btn"
-              onClick={() => void handlePublishCommitment()}
-              disabled={publishingRevocation || !identity || !successorKey.trim()}
-            >
-              {publishingRevocation ? 'Signing & publishing…' : 'Sign & publish pre-commitment'}
-            </button>
-            <button
-              className="btn danger"
-              onClick={() => void handleRevokeKey()}
-              disabled={publishingRevocation || !identity}
-            >
-              {publishingRevocation
-                ? 'Signing & publishing…'
-                : revokeArmed
-                  ? successorKey.trim()
-                    ? 'Confirm: revoke this key and rotate — irreversible'
-                    : 'Confirm: revoke this key with no successor — irreversible'
-                  : successorKey.trim()
-                    ? 'Revoke this key & rotate to successor…'
-                    : 'Revoke this key (retire, no successor)…'}
-            </button>
-            {revokeArmed && (
-              <button className="btn" onClick={() => setRevokeArmed(false)}>
-                Cancel
-              </button>
-            )}
-          </div>
-          {revokeArmed && (
-            <p className="warn-box">
-              <strong>Last check before this becomes permanent.</strong> Make sure the successor
-              private key is backed up offline and that you can import it — rotating to a key
-              whose backup is lost points readers to a dead identity. After revoking, publish
-              under the successor key; this key stays retired forever, and anyone holding it can
-              still sign posts that readers will see under the revoked banner.
-            </p>
-          )}
-          {body && (
-            <div className="preview">
-              <h3>Preview</h3>
-              <div dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }} />
-            </div>
-          )}
-        </main>
-      )}
+            ) : (
+              <>
+                <label className="field field-title">
+                  <span>{t('write.titleLabel')}</span>
+                  <input
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder={t('write.titlePlaceholder')}
+                  />
+                </label>
+                <p className={`field-note ${title.trim().length > MAX_TITLE_CHARS ? 'over' : ''}`}>
+                  {t('write.titleCount', { n: title.trim().length, max: MAX_TITLE_CHARS })}
+                  {title.trim().length > MAX_TITLE_CHARS ? t('write.titleOver') : ''}
+                </p>
+                <label className="field field-body">
+                  <span>
+                    {t('write.bodyLabel')}{' '}
+                    <small>{t('write.bodyHint')}</small>
+                  </span>
+                  <textarea
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    rows={14}
+                    placeholder={t('write.bodyPlaceholder')}
+                  />
+                </label>
+                <p className={`field-note ${draftBodyBytes > draftBodyLimit ? 'over' : ''}`}>
+                  {t('write.bodyCount', {
+                    n: draftBodyBytes.toLocaleString(localeOf(lang)),
+                    max: draftBodyLimit.toLocaleString(localeOf(lang)),
+                    kind: t(encryptPost ? 'write.bodyKindEncrypted' : 'write.bodyKind'),
+                  })}
+                  {draftBodyBytes > draftBodyLimit ? t('write.bodyOver') : ''}
+                </p>
+                <label className="field">
+                  <span>
+                    {t('write.tagsLabel')} <small>{t('write.tagsHint')}</small>
+                  </span>
+                  <input
+                    value={tags}
+                    onChange={(e) => setTags(e.target.value)}
+                    placeholder={t('write.tagsPlaceholder')}
+                  />
+                </label>
+                <p className="field-note">
+                  {t('write.tagsCount', {
+                    n: draftTagList.length,
+                    max: MAX_TAGS,
+                    chars: MAX_TAG_CHARS,
+                  })}
+                  {draftTagList.length > MAX_TAGS ||
+                  draftTagList.some((tag) => tag.length > MAX_TAG_CHARS)
+                    ? t('write.tagsOver')
+                    : new Set(draftTagList).size !== draftTagList.length
+                      ? t('write.tagsDup')
+                      : ''}
+                </p>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={encryptPost}
+                    onChange={(e) => setEncryptPost(e.target.checked)}
+                  />
+                  <span>{t('write.encrypt')}</span>
+                </label>
+                {encryptPost && <p className="hint">{t('write.encryptBody')}</p>}
+                <div className="actions publish-row">
+                  <button
+                    className="btn primary large"
+                    onClick={() => void handlePublish()}
+                    disabled={publishing || draftOverLimit}
+                  >
+                    {publishing ? t('write.publishing') : t('write.publish')}
+                  </button>
+                  <span className="muted-small">
+                    {draftOverLimit
+                      ? t('write.overLimit')
+                      : t('write.as', { pseudonym: identity.pseudonym })}
+                  </span>
+                </div>
+                <p className="hint">
+                  {draftRestored ? t('write.draftRestored') : ''}
+                  {t('write.draft')}
+                </p>
+                <p className="honest">{t('write.limits')}</p>
+                {publishedKey && (
+                  <section className="key-card">
+                    <h2>{t('write.keyTitle')}</h2>
+                    <p>{t('write.keyBody')}</p>
+                    <textarea
+                      readOnly
+                      rows={2}
+                      value={publishedKey}
+                      onFocus={(e) => e.target.select()}
+                      aria-label={t('write.keyTitle')}
+                    />
+                    <div className="actions">
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(publishedKey)
+                            .then(() => setKeyCopied(true))
+                            .catch(() => setNotice(t('notice.copyKeyFailed')))
+                        }}
+                      >
+                        {keyCopied ? t('write.keyCopied') : t('write.copyKey')}
+                      </button>
+                      <button className="btn ghost" onClick={() => setPublishedKey(null)}>
+                        {t('write.hideKey')}
+                      </button>
+                    </div>
+                  </section>
+                )}
+                {body && (
+                  <section className="preview">
+                    <h2>{t('write.preview')}</h2>
+                    {title.trim() && <h3 className="preview-title">{title}</h3>}
+                    <div
+                      className="post-body"
+                      dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }}
+                    />
+                  </section>
+                )}
 
-      {tab === 'identity' && (
-        <main className="identity-panel">
-          <h1>Your identity</h1>
-          <p className="hint">
-            An identity is an Ed25519 keypair generated in this browser. The public key is your
-            pseudonym — the byline readers follow. The private key never leaves this device.
-            There is no account to suspend because there is no account.
-          </p>
-          {identity ? (
-            <>
-              <div className="id-card">
-                <p><strong>Pseudonym:</strong> {identity.pseudonym}</p>
-                <p><strong>Public key:</strong> <code>{identity.publicKeyHex}</code></p>
-                <p><strong>Fingerprint:</strong> <code>{shortKey(identity.publicKeyHex)}</code></p>
+                <details className="panel">
+                  <summary>{t('tipsForm.title')}</summary>
+                  <p className="hint">{t('tipsForm.body')}</p>
+                  {tipList.length > 0 && (
+                    <div className="tips-list">
+                      {tipList.map((a, i) => (
+                        <p key={a.address}>
+                          <strong>{a.network}:</strong> <code>{a.address}</code>
+                          {a.label ? ` (${a.label})` : ''}{' '}
+                          <button className="btn tiny" onClick={() => handleRemoveTipAddress(i)}>
+                            {t('common.remove')}
+                          </button>
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                  <div className="inline-form">
+                    <select
+                      value={tipNetwork}
+                      onChange={(e) => setTipNetwork(e.target.value)}
+                      aria-label={t('tipsForm.address')}
+                    >
+                      {SUPPORTED_NETWORKS.map((n) => (
+                        <option key={n} value={n}>{n}</option>
+                      ))}
+                    </select>
+                    <input
+                      value={tipAddress}
+                      onChange={(e) => setTipAddress(e.target.value)}
+                      placeholder={t('tipsForm.address')}
+                      spellCheck={false}
+                    />
+                    <input
+                      value={tipLabel}
+                      onChange={(e) => setTipLabel(e.target.value)}
+                      placeholder={t('tipsForm.label')}
+                      spellCheck={false}
+                    />
+                    <button
+                      className="btn small"
+                      onClick={handleAddTipAddress}
+                      disabled={tipList.length >= 8 || !tipAddress.trim()}
+                    >
+                      {t('tipsForm.add')}
+                    </button>
+                  </div>
+                  <div className="actions">
+                    <button
+                      className="btn"
+                      onClick={() => void handlePublishTips()}
+                      disabled={publishingTips || tipList.length === 0}
+                    >
+                      {publishingTips ? t('tipsForm.publishing') : t('tipsForm.publish')}
+                    </button>
+                    {tipList.length > 0 && (
+                      <span className="muted-small">
+                        {t('tipsForm.count', { n: tipList.length })}
+                      </span>
+                    )}
+                    <button
+                      className="btn danger"
+                      onClick={() => void handleRetractTips()}
+                      disabled={publishingTips}
+                    >
+                      {retractTipsArmed ? t('tipsForm.retractConfirm') : t('tipsForm.retract')}
+                    </button>
+                    {retractTipsArmed && (
+                      <button className="btn ghost" onClick={() => setRetractTipsArmed(false)}>
+                        {t('common.cancel')}
+                      </button>
+                    )}
+                  </div>
+                  {retractTipsArmed && (
+                    <p className="warn-box">
+                      <strong>{t('tipsForm.retractWarningTitle')}</strong>{' '}
+                      {t('tipsForm.retractWarning')}
+                    </p>
+                  )}
+                </details>
+
+                <details className="panel">
+                  <summary>{t('revoke.title')}</summary>
+                  <p className="hint">{t('revoke.body')}</p>
+                  {keyStatuses.get(identity.publicKeyHex) && (
+                    <p className="hint">
+                      {t('revoke.current', {
+                        state: t(
+                          `state.${keyStatuses.get(identity.publicKeyHex)?.state}` as MessageKey,
+                        ),
+                        seq:
+                          keyStatuses.get(identity.publicKeyHex)?.seq != null
+                            ? t('revoke.seqSuffix', {
+                                seq: keyStatuses.get(identity.publicKeyHex)?.seq ?? '',
+                              })
+                            : '',
+                      })}
+                    </p>
+                  )}
+                  <div className="inline-form">
+                    <input
+                      value={successorKey}
+                      onChange={(e) => {
+                        setSuccessorKey(e.target.value)
+                        setRevokeArmed(false)
+                      }}
+                      placeholder={t('revoke.successorPlaceholder')}
+                      spellCheck={false}
+                      style={{ flex: '1 1 320px' }}
+                    />
+                    <label className="seq-field">
+                      {t('revoke.seq')}
+                      <input
+                        value={revocationSeq}
+                        onChange={(e) => {
+                          setRevocationSeq(e.target.value)
+                          setRevokeArmed(false)
+                        }}
+                        inputMode="numeric"
+                        spellCheck={false}
+                      />
+                    </label>
+                  </div>
+                  <p className="hint">{t('revoke.hint')}</p>
+                  <div className="actions">
+                    <button
+                      className="btn"
+                      onClick={() => void handlePublishCommitment()}
+                      disabled={publishingRevocation || !successorKey.trim()}
+                    >
+                      {publishingRevocation ? t('tipsForm.publishing') : t('revoke.commit')}
+                    </button>
+                    <button
+                      className="btn danger"
+                      onClick={() => void handleRevokeKey()}
+                      disabled={publishingRevocation}
+                    >
+                      {publishingRevocation
+                        ? t('tipsForm.publishing')
+                        : revokeArmed
+                          ? successorKey.trim()
+                            ? t('revoke.rotateConfirm')
+                            : t('revoke.retireConfirm')
+                          : successorKey.trim()
+                            ? t('revoke.rotate')
+                            : t('revoke.retire')}
+                    </button>
+                    {revokeArmed && (
+                      <button className="btn ghost" onClick={() => setRevokeArmed(false)}>
+                        {t('common.cancel')}
+                      </button>
+                    )}
+                  </div>
+                  {revokeArmed && (
+                    <p className="warn-box">
+                      <strong>{t('revoke.warningTitle')}</strong> {t('revoke.warning')}
+                    </p>
+                  )}
+                </details>
+              </>
+            )}
+          </main>
+        )}
+
+        {tab === 'network' && network && (
+          <main className="network">
+            <header className="page-head">
+              <h1>{t('network.title')}</h1>
+              <p>{t('network.sub')}</p>
+            </header>
+
+            <section className={`network-switch ${network.enabled ? 'on' : ''}`}>
+              <div>
+                <h2>{network.enabled ? t('network.on') : t('network.off')}</h2>
+                <p>{network.enabled ? t('network.onBody') : t('network.offBody')}</p>
+                <p className="muted-small">
+                  {t('network.thisNode')}
+                  {network.node_name ? ` · ${network.node_name}` : ''} ·{' '}
+                  {t('network.postsHere', { n: network.post_count })}
+                </p>
               </div>
-              <h2>Back up your private key</h2>
-              <p className="hint">
-                Anyone with this key can publish as you. Store it offline — on paper, in a password
-                manager, anywhere except a chat message. Lose it and the pseudonym is gone: there is
-                no password reset, because there is nobody to reset it with.
-              </p>
-              <textarea readOnly rows={2} value={backupHex(identity)} onFocus={(e) => e.target.select()} />
-              <div className="writer-actions">
-                <button className="btn danger" onClick={handleForgetIdentity}>
-                  {forgetArmed
-                    ? 'Confirm: forget this identity — irreversible without a backup'
-                    : 'Forget this identity in this browser…'}
+              <button
+                className="switch"
+                role="switch"
+                aria-checked={network.enabled}
+                aria-label={t('network.switchLabel')}
+                disabled={networkBusy !== null}
+                onClick={() =>
+                  void runNetwork(
+                    network.enabled ? 'disable' : 'enable',
+                    undefined,
+                    network.enabled ? 'network.disabled' : 'network.enabled',
+                  )
+                }
+              >
+                <span className="switch-knob" />
+              </button>
+            </section>
+
+            {!network.enabled && (
+              <section className="warn-box network-warning">
+                <h2>{t('network.warningTitle')}</h2>
+                <p>{t('network.warning')}</p>
+                <button
+                  className="btn primary"
+                  disabled={networkBusy !== null}
+                  onClick={() => void runNetwork('enable', undefined, 'network.enabled')}
+                >
+                  {networkBusy === 'enable' ? t('network.busy') : t('network.turnOn')}
                 </button>
-                {forgetArmed && (
-                  <button className="btn" onClick={() => setForgetArmed(false)}>
-                    Cancel
+              </section>
+            )}
+
+            {networkMessage && (
+              <p
+                className={networkMessage.kind === 'error' ? 'message error' : 'message ok'}
+                role={networkMessage.kind === 'error' ? 'alert' : 'status'}
+              >
+                {networkMessage.text}
+              </p>
+            )}
+
+            <section className="network-add">
+              <h2>{t('network.addTitle')}</h2>
+              <p className="hint">
+                {network.enabled ? t('network.addBody') : t('network.addOff')}
+              </p>
+              <div className="inline-form">
+                <input
+                  value={peerUrl}
+                  onChange={(e) => setPeerUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && network.enabled && peerUrl.trim()) {
+                      void runNetwork('add_peer', peerUrl.trim(), 'network.added')
+                    }
+                  }}
+                  placeholder={t('network.addPlaceholder')}
+                  aria-label={t('network.addTitle')}
+                  disabled={!network.enabled}
+                  spellCheck={false}
+                />
+                <button
+                  className="btn primary"
+                  disabled={!network.enabled || !peerUrl.trim() || networkBusy !== null}
+                  onClick={() =>
+                    void runNetwork('add_peer', peerUrl.trim(), 'network.added')
+                  }
+                >
+                  {networkBusy === 'add_peer' ? t('network.busy') : t('network.add')}
+                </button>
+              </div>
+            </section>
+
+            <section className="network-peers">
+              <div className="peers-head">
+                <h2>{t('network.peersTitle')}</h2>
+                {network.enabled && network.peers.length > 0 && (
+                  <button
+                    className="btn"
+                    disabled={networkBusy !== null}
+                    onClick={() =>
+                      void runNetwork('sync_now', undefined, 'network.synced')
+                    }
+                  >
+                    {networkBusy === 'sync_now' ? t('network.syncing') : t('network.syncNow')}
                   </button>
                 )}
               </div>
-              {forgetArmed && (
+              {network.peers.length === 0 ? (
+                <EmptyState
+                  title={t('network.noPeersTitle')}
+                  body={t('network.noPeersBody')}
+                />
+              ) : (
+                <ul className="peer-list">
+                  {network.peers.map((peer) => (
+                    <li key={peer.url} className="peer">
+                      <div className="peer-main">
+                        <span
+                          className={`peer-dot ${peer.last_error ? 'bad' : peer.last_sync ? 'ok' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <p className="peer-url">{peer.url}</p>
+                          <p className="muted-small">
+                            {peer.last_sync
+                              ? t('network.lastSync', {
+                                  when: formatSync(lang, peer.last_sync),
+                                })
+                              : t('network.neverSynced')}{' '}
+                            · {t('network.received', { n: peer.posts_received })}
+                          </p>
+                          {peer.last_error && (
+                            <p className="peer-error">
+                              {t('network.peerError', { error: peer.last_error })}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        className="btn small ghost"
+                        disabled={networkBusy !== null}
+                        onClick={() =>
+                          void runNetwork('remove_peer', peer.url, 'network.removed')
+                        }
+                      >
+                        {t('network.removePeer')}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </main>
+        )}
+
+        {tab === 'identity' && (
+          <main className="identity-panel">
+            <header className="page-head">
+              <h1>{t('identity.title')}</h1>
+              <p>{t('identity.sub')}</p>
+            </header>
+            {identity ? (
+              <>
+                <section className="id-card">
+                  <span className="id-label">{t('identity.pseudonym')}</span>
+                  <p className="id-pseudonym">{identity.pseudonym}</p>
+                  <span className="id-label">{t('identity.fingerprint')}</span>
+                  <p><code>{shortKey(identity.publicKeyHex)}</code></p>
+                </section>
+                <section className="key-card">
+                  <h2>{t('identity.backupTitle')}</h2>
+                  <p>{t('identity.backupBody')}</p>
+                  <textarea
+                    readOnly
+                    rows={2}
+                    value={backupHex(identity)}
+                    onFocus={(e) => e.target.select()}
+                    aria-label={t('identity.backupTitle')}
+                  />
+                  <div className="actions">
+                    <button className="btn" onClick={copyRecoveryKey}>
+                      {recoveryCopied ? t('common.copied') : t('identity.copyKey')}
+                    </button>
+                    <button className="btn danger" onClick={handleForgetIdentity}>
+                      {forgetArmed ? t('identity.forgetConfirm') : t('identity.forget')}
+                    </button>
+                    {forgetArmed && (
+                      <button className="btn ghost" onClick={() => setForgetArmed(false)}>
+                        {t('common.cancel')}
+                      </button>
+                    )}
+                  </div>
+                  {forgetArmed && (
+                    <p className="warn-box">
+                      <strong>{t('identity.forgetWarningTitle')}</strong>{' '}
+                      {t('identity.forgetWarning', { pseudonym: identity.pseudonym })}
+                    </p>
+                  )}
+                </section>
+              </>
+            ) : (
+              <EmptyState
+                title={t('identity.noneTitle')}
+                body={t('identity.noneBody')}
+                action={t('identity.create')}
+                onAction={() => {
+                  handleCreateIdentity()
+                  setWelcomeDone(true)
+                  go('welcome')
+                }}
+              />
+            )}
+
+            <section className="plain-section">
+              <h2>{t('identity.importTitle')}</h2>
+              <p className="hint">
+                {t('identity.importBody')}
+                {identity
+                  ? t('identity.importReplaces', { pseudonym: identity.pseudonym })
+                  : ''}
+              </p>
+              <input
+                value={importKey}
+                onChange={(e) => {
+                  setImportKey(e.target.value)
+                  setImportArmed(false)
+                }}
+                placeholder={t('identity.importPlaceholder')}
+                aria-label={t('identity.importTitle')}
+                spellCheck={false}
+              />
+              <div className="actions">
+                <button className="btn" onClick={handleImportIdentity} disabled={!importKey.trim()}>
+                  {identity && importArmed
+                    ? t('identity.importConfirm', { pseudonym: identity.pseudonym })
+                    : identity
+                      ? t('identity.importReplacing')
+                      : t('identity.import')}
+                </button>
+                {identity && importArmed && (
+                  <button className="btn ghost" onClick={() => setImportArmed(false)}>
+                    {t('common.cancel')}
+                  </button>
+                )}
+              </div>
+              {identity && importArmed && (
                 <p className="warn-box">
-                  <strong>Last check.</strong> This deletes the private key from this browser.
-                  If you have not backed it up offline, the pseudonym {identity.pseudonym} is
-                  gone forever — there is no password reset, because there is nobody to reset
-                  it with. Your published posts stay on the network either way.
+                  <strong>{t('identity.forgetWarningTitle')}</strong>{' '}
+                  {t('identity.importWarning', { pseudonym: identity.pseudonym })}
                 </p>
               )}
-            </>
-          ) : (
-            <div className="writer-actions">
-              <button className="btn primary" onClick={handleCreateIdentity}>
-                Generate my anonymous identity
-              </button>
-            </div>
-          )}
-          <h2>Import an existing identity</h2>
-          <p className="hint">
-            Paste the 64-hex-character private key from a backup (a legacy 128-hex-character backup is also accepted).
-            {identity
-              ? ` Importing replaces ${identity.pseudonym} in this browser — back up its private key above first if you ever want it back.`
-              : ''}
-          </p>
-          <input
-            value={importKey}
-            onChange={(e) => {
-              setImportKey(e.target.value)
-              setImportArmed(false)
-            }}
-            placeholder="64 hex characters…"
-            spellCheck={false}
-          />
-          <div className="writer-actions">
-            <button className="btn" onClick={handleImportIdentity} disabled={!importKey.trim()}>
-              {identity && importArmed
-                ? `Confirm: replace ${identity.pseudonym} with the imported identity`
-                : identity
-                  ? 'Import identity (replaces current)…'
-                  : 'Import identity'}
-            </button>
-            {identity && importArmed && (
-              <button className="btn" onClick={() => setImportArmed(false)}>
-                Cancel
-              </button>
-            )}
-          </div>
-          {identity && importArmed && (
-            <p className="warn-box">
-              <strong>Last check.</strong> The current private key will be overwritten in this
-              browser. Without an offline backup of it, {identity.pseudonym} cannot be
-              recovered here. Published posts stay on the network either way.
-            </p>
-          )}
-        </main>
-      )}
+            </section>
 
-      <footer>
-        <p>
-          CypherStack v0.1 — an open protocol, not a company. No central server, no accounts,
-          no logs, no global takedown. Moderation is yours: follow and block locally.
-          Voluntary tips are live: authors publish signed payment addresses and readers tip them
-          directly — no processor, no cut. Encrypted posts are live too: an author can lock a
-          post's body behind a key they sell or share through their own channel, while the title
-          stays public. Key revocation is live too: authors can pre-commit to a successor key
-          and later revoke or rotate, and readers see a verified banner on posts from a retired
-          key — a warning, never a takedown. Author retract is live too: you can sign a
-          tombstone for your own post or locked envelope and nodes that verify it stop
-          serving it — copies already downloaded are not erased, and a key already
-          shared still opens them. <a href="https://github.com/ScorpionCodeBr/cypherstack" target="_blank" rel="noreferrer">Contribute on GitHub</a>.
-        </p>
-      </footer>
+            <details className="panel">
+              <summary>{t('advanced.title')}</summary>
+              <p className="hint">{t('advanced.sub')}</p>
+              <h3>{t('advanced.nodeTitle')}</h3>
+              <p className="hint">{t('advanced.nodeBody')}</p>
+              <div className="inline-form">
+                <input
+                  value={nodeDraft ?? nodeUrl}
+                  onChange={(e) => setNodeDraft(e.target.value)}
+                  aria-label={t('advanced.nodeLabel')}
+                  spellCheck={false}
+                />
+                <button className="btn small" onClick={applyNodeDraft}>
+                  {t('advanced.nodeSave')}
+                </button>
+                <button className="btn small ghost" onClick={resetNode}>
+                  {t('advanced.nodeReset')}
+                </button>
+              </div>
+              <h3>{t('advanced.techTitle')}</h3>
+              <p className="hint">{t('advanced.techBody')}</p>
+              {identity && (
+                <p className="cid">
+                  {t('advanced.publicKey')}: <code>{identity.publicKeyHex}</code>
+                </p>
+              )}
+              {blocked.size > 0 && (
+                <>
+                  <h3>{t('advanced.blockedTitle')}</h3>
+                  <p className="hint">{t('advanced.blockedBody', { n: blocked.size })}</p>
+                  <ul className="blocked-list">
+                    {[...blocked].map((author) => (
+                      <li key={author}>
+                        <code>anon-{author.slice(0, 12)}</code>
+                        <button className="btn tiny" onClick={() => toggleBlock(author)}>
+                          {t('advanced.unblock')}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </details>
+          </main>
+        )}
+
+        <footer>
+          <p className="footer-line">{t('brand.line')}</p>
+          <p>
+            {t('footer')}{' '}
+            <a
+              href="https://github.com/ScorpionCodeBr/cypherstack"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t('footer.contribute')}
+            </a>
+            .
+          </p>
+        </footer>
+      </div>
     </div>
   )
+}
+
+type IconName = 'book' | 'people' | 'search' | 'pen' | 'network' | 'key'
+
+/** Small stroke icons, drawn here — no icon font, no network. */
+function Icon({ name }: { name: IconName }) {
+  const paths: Record<IconName, ReactNode> = {
+    book: (
+      <>
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+      </>
+    ),
+    people: (
+      <>
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+        <circle cx="9" cy="7" r="4" />
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </>
+    ),
+    search: (
+      <>
+        <circle cx="11" cy="11" r="7" />
+        <path d="m21 21-4.3-4.3" />
+      </>
+    ),
+    pen: (
+      <>
+        <path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      </>
+    ),
+    network: (
+      <>
+        <circle cx="12" cy="5" r="2.5" />
+        <circle cx="5" cy="19" r="2.5" />
+        <circle cx="19" cy="19" r="2.5" />
+        <path d="M10.8 7.2 6.4 16.7M13.2 7.2l4.4 9.5M7.5 19h9" />
+      </>
+    ),
+    key: (
+      <>
+        <circle cx="7.5" cy="15.5" r="4.5" />
+        <path d="m11 12 9.5-9.5M16 7l3 3M13 10l2 2" />
+      </>
+    ),
+  }
+  return (
+    <svg
+      className="icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  )
+}
+
+/** A warm empty state: what this place is, and the next step as a
+ *  button — never a dead end, never an instruction to a terminal. */
+function EmptyState({
+  title,
+  body,
+  action,
+  onAction,
+  secondAction,
+  onSecondAction,
+}: {
+  title: string
+  body: string
+  action?: string
+  onAction?: () => void
+  secondAction?: string
+  onSecondAction?: () => void
+}) {
+  return (
+    <section className="empty">
+      <h2>{title}</h2>
+      <p>{body}</p>
+      {(action || secondAction) && (
+        <div className="actions">
+          {action && (
+            <button className="btn primary" onClick={onAction}>
+              {action}
+            </button>
+          )}
+          {secondAction && (
+            <button className="btn" onClick={onSecondAction}>
+              {secondAction}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** A peer's last exchange, whether the backend speaks ISO text,
+ *  epoch seconds, or epoch milliseconds. */
+function formatSync(lang: Lang, value: string | number): string {
+  const date =
+    typeof value === 'number'
+      ? new Date(value > 1e12 ? value : value * 1000)
+      : new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString(localeOf(lang), {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 
 // Retract control, shown only on your own posts and locked
@@ -1969,11 +2714,13 @@ export default function App() {
 // plainly, the second signs and publishes the tombstone. It stops
 // the click from selecting the post card underneath.
 function RetractButton({
+  t,
   post,
   armed,
   busy,
   onRetract,
 }: {
+  t: Translator
   post: { cid: string; author: string }
   armed: boolean
   busy: boolean
@@ -1982,29 +2729,21 @@ function RetractButton({
   const locked = post.cid.startsWith('cs1-enc-')
   return (
     <p className="retract-row" onClick={(e) => e.stopPropagation()}>
-      <button
-        className="btn small"
-        disabled={busy}
-        onClick={() => void onRetract(post)}
-      >
+      <button className="btn small ghost" disabled={busy} onClick={() => void onRetract(post)}>
         {busy
-          ? 'signing & publishing…'
+          ? t('retract.busy')
           : armed
-            ? 'sign & publish retract tombstone'
+            ? t('retract.confirm')
             : locked
-              ? 'retract this locked post'
-              : 'retract this post'}
+              ? t('retract.locked')
+              : t('retract.post')}
       </button>
       {armed && !busy && (
         <span className="hint">
           {' '}
-          Nodes that verify it stop serving this{' '}
-          {locked ? 'locked post' : 'post'} and pass the tombstone
-          on. Copies already downloaded or archived are not erased
-          {locked
-            ? ', and a key already sold or shared still opens them'
-            : ''}
-          , and this cannot be unsigned.
+          {t('retract.warning', {
+            locked: locked ? t('retract.warningLocked') : '',
+          })}
         </span>
       )}
     </p>
@@ -2012,10 +2751,12 @@ function RetractButton({
 }
 
 function RevocationBanner({
+  t,
   status,
   follows,
   onFollow,
 }: {
+  t: Translator
   status: KeyStatus | undefined
   follows: Set<string>
   onFollow: (author: string) => void
@@ -2034,8 +2775,7 @@ function RevocationBanner({
   if (status.state === 'committed') {
     return (
       <p className="revocation-note" onClick={(e) => e.stopPropagation()}>
-        Key pre-commitment published: this author has committed to a successor key (hash only;
-        the successor is not yet revealed). The key itself is not revoked.
+        {t('banner.committed')}
       </p>
     )
   }
@@ -2045,28 +2785,23 @@ function RevocationBanner({
       {status.state === 'rotated' && successor ? (
         <>
           <p>
-            <strong>This key has been revoked and rotated.</strong> The author key is retired;
-            the successor key is <span className="author">anon-{successor.slice(0, 12)}</span>{' '}
-            (<code>{successor}</code>).{' '}
+            <strong>{t('banner.rotatedTitle')}</strong>{' '}
+            {t('banner.rotatedBody', { successor: `anon-${successor.slice(0, 12)}` })}{' '}
+            <code>{successor}</code>.
             {status.committed
-              ? 'This rotation matches a successor commitment the author published with an earlier sequence number — a committed rotation.'
-              : 'This rotation does not match any earlier successor commitment — an uncommitted rotation. Anyone holding this key could have signed it, so verify the successor out-of-band before trusting it.'}
+              ? t('banner.committedRotation')
+              : t('banner.uncommittedRotation')}
           </p>
-          <p>
-            Posts from the old key remain readable: revocation is not a takedown, and post
-            timestamps are author-asserted. Following the successor is your choice — nothing
-            transfers automatically.
-          </p>
+          <p>{t('banner.staysReadable')}</p>
           <button className="btn tiny" onClick={() => onFollow(successor)}>
-            {follows.has(successor) ? '✓ following successor' : '+ follow successor'}
+            {follows.has(successor)
+              ? t('banner.followingSuccessor')
+              : t('banner.followSuccessor')}
           </button>
         </>
       ) : (
         <p>
-          <strong>This key has been revoked.</strong> The author key is retired with no successor
-          named. Anyone holding the key could have signed the revocation, so treat new posts
-          from this key with suspicion. Posts remain readable: revocation is not a takedown, and
-          post timestamps are author-asserted.
+          <strong>{t('banner.revokedTitle')}</strong> {t('banner.revokedBody')}
         </p>
       )}
     </div>
@@ -2074,6 +2809,8 @@ function RevocationBanner({
 }
 
 function LockedPostCard({
+  t,
+  lang,
   post,
   verified,
   follows,
@@ -2085,6 +2822,8 @@ function LockedPostCard({
   retracting,
   onRetract,
 }: {
+  t: Translator
+  lang: Lang
   post: EncryptedPost
   verified: boolean | undefined
   follows: Set<string>
@@ -2110,91 +2849,112 @@ function LockedPostCard({
       setError(null)
     } catch {
       setUnlocked(null)
-      setError('Decryption failed — wrong key, or the envelope was tampered with.')
+      setError(t('locked.failed'))
     }
   }
 
   return (
-    <li className="card locked">
-      <h2>{post.title}</h2>
-      <div className="meta">
-        <span className="author">anon-{post.author.slice(0, 12)}</span>
-        <span className="date">{formatDate(post.created_at)}</span>
-        <span className={`badge ${verified === true ? 'ok' : verified === false ? 'bad' : ''}`}>
-          {verified === true ? '✓ signature valid' : verified === false ? '✗ signature INVALID' : '… verifying'}
-        </span>
-        <span className="badge">🔒 encrypted</span>
-        <button className="btn tiny" onClick={() => onFollow(post.author)}>
-          {follows.has(post.author) ? '✓ following' : '+ follow'}
-        </button>
-        <button className="btn tiny" onClick={() => onBlock(post.author)}>
-          block author
-        </button>
-      </div>
-      <RevocationBanner status={status} follows={follows} onFollow={onFollow} />
-      <p className="excerpt">
-        This post is encrypted — only readers with the decryption key can read it. The author
-        sells or shares the key through their own channel; the node hosts only the envelope.
-      </p>
-      <div className="tags">
-        {post.tags.map((t) => (
-          <span key={t} className="tag">#{t}</span>
-        ))}
-      </div>
-      {unlocked === null ? (
-        <div className="unlock-form">
-          <input
-            value={keyInput}
-            onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="paste the 64-hex-character key…"
-            spellCheck={false}
-          />
-          <button className="btn small" onClick={handleUnlock} disabled={!keyInput.trim()}>
-            Unlock locally
-          </button>
-          {error && <span className="warn">{error}</span>}
+    <li>
+      <article className="card locked">
+        <p className="locked-eyebrow">{t('locked.badge')}</p>
+        <h2>{post.title}</h2>
+        <div className="meta">
+          <span className="author">anon-{post.author.slice(0, 12)}</span>
+          <span className="date">{formatDate(lang, post.created_at)}</span>
+          <span className={`badge ${verified === true ? 'ok' : verified === false ? 'bad' : ''}`}>
+            {verified === true
+              ? `✓ ${t('meta.valid')}`
+              : verified === false
+                ? `✗ ${t('meta.invalid')}`
+                : t('meta.verifying')}
+          </span>
+          {own ? (
+            <span className="badge">{t('meta.own')}</span>
+          ) : (
+            <>
+              <button className="btn tiny" onClick={() => onFollow(post.author)}>
+                {follows.has(post.author) ? t('meta.following') : t('meta.follow')}
+              </button>
+              <button className="btn tiny ghost" onClick={() => onBlock(post.author)}>
+                {t('meta.block')}
+              </button>
+            </>
+          )}
         </div>
-      ) : (
-        <>
-          <div
-            className="post-body"
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(unlocked) }}
+        <RevocationBanner t={t} status={status} follows={follows} onFollow={onFollow} />
+        <p className="excerpt">{t('locked.body')}</p>
+        {post.tags.length > 0 && (
+          <div className="tags">
+            {post.tags.map((tag) => (
+              <span key={tag} className="tag">#{tag}</span>
+            ))}
+          </div>
+        )}
+        {unlocked === null ? (
+          <div className="unlock-form">
+            <input
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              placeholder={t('locked.placeholder')}
+              aria-label={t('locked.placeholder')}
+              spellCheck={false}
+            />
+            <button className="btn small" onClick={handleUnlock} disabled={!keyInput.trim()}>
+              {t('locked.unlock')}
+            </button>
+            {error && <span className="warn">{error}</span>}
+          </div>
+        ) : (
+          <>
+            <div
+              className="post-body"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(unlocked) }}
+            />
+            <button
+              className="btn small ghost"
+              onClick={() => {
+                setUnlocked(null)
+                setKeyInput('')
+              }}
+            >
+              {t('locked.lockAgain')}
+            </button>
+          </>
+        )}
+        {own && (
+          <RetractButton
+            t={t}
+            post={post}
+            armed={retractArmed}
+            busy={retracting}
+            onRetract={onRetract}
           />
-          <button
-            className="btn small"
-            onClick={() => {
-              setUnlocked(null)
-              setKeyInput('')
-            }}
-          >
-            Lock again
-          </button>
-        </>
-      )}
-      {own && (
-        <RetractButton
-          post={post}
-          armed={retractArmed}
-          busy={retracting}
-          onRetract={onRetract}
-        />
-      )}
-      <p className="cid">CID: <code>{post.cid}</code></p>
+        )}
+        <p className="cid">
+          {t('post.technical')}: <code>{post.cid}</code>
+        </p>
+      </article>
     </li>
   )
 }
 
 function PostMeta({
+  t,
+  lang,
   post,
   verified,
   follows,
   onFollow,
   onBlock,
   nodeUrl,
+  own,
   tipProfile,
   onTipProfile,
 }: {
+  t: Translator
+  lang: Lang
   post: Post
+  own: boolean
   verified: boolean | undefined
   follows: Set<string>
   onFollow: (author: string) => void
@@ -2236,32 +2996,23 @@ function PostMeta({
     setTipsOpen(true)
     if (tipsChecked || tipsLoading) return
     setTipsLoading(true)
-    const remembered =
-      loadCachedTipProfiles(localStorage)?.profiles ?? []
+    const remembered = loadCachedTipProfiles(localStorage)?.profiles ?? []
     try {
       const client = new NodeClient(nodeUrl)
       const profile = await client.fetchTips(post.author)
-      const learned = await learnedTipProfile(
-        post.author,
-        profile,
-        remembered,
-      )
+      const learned = await learnedTipProfile(post.author, profile, remembered)
       if (learned) {
         onTipProfile([[post.author, learned] as const])
       } else if (profile !== null && !tips) {
         // The node answered with a profile that does not verify
         // for this author (forged, tampered, or a stranger's):
         // show nothing from it, and say why.
-        setTipsError(
-          'This node returned a tip profile that does not verify for this author — nothing is shown from it.',
-        )
+        setTipsError(t('tips.unverified'))
       }
       // A 404 (profile === null) with a remembered profile keeps
       // the remembered one: this node simply does not hold it.
     } catch {
-      if (!tips) {
-        setTipsError('Could not load tip addresses from this node.')
-      }
+      if (!tips) setTipsError(t('tips.loadFailed'))
       // With a remembered profile, an unreachable node changes
       // nothing: the verified panel stays.
     } finally {
@@ -2275,54 +3026,52 @@ function PostMeta({
       await navigator.clipboard.writeText(address)
       setCopied(address)
     } catch {
-      setTipsError('Copy failed — select the address manually.')
+      setTipsError(t('tips.copyFailed'))
     }
   }
 
   return (
     <div className="meta" onClick={(e) => e.stopPropagation()}>
       <span className="author">anon-{post.author.slice(0, 12)}</span>
-      <span className="date">{formatDate(post.created_at)}</span>
+      <span className="date">{formatDate(lang, post.created_at)}</span>
       <span className={`badge ${verified === true ? 'ok' : verified === false ? 'bad' : ''}`}>
-        {verified === true ? '✓ signature valid' : verified === false ? '✗ signature INVALID' : '… verifying'}
+        {verified === true
+          ? `✓ ${t('meta.valid')}`
+          : verified === false
+            ? `✗ ${t('meta.invalid')}`
+            : t('meta.verifying')}
       </span>
-      <button className="btn tiny" onClick={() => onFollow(post.author)}>
-        {follows.has(post.author) ? '✓ following' : '+ follow'}
-      </button>
-      <button className="btn tiny" onClick={() => onBlock(post.author)}>
-        block author
-      </button>
-      <button className="btn tiny" onClick={() => void loadTips()}>
-        {tipsOpen ? 'hide tips' : 'tip author'}
-      </button>
+      {own ? (
+        <span className="badge">{t('meta.own')}</span>
+      ) : (
+      <span className="meta-actions">
+        <button className="btn tiny" onClick={() => onFollow(post.author)}>
+          {follows.has(post.author) ? t('meta.following') : t('meta.follow')}
+        </button>
+        <button className="btn tiny" onClick={() => void loadTips()}>
+          {tipsOpen ? t('meta.hideTips') : t('meta.tip')}
+        </button>
+        <button className="btn tiny ghost" onClick={() => onBlock(post.author)}>
+          {t('meta.block')}
+        </button>
+      </span>
+      )}
       {tipsOpen && (
         <div className="tips-panel">
-          {tips === undefined && tipsLoading && !tipsError && (
-            <span>loading…</span>
-          )}
+          {tips === undefined && tipsLoading && !tipsError && <span>{t('tips.loading')}</span>}
           {tipsError && <span className="warn">{tipsError}</span>}
-          {tips === undefined && tipsChecked && !tipsError && (
-            <span>This author has not published tip addresses on this node.</span>
-          )}
-          {tips && tips.addresses.length === 0 && (
-            <span>
-              This author has retracted their tip addresses — do not send to any address they
-              published before.
-            </span>
-          )}
+          {tips === undefined && tipsChecked && !tipsError && <span>{t('tips.none')}</span>}
+          {tips && tips.addresses.length === 0 && <span>{t('tips.retracted')}</span>}
           {tips && tips.addresses.length > 0 && (
             <>
-              <p>
-                Voluntary tips — no platform, no cut. Verify the full address before sending
-                anything: a payment sent to a wrong address cannot be reversed.
-              </p>
+              <p>{t('tips.voluntary')}</p>
               <ul>
                 {tips.addresses.map((a) => (
                   <li key={a.address}>
                     <strong>{a.network}:</strong> <code>{a.address}</code>
                     {a.label ? ` (${a.label})` : ''}
                     <button className="btn tiny" onClick={() => void copyAddress(a.address)}>
-                      {copied === a.address ? 'copied' : 'copy'}
+                      {copied === a.address ? t('common.copied') : t('common.copy')}
                     </button>
                   </li>
                 ))}
