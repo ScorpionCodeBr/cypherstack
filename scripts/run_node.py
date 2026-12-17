@@ -47,7 +47,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cypherstack.antispam import AdmissionPolicy  # noqa: E402
-from cypherstack.node import VolunteerNode  # noqa: E402
+from cypherstack.node import VolunteerNode, is_self_peer_url  # noqa: E402
 from cypherstack.pruning import PrunePolicy  # noqa: E402
 
 
@@ -130,6 +130,12 @@ def main(argv: list[str] | None = None) -> int:
                 or not parsed.netloc:
             parser.error(
                 f"--peer must be an http(s):// or ws(s):// URL: {peer!r}")
+        if is_self_peer_url(peer, args.port, bind_host=args.host,
+                            onion_address=args.onion_address):
+            parser.error(
+                f"--peer {peer!r} is this node itself (same port "
+                f"{args.port}); point --peer at the OTHER node's "
+                "address and port, or drop it to run without peers")
 
     def quota(value, default, flag):
         """CLI quota: unset keeps the default, -1 disables (None),

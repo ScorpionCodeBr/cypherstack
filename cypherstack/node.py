@@ -79,6 +79,54 @@ from .websocket import (MAX_MESSAGE_BYTES, WebSocketConnection,
 
 DEFAULT_PORT = 8777
 
+_DEFAULT_SCHEME_PORTS = {"http": 80, "ws": 80, "https": 443, "wss": 443}
+_LOOPBACK_ALIASES = {"localhost", "127.0.0.1", "::1"}
+_UNSPECIFIED_HOSTS = {"", "0.0.0.0", "::"}
+
+
+def is_self_peer_url(url: str, port: int, *,
+                     bind_host: str = "127.0.0.1",
+                     onion_address: str | None = None) -> bool:
+    """True when ``url`` can only mean this node itself, not a peer.
+
+    Copying this node's own address into ``--peer`` (the classic
+    two-terminal mistake) used to be caught only for the exact
+    ``http://127.0.0.1:<port>`` spelling: ``localhost``, ``ws://``,
+    ``0.0.0.0``, ``[::1]`` and the node's own ``.onion`` address on
+    the same port were adopted as a "peer", so every gossip round
+    synced the node with itself and reported a healthy-looking
+    zero while no other node was ever contacted. Any scheme on a
+    loopback alias at this node's port is itself, as is its own
+    onion address at any port (the onion service forwards here).
+    A node bound to one specific non-loopback address is *not*
+    reached through loopback, so a loopback URL at the same port
+    then genuinely names another local node and stays allowed.
+    A hostname that merely resolves to this machine is not caught
+    (no DNS is consulted) — an honest limit.
+    """
+    try:
+        parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        if scheme not in _DEFAULT_SCHEME_PORTS or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower().rstrip(".")
+        if onion_address and host == onion_address.lower().rstrip("."):
+            return True
+        effective_port = parsed.port or _DEFAULT_SCHEME_PORTS[scheme]
+    except ValueError:
+        return False
+    if effective_port != port:
+        return False
+    bind = (bind_host or "").strip().lower().rstrip(".")
+    if host == bind:
+        return True
+    if bind in _UNSPECIFIED_HOSTS:
+        return host in _LOOPBACK_ALIASES or host in _UNSPECIFIED_HOSTS \
+            or host.startswith("127.")
+    if bind in _LOOPBACK_ALIASES:
+        return host in _LOOPBACK_ALIASES or host in _UNSPECIFIED_HOSTS
+    return False
+
 # -- abuse bounds (internal adversarial review 2026-12-15, F1/F2/F3/F7) -----
 # Publishing is free and identities are free, so every ingress path is
 # bounded in size, count, and rate. These are local node policy, not
@@ -551,6 +599,9 @@ class VolunteerNode:
         self._status_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # Address serve() binds (its default until then); decides
+        # whether a loopback peer URL means this node itself.
+        self._bind_host = "127.0.0.1"
 
     @property
     def tls_enabled(self) -> bool:
@@ -1598,7 +1649,7 @@ class VolunteerNode:
         """
         base_url = base_url.rstrip("/")
         with self._state_lock:
-            if base_url in self.peers or base_url == self.base_url:
+            if base_url in self.peers or self._is_self_url(base_url):
                 return False
             if len(self.peers) >= MAX_NODE_PEERS:
                 return False
@@ -1637,7 +1688,7 @@ class VolunteerNode:
             for peer in directory.peer_urls:
                 if len(self.peers) >= MAX_NODE_PEERS:
                     break
-                if peer not in self.peers and peer != self.base_url:
+                if peer not in self.peers and not self._is_self_url(peer):
                     self.peers.append(peer)
                     added += 1
         return added
@@ -1650,6 +1701,10 @@ class VolunteerNode:
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             return 0
         return self.load_directory(directory, now)
+
+    def _is_self_url(self, url: str) -> bool:
+        return is_self_peer_url(url, self.port, bind_host=self._bind_host,
+                                onion_address=self.onion_address)
 
     @property
     def base_url(self) -> str:
@@ -3061,6 +3116,7 @@ class VolunteerNode:
                 else:
                     self._send_json({"error": "unknown endpoint"}, status=404)
 
+        self._bind_host = host
         self._server = _BoundedThreadingHTTPServer((host, self.port), Handler)
         if self.tls_enabled:
             context = load_server_context(self.tls_cert, self.tls_key)

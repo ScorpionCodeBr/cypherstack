@@ -29,7 +29,21 @@
   a signed list any node may publish and any reader may choose).
   Implemented 2026-12-07: `cypherstack/directory.py`, node
   `load_directory()` / `load_directory_json()`, 13 tests, see
-  `docs/PEER_DIRECTORY.md`.
+  `docs/PEER_DIRECTORY.md`. Hardened 2026-12-17 (post-v1.0
+  maintenance): a node refuses itself as a peer under any spelling
+  — copying its own address into `--peer` was caught only for the
+  exact `http://127.0.0.1:<port>`, while `localhost`, `ws://`,
+  `0.0.0.0`, `[::1]`, `https://` and its own `.onion` address were
+  adopted, so gossip synced the node with itself and reported a
+  healthy zero while no other node was ever contacted;
+  `is_self_peer_url` now covers loopback aliases on the node's
+  port under any scheme and its own onion address (also for
+  directory adoption), and `run_node.py` refuses a self `--peer`
+  at startup, pointing at the other node's port. Limits: a
+  hostname that merely resolves to this machine is not caught (no
+  DNS is consulted), and a node bound to one specific
+  non-loopback address still accepts a loopback peer at the same
+  port, which then genuinely names another local node.
 - [x] Node HTTP API over TLS by default (reverse-proxy guide + examples).
   Implemented 2026-12-08: `cypherstack/tls.py` (stdlib `ssl`, TLS 1.2+,
   self-signed cert generation via openssl), node `serve()` wraps its

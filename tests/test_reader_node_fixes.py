@@ -154,6 +154,8 @@ def test_cli_run_node_operator_errors_are_clean(tmp_path):
         ("--max-posts", "-1"),
         ("--tls-cert", "cert.pem"),
         ("--peer", "notaurl"),
+        ("--peer", "http://localhost:8777"),  # this node itself
+        ("--peer", "ws://127.0.0.1:8777"),
         ("--data", str(data_file), "--port", str(_free_port())),
         ("--data", str(tmp_path / "tls"), "--port", str(_free_port()),
          "--tls-cert", str(tmp_path / "missing-cert.pem"),

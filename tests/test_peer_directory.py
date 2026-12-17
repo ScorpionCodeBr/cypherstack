@@ -120,6 +120,32 @@ def test_node_skips_itself_when_listed(maintainer):
         assert node.peers == []
 
 
+def test_node_refuses_itself_under_any_spelling():
+    # Copying this node's own address into --peer was caught only
+    # for the exact http://127.0.0.1:<port> spelling: localhost,
+    # ws://, 0.0.0.0, [::1], https and the node's own .onion were
+    # adopted as a "peer", so gossip synced the node with itself
+    # and reported a healthy zero while no other node was contacted.
+    own_onion = "a" * 56 + ".onion"
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode("reader", Path(tmp) / "node", port=18799,
+                             onion_address=own_onion)
+        for url in ("http://localhost:18799", "ws://127.0.0.1:18799",
+                    "http://0.0.0.0:18799", "http://[::1]:18799",
+                    "https://127.0.0.1:18799", "wss://localhost:18799/",
+                    f"http://{own_onion}:18799", f"http://{own_onion}"):
+            assert node.add_peer(url) is False, url
+        assert node.peers == []
+        # Another local node (different port) and another onion are
+        # genuine peers and stay allowed.
+        assert node.add_peer("http://localhost:18800")
+        assert node.add_peer("http://" + "b" * 56 + ".onion:18799")
+        # Bound to one specific non-loopback address, loopback at
+        # the same port is a different local node, not itself.
+        node._bind_host = "192.0.2.10"
+        assert node.add_peer("http://127.0.0.1:18799")
+
+
 def test_node_rejects_forged_or_expired_directory(maintainer):
     with tempfile.TemporaryDirectory() as tmp:
         node = VolunteerNode("reader", Path(tmp) / "node", port=18798)
