@@ -39,7 +39,8 @@ from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cypherstack.node import MAX_LISTING_BYTES, _json_object, _read_limited
+from cypherstack.node import (MAX_LISTING_BYTES, _json_object,
+                                _read_limited, validate_peer_url)
 from cypherstack.status import collect_status, render_status_page
 from cypherstack.transport import open_peer
 
@@ -147,7 +148,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.peer:
         parser.error("at least one --peer is required")
-    status = collect_status(args.peer, fetch_listing)
+    peers = []
+    for peer in args.peer:
+        try:
+            # The page this writes is public and republishes every
+            # peer address, so credentials or a query token pasted
+            # into --peer are refused here — without echoing them.
+            peers.append(validate_peer_url(peer))
+        except ValueError as exc:
+            parser.error(f"--peer: {exc}")
+    status = collect_status(peers, fetch_listing)
     text = (json.dumps(status.to_dict(), indent=2) + "\n" if args.json
             else render_status_page(status))
     if args.out:

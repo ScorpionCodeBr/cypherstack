@@ -230,6 +230,64 @@ def is_self_peer_url(url: str, port: int, *,
         return _host_kind(host) in ("loopback", "unspecified")
     return False
 
+
+def validate_peer_url(url: str) -> str:
+    """Validate an operator-chosen peer base URL; return it normalized.
+
+    A node's peer list is public — ``GET /info`` serves it verbatim
+    and the status page republishes it — yet an operator ``--peer``
+    was adopted exactly as typed: a URL pasted with credentials
+    (``https://user:password@host``) or a query token was handed to
+    anyone who asked ``/info``, and a query, fragment, missing host
+    or impossible port also made a peer gossip could only ever fail
+    against, silently, every round. Signed-directory peers and the
+    reader's node address were already held to this discipline; the
+    operator's own list was the gap.
+
+    Accepted: ``http``/``https``/``ws``/``wss`` with a host and, if
+    given, a real port — loopback, LAN and ``.onion`` hosts included,
+    since the operator chose them, and a path prefix, so a node
+    behind a reverse-proxy subpath still works. Refused:
+    credentials, a query or fragment, whitespace or control
+    characters, backslashes, and anything without a host. Error
+    messages never echo the URL, so a refused secret does not land
+    in a terminal log either. The node API is unauthenticated by
+    design, so no peer needs credentials; a peer hidden behind an
+    authenticating proxy is simply not supported.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("peer URL must be a non-empty string")
+    candidate = url.strip()
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in candidate) \
+            or "\\" in candidate:
+        raise ValueError("peer URL must not contain whitespace, "
+                         "control characters or backslashes")
+    if "?" in candidate or "#" in candidate:
+        raise ValueError("peer URL must not carry a query or fragment "
+                         "(peer addresses are public; a token there "
+                         "would be served to anyone)")
+    try:
+        parsed = urlparse(candidate)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise ValueError("peer URL has an invalid host or port") from None
+    scheme = parsed.scheme.lower()
+    if scheme not in _DEFAULT_SCHEME_PORTS:
+        raise ValueError("peer URL must use http, https, ws or wss")
+    if not host or "%" in host:
+        raise ValueError("peer URL must have a plain host")
+    if "@" in parsed.netloc:
+        raise ValueError("peer URL must not carry credentials "
+                         "(peer addresses are public in /info; the "
+                         "node API needs none)")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("peer URL port must be between 1 and 65535")
+    shown_host = f"[{host}]" if ":" in host else host
+    return (f"{scheme}://{shown_host}"
+            + (f":{port}" if port else "")
+            + parsed.path.rstrip("/"))
+
 # -- abuse bounds (internal adversarial review 2026-12-15, F1/F2/F3/F7) -----
 # Publishing is free and identities are free, so every ingress path is
 # bounded in size, count, and rate. These are local node policy, not
@@ -1762,9 +1820,16 @@ class VolunteerNode:
         their choice on their network. (Peers adopted from a signed
         directory are held to public/.onion hosts instead; see
         directory.py.) The total is capped (F7) so no adoption path
-        can make every gossip round dial an unbounded fleet.
+        can make every gossip round dial an unbounded fleet. A URL
+        :func:`validate_peer_url` refuses — credentials, a query
+        token, an impossible port — is never adopted, so it can
+        neither leak through the public ``/info`` peer list nor
+        fail silently every gossip round.
         """
-        base_url = base_url.rstrip("/")
+        try:
+            base_url = validate_peer_url(base_url)
+        except ValueError:
+            return False
         with self._state_lock:
             if base_url in self.peers or self._is_self_url(base_url):
                 return False
@@ -1778,9 +1843,14 @@ class VolunteerNode:
 
         There was no way to un-adopt a peer (F7): a directory that
         turned hostile, or a peer that turned censor, was permanent
-        for the life of the process.
+        for the life of the process. The URL is normalized the
+        same way :meth:`add_peer` normalized it, so any spelling
+        of an adopted peer removes it.
         """
-        base_url = base_url.rstrip("/")
+        try:
+            base_url = validate_peer_url(base_url)
+        except ValueError:
+            return False
         with self._state_lock:
             if base_url not in self.peers:
                 return False
@@ -1870,6 +1940,10 @@ class VolunteerNode:
                 return admit(publish)
             return publish() if going() else None
 
+        try:
+            peer_url = validate_peer_url(peer_url)
+        except ValueError:
+            return 0  # credentials/query/malformed: never dialled
         scheme = urlparse(peer_url).scheme.lower()
         if scheme in ("ws", "wss"):
             # The desktop app speaks http(s) only; a volunteer node's
@@ -2081,7 +2155,11 @@ class VolunteerNode:
         ``.onion`` peer goes through the node's Tor proxy, or fails
         closed without one.
         """
-        ws_url = f"{peer_url.rstrip('/')}/gossip"
+        try:
+            peer_url = validate_peer_url(peer_url)
+        except ValueError:
+            return 0
+        ws_url = f"{peer_url}/gossip"
         try:
             conn = client_connect(ws_url, cafile=self.tls_cafile,
                                   tor_proxy=self.tor_proxy, timeout=timeout)
@@ -2279,7 +2357,11 @@ class VolunteerNode:
         ``on_post`` receives verified posts only: a pushed post that
         fails verification is dropped, never delivered.
         """
-        ws_url = f"{peer_url.rstrip('/')}/gossip"
+        try:
+            peer_url = validate_peer_url(peer_url)
+        except ValueError:
+            return 0
+        ws_url = f"{peer_url}/gossip"
         try:
             conn = client_connect(ws_url, cafile=self.tls_cafile,
                                   tor_proxy=self.tor_proxy, timeout=timeout)

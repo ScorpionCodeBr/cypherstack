@@ -133,6 +133,10 @@ const WELCOMED_KEY = 'cypherstack.welcomed'
  *  this is the plain sentence a person actually reads. */
 function peerProblem(t: Translator, code: string): string {
   const http = /^http_(\d{3})$/.exec(code)
+  // Redirects are never followed (they could dial an address the
+  // person never chose): say what to do instead of a bare code.
+  if (http && ['301', '302', '303', '307', '308'].includes(http[1]))
+    return t('network.peerProblem.redirect')
   if (http) return t('network.peerProblem.http', { code: http[1] })
   switch (code) {
     case 'unreachable':
@@ -143,6 +147,10 @@ function peerProblem(t: Translator, code: string): string {
       return t('network.peerProblem.unknown_host')
     case 'bad_response':
       return t('network.peerProblem.bad_response')
+    case 'disk_full':
+      return t('network.peerProblem.disk_full')
+    case 'tls_error':
+      return t('network.peerProblem.tls_error')
     default:
       return t('network.peerProblem.generic')
   }

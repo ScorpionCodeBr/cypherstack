@@ -121,6 +121,16 @@ twice is a no-op.
 - It does not rank or score peers, and it does not remove dead ones —
   a peer that stops answering simply yields nothing in the next gossip
   round.
+- Peer addresses are public, so they may not carry secrets: a
+  node's `/info` serves its peer list verbatim and the status page
+  republishes it, so an operator `--peer` (like a directory entry)
+  with credentials or a query token is refused before adoption,
+  without echoing it — as are a fragment, a missing host and an
+  impossible port, which gossip could only ever fail against
+  silently. Loopback, LAN, `.onion` and reverse-proxy-subpath
+  peers remain the operator's own choice; a peer behind an
+  authenticating proxy is not supported, since the node API is
+  unauthenticated by design.
 - It does not hide the peer list: anyone who can read the directory
   can see which nodes it lists. Operators who need their node address
   private should run behind Tor (see `docs/ANONYMITY.md`) and share

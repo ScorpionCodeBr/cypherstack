@@ -4072,22 +4072,29 @@ def _escape_carries_credential(
         # several-fold, the same limit the ROT47 view
         # states, and an escaped reversed encoding is a
         # triple obfuscation no claim here makes.
-        or _rot13_carries_credential(view, depth + 1)
-        or _rot47_carries_credential(view, depth + 1)
-        or _atbash_carries_credential(view, depth + 1)
-        # The keyboard-shifted check runs only on a
-        # top-level escape region: inside another
-        # substitution's escape view the unshifted
+        # These substitution and reversal checks run only
+        # on a top-level escape region: inside another
+        # substitution's escape view the re-substituted
         # gibberish of a minified bundle matches loose
-        # prefixed patterns by chance, and that triple
-        # composition is not claimed.
+        # prefixed patterns by chance (the shipped reader
+        # itself matched one through ROT13, then an escape
+        # decode, then ROT47), and that triple composition
+        # is not claimed. The double forms stay covered
+        # both ways: an escaped rotation decodes here at
+        # the top level, and a rotated escape decodes to
+        # the raw token the pattern search above finds.
         or (
             depth == 0
-            and _keyboard_shifted_carries_credential(
-                view, depth + 1
+            and (
+                _rot13_carries_credential(view, depth + 1)
+                or _rot47_carries_credential(view, depth + 1)
+                or _atbash_carries_credential(view, depth + 1)
+                or _keyboard_shifted_carries_credential(
+                    view, depth + 1
+                )
+                or _reversed_carries_credential(view, 2)
             )
         )
-        or _reversed_carries_credential(view, 2)
         for view in _escape_decoded_regions(window)
     )
 

@@ -42,12 +42,12 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cypherstack.antispam import AdmissionPolicy  # noqa: E402
-from cypherstack.node import VolunteerNode, is_self_peer_url  # noqa: E402
+from cypherstack.node import (VolunteerNode, is_self_peer_url,
+                                validate_peer_url)  # noqa: E402
 from cypherstack.pruning import PrunePolicy  # noqa: E402
 
 
@@ -124,12 +124,16 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"{flag} must not be negative")
     if (args.tls_cert is None) != (args.tls_key is None):
         parser.error("--tls-cert and --tls-key must be given together")
+    peers = []
     for peer in args.peer:
-        parsed = urlparse(peer)
-        if parsed.scheme.lower() not in ("http", "https", "ws", "wss") \
-                or not parsed.netloc:
-            parser.error(
-                f"--peer must be an http(s):// or ws(s):// URL: {peer!r}")
+        try:
+            # Never echo the typed URL back: the commonest reason to
+            # refuse one is credentials or a token pasted into it,
+            # and /info serves the peer list to anyone.
+            peer = validate_peer_url(peer)
+        except ValueError as exc:
+            parser.error(f"--peer: {exc}")
+        peers.append(peer)
         if is_self_peer_url(peer, args.port, bind_host=args.host,
                             onion_address=args.onion_address):
             parser.error(
@@ -184,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                              tls_cafile=args.tls_cafile,
                              tor_proxy=args.tor_proxy,
                              onion_address=args.onion_address)
-        for peer in args.peer:
+        for peer in peers:
             node.add_peer(peer)
         # Local deletions apply before serving or gossiping, so content
         # the operator must not hold is gone (and refused) from the first

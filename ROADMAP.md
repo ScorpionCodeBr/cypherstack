@@ -44,6 +44,21 @@
   DNS is consulted), and a node bound to one specific
   non-loopback address still accepts a loopback peer at the same
   port, which then genuinely names another local node.
+  Hardened again 2026-12-17: an operator-chosen peer URL is
+  validated before it is adopted — `GET /info` serves the peer
+  list verbatim and the status page republishes it, yet `--peer`
+  was taken exactly as typed, so credentials or a query token
+  pasted into it were handed to anyone who asked `/info`, and a
+  query, fragment, missing host or impossible port made a peer
+  gossip could only ever fail against, silently, every round;
+  `validate_peer_url` now refuses those (without echoing the
+  secret) in `add_peer`, direct sync/subscribe, `run_node.py`
+  and `status_page.py`, and normalizes the rest, so another
+  spelling of an adopted peer is the same peer. Limits: loopback,
+  LAN, `.onion` and reverse-proxy-subpath peers stay the
+  operator's choice, a peer behind an authenticating proxy is not
+  supported (the node API needs no credentials), and a well-formed
+  address that simply never answers is still just a dead peer.
 - [x] Node HTTP API over TLS by default (reverse-proxy guide + examples).
   Implemented 2026-12-08: `cypherstack/tls.py` (stdlib `ssl`, TLS 1.2+,
   self-signed cert generation via openssl), node `serve()` wraps its
