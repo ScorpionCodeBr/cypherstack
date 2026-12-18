@@ -774,6 +774,20 @@
   surface — with claim-order fallback when no record is passed,
   5 more tests in `tests/test_search.py` (34 total).
 
+## After v1.0 — the site its own nodes sustain (design + proof of concept)
+
+A reader who installs nothing should be able to read CypherStack in a
+plain browser with no central server anywhere: volunteer mirrors of
+the signed posts, then a small identical shell that verifies hashes
+and signatures in the reader's own browser, a local cache, and only
+much later — optionally — a chain-registered name pointing at a
+hash. Somebody serves each visit; nobody is the center. The signed
+static mirror runs today (`cypherstack/mirror.py`,
+`scripts/mirror_demo.py`, 10 tests); the verifying shell, cache, and
+any name wait for a real volunteer network, and are labelled unbuilt
+until then. Full design and honest limits:
+[`docs/NODE_SUSTAINED_SITE.md`](docs/NODE_SUSTAINED_SITE.md).
+
 ## Principles that do not change
 
 - No central server, no accounts, no logs, no global takedown.
