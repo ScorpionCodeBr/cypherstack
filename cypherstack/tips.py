@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from .identity import Identity
 from .post import (canonical_bytes, check_exact_fields,
                    is_canonical_author, is_canonical_signature,
-                   is_sane_timestamp, loads_strict_json)
+                   is_sane_timestamp, is_utf8_text, loads_strict_json)
 
 VERSION = 1
 TID_PREFIX = "cs1-tip-"
@@ -124,7 +124,7 @@ def validate_address(network: str, address: str) -> bool:
     typo that breaks the format is caught at publish time; a typo that
     still looks well-formed is not, and readers must check out-of-band.
     """
-    if not isinstance(address, str) or not address:
+    if not is_utf8_text(address) or not address:
         return False
     if address != address.strip() or any(ch.isspace() for ch in address):
         return False
@@ -170,8 +170,8 @@ def validate_label(label: str | None) -> bool:
     """A label is optional plain text: short, and never a link."""
     if label is None:
         return True
-    if not isinstance(label, str):
-        return False
+    if not is_utf8_text(label):
+        return False  # lone surrogates included: refuse, never crash hashing
     if len(label) > MAX_LABEL_LEN:
         return False
     if label != label.strip():
@@ -383,7 +383,11 @@ class TipProfile:
                 [item.to_dict() for item in self.addresses])
         except (ValueError, TypeError, AttributeError):
             return False
-        if compute_tid(self._unsigned_payload()) != self.tid:
+        try:
+            tid = compute_tid(self._unsigned_payload())
+        except UnicodeEncodeError:
+            return False  # malformed text: refuse, never raise
+        if tid != self.tid:
             return False  # content was altered after addressing
         author_key = bytes.fromhex(self.author)
         signature = bytes.fromhex(self.signature)

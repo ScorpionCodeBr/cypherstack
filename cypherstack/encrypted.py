@@ -70,8 +70,8 @@ from nacl.utils import random as _random_bytes
 from .identity import Identity
 from .post import (MAX_TITLE_CHARS, canonical_bytes, check_exact_fields,
                    is_canonical_author, is_canonical_signature,
-                   is_sane_timestamp, loads_strict_json, valid_tags,
-                   valid_title)
+                   is_sane_timestamp, is_utf8_text, loads_strict_json,
+                   valid_tags, valid_title)
 
 VERSION = 1
 ALGORITHM = "xsalsa20-poly1305"
@@ -167,6 +167,8 @@ def encrypt_body(body: str, key: bytes, nonce: bytes | None = None) -> str:
         raise ValueError("key must be 32 bytes")
     if not isinstance(body, str) or not body.strip():
         raise ValueError("body must not be empty")
+    if not is_utf8_text(body):
+        raise ValueError("body must be valid UTF-8 text")
     if len(body.encode("utf-8")) > MAX_CIPHERTEXT_BYTES - _OVERHEAD_BYTES:
         raise ValueError("body exceeds the 1 MiB ciphertext limit")
     if nonce is not None and len(nonce) != 24:
@@ -242,6 +244,8 @@ class EncryptedPost:
         """
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title must not be empty")
+        if not is_utf8_text(title):
+            raise ValueError("title must be valid UTF-8 text")
         if len(title.strip()) > MAX_TITLE_CHARS:
             raise ValueError(f"title exceeds {MAX_TITLE_CHARS} characters")
         if not isinstance(body, str) or not body.strip():
@@ -357,7 +361,7 @@ class EncryptedPost:
             return False
         if not is_sane_timestamp(self.created_at, now):
             return False
-        if not isinstance(self.ciphertext, str) or not self.ciphertext:
+        if not is_utf8_text(self.ciphertext) or not self.ciphertext:
             return False
         try:
             sealed = base64.b64decode(self.ciphertext, validate=True)
@@ -367,7 +371,11 @@ class EncryptedPost:
             return False
         if base64.b64encode(sealed).decode("ascii") != self.ciphertext:
             return False  # non-canonical base64 is a second spelling
-        if compute_cid(self._unsigned_payload()) != self.cid:
+        try:
+            cid = compute_cid(self._unsigned_payload())
+        except UnicodeEncodeError:
+            return False  # malformed text: refuse, never raise
+        if cid != self.cid:
             return False  # content was altered after addressing
         author_key = bytes.fromhex(self.author)
         signature = bytes.fromhex(self.signature)

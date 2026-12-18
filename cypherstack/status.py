@@ -126,6 +126,19 @@ class NetworkStatus:
 
     generated_at: int
     samples: list[NodeSample] = field(default_factory=list)
+    #: True when this snapshot holds only the operator's own node
+    #: because a peer poll was already in progress and no earlier
+    #: snapshot existed. Peers are *unknown* here, never absent or
+    #: unreachable: readers must not mistake it for a full sample.
+    local_only: bool = False
+    #: True when this snapshot was served while a refresh was
+    #: running (the previous snapshot, or the local-only one), so
+    #: a stale page says so instead of posing as current.
+    refresh_in_progress: bool = False
+    #: Configured peers never polled because the collection
+    #: deadline passed first. They are not in ``samples`` at all:
+    #: their state is unknown, not unreachable — nobody asked.
+    peers_not_polled: int = 0
 
     @property
     def nodes_sampled(self) -> int:
@@ -244,6 +257,9 @@ class NetworkStatus:
         tip_histogram: Counter = Counter(tip_copies.values())
         return {
             "generated_at": self.generated_at,
+            "local_only": self.local_only,
+            "refresh_in_progress": self.refresh_in_progress,
+            "peers_not_polled": self.peers_not_polled,
             "nodes_sampled": self.nodes_sampled,
             "nodes_reachable": self.nodes_reachable,
             "nodes_unreachable": self.nodes_unreachable,
@@ -489,26 +505,37 @@ def sample_from_listing(url: str, listing) -> NodeSample:
 
 def collect_status(peer_urls, fetch_listing, *,
                    now: int | None = None,
-                   local: NodeSample | None = None) -> NetworkStatus:
+                   local: NodeSample | None = None,
+                   deadline: float | None = None) -> NetworkStatus:
     """Poll ``peer_urls`` through ``fetch_listing(url) -> parsed JSON``.
 
     ``fetch_listing`` raises on any transport/parse failure; that peer
     is recorded unreachable and polling continues — one dead node must
     not blank the page. Duplicate URLs are sampled once. ``local``
     optionally contributes the operator's own node without a network
-    round-trip.
+    round-trip. ``deadline`` (a ``time.monotonic()`` instant) bounds
+    the whole collection, the way gossip bounds a sync round:
+    per-request timeouts alone let a hundred slow peers hold one
+    status poll for tens of minutes. No peer is *started* past the
+    deadline — the fetcher caps its own requests by the same instant
+    — and peers never asked are counted in ``peers_not_polled``,
+    unknown rather than unreachable.
     """
     samples: list[NodeSample] = []
     seen: set[str] = set()
+    not_polled = 0
     if local is not None:
         samples.append(local)
         seen.add(local.url)
     for url in peer_urls:
-        if len(samples) >= MAX_STATUS_PEERS:
+        if len(samples) + not_polled >= MAX_STATUS_PEERS:
             break
         if not isinstance(url, str) or not url or url in seen:
             continue
         seen.add(url)
+        if deadline is not None and time.monotonic() >= deadline:
+            not_polled += 1
+            continue
         try:
             listing = fetch_listing(url)
         except Exception:
@@ -517,7 +544,7 @@ def collect_status(peer_urls, fetch_listing, *,
         samples.append(sample_from_listing(url, listing))
     return NetworkStatus(
         generated_at=int(time.time()) if now is None else now,
-        samples=samples)
+        samples=samples, peers_not_polled=not_polled)
 
 
 def render_status_page(status: NetworkStatus) -> str:
@@ -613,6 +640,24 @@ def render_status_page(status: NetworkStatus) -> str:
         f"{data['distinct_tip_profiles']} distinct tip "
         f"profiles.</p>"
         if data["tip_profiles_truncated"] else "")
+    snapshot_notes = ""
+    if data["local_only"]:
+        snapshot_notes += (
+            "<p><strong>A peer poll is in progress and no earlier "
+            "snapshot exists, so this page shows only this node. "
+            "Its peers are unknown here, not absent or unreachable; "
+            "reload shortly for the full sample.</strong></p>\n")
+    elif data["refresh_in_progress"]:
+        snapshot_notes += (
+            "<p><strong>A refresh is in progress; this is the "
+            "previous snapshot, from the Unix time below, not a "
+            "fresh poll.</strong></p>\n")
+    if data["peers_not_polled"]:
+        snapshot_notes += (
+            f"<p><strong>{data['peers_not_polled']} configured "
+            "peer(s) were not polled before the collection "
+            "deadline; their state is unknown, not "
+            "unreachable.</strong></p>\n")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8">
@@ -642,6 +687,7 @@ if that node disappears the author's published support addresses
 vanish from the sampled network. No reader data is collected
 or shown; this page has
 no JavaScript and loads nothing external.</p>
+{snapshot_notes}
 <p><strong>{data['nodes_reachable']} of {data['nodes_sampled']}</strong>
 sampled nodes reachable; {data['distinct_posts']} distinct posts,
 {data['distinct_encrypted_posts']} distinct encrypted posts,

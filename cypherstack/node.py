@@ -371,6 +371,11 @@ HTTP_TIMEOUT_SECONDS = 30
 SYNC_PEER_DEADLINE_SECONDS = 180.0
 #: Total budget for a volunteer node's whole gossip round.
 GOSSIP_DEADLINE_SECONDS = 600.0
+#: Total budget for one public-status peer poll. Five listings per
+#: peer at a 5-second timeout each, times the peer cap, is tens of
+#: minutes sequential worst case; a status page answers in seconds
+#: and says which peers were not polled instead.
+STATUS_DEADLINE_SECONDS = 10.0
 #: Largest body ``POST /sync`` will read (it needs none; the bound
 #: exists so the body is consumed, never left to be parsed as the
 #: next request).
@@ -780,8 +785,16 @@ class VolunteerNode:
         # /status requests serve a cached snapshot instead of each
         # triggering a fresh polling round (amplification bound).
         self.status_cache_seconds = 60.0
+        self.status_deadline_seconds = STATUS_DEADLINE_SECONDS
         self._status_cache: tuple[float, NetworkStatus] | None = None
+        # _status_lock guards the cache reference only, briefly;
+        # _status_refresh_lock is the single flight. The poll itself
+        # holds neither cache lock nor any handler but its own (see
+        # network_status): holding one lock across the whole poll
+        # let 64 unauthenticated /status.json requests occupy every
+        # connection slot queueing behind one slow peer.
         self._status_lock = threading.Lock()
+        self._status_refresh_lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         # Address serve() binds (its default until then); decides
@@ -2464,127 +2477,186 @@ class VolunteerNode:
         (peer cap, listing byte cap, short timeout), and the result
         is cached so /status cannot amplify into a polling storm.
         No reader data exists anywhere in this path.
+
+        Concurrency: at most one caller polls (single flight), under
+        one ``status_deadline_seconds`` deadline for the whole
+        collection, every request capped by it — the gossip-round
+        pattern. Callers arriving mid-poll never wait on the
+        network: they get the previous snapshot marked
+        ``refresh_in_progress``, or, with no snapshot yet, a
+        ``local_only`` one holding just this node. That split keeps
+        the documented first-call behavior (a first /status really
+        samples the peers, now deadline-bounded) while making the
+        reproduced denial impossible: 64 concurrent unauthenticated
+        /status.json requests used to queue on one lock held across
+        the whole sequential poll, occupying every connection slot
+        and refusing /info for its duration. Now one slot polls for
+        at most the deadline and the rest answer at once. Peers the
+        deadline leaves unasked are ``peers_not_polled`` (unknown,
+        not unreachable); a peer asked but cut off mid-listing is
+        unreachable for posts or unknown for that later kind,
+        exactly like a timeout. ``force`` mid-poll likewise gets
+        the marked snapshot rather than a second poll: the running
+        poll is already the fresh one. Honest limit: peers are
+        polled in configured order, so chronically slow early peers
+        can starve late ones out of every sample — reported in
+        ``peers_not_polled``, never hidden.
         """
         with self._status_lock:
             cached = self._status_cache
+        if (not force and cached is not None
+                and time.monotonic() - cached[0]
+                < self.status_cache_seconds):
+            return cached[1]
+        if not self._status_refresh_lock.acquire(blocking=False):
+            # A poll is already running: answer now, marked, never
+            # queue this handler (and its connection slot) behind
+            # the network. A copy, so marking it cannot mutate the
+            # shared cached snapshot other callers hold.
+            if cached is not None:
+                return dataclasses.replace(cached[1],
+                                           refresh_in_progress=True)
+            return NetworkStatus(
+                generated_at=int(time.time()),
+                samples=[self._local_status_sample()],
+                local_only=True, refresh_in_progress=True)
+        try:
+            # A refresh may have finished between the cache read
+            # above and taking the single flight.
+            with self._status_lock:
+                cached = self._status_cache
             if (not force and cached is not None
                     and time.monotonic() - cached[0]
                     < self.status_cache_seconds):
                 return cached[1]
+            status = self._collect_network_status(
+                time.monotonic() + self.status_deadline_seconds)
+            with self._status_lock:
+                self._status_cache = (time.monotonic(), status)
+            return status
+        finally:
+            self._status_refresh_lock.release()
 
-            def fetch_listing(peer_url: str):
-                scheme = urlparse(peer_url).scheme.lower()
-                if scheme == "ws":
-                    peer_url = "http://" + peer_url[len("ws://"):]
-                elif scheme == "wss":
-                    peer_url = "https://" + peer_url[len("wss://"):]
-                elif scheme not in ("http", "https"):
-                    raise ValueError(f"unsupported peer scheme: {scheme}")
-                base = peer_url.rstrip("/")
-                with self._open(f"{base}/posts", timeout=5) as resp:
-                    listing = _json_object(
+    def _local_status_sample(self) -> NodeSample:
+        """This node as a status sample, from local state only."""
+        return NodeSample(
+            url=self.base_url, reachable=True,
+            cids=frozenset(self.store.cids()),
+            encrypted_cids=frozenset(self.encrypted_cids()),
+            retracted_cids=frozenset(self.retract_cids()),
+            revocations=frozenset(
+                (st.rid, st.author, st.kind, st.seq)
+                for st in self._all_revocation_statements()),
+            tip_profiles=frozenset(
+                (profile.tid, profile.author,
+                 profile.updated_at)
+                for profile in self._all_tip_profiles()))
+
+    def _collect_network_status(self, deadline: float) -> NetworkStatus:
+        """One peer poll, every request capped by ``deadline``."""
+        def fetch_listing(peer_url: str):
+            scheme = urlparse(peer_url).scheme.lower()
+            if scheme == "ws":
+                peer_url = "http://" + peer_url[len("ws://"):]
+            elif scheme == "wss":
+                peer_url = "https://" + peer_url[len("wss://"):]
+            elif scheme not in ("http", "https"):
+                raise ValueError(f"unsupported peer scheme: {scheme}")
+            base = peer_url.rstrip("/")
+            with self._open(f"{base}/posts", timeout=5,
+                            deadline=deadline) as resp:
+                listing = _json_object(
+                    _read_limited(resp, MAX_LISTING_BYTES)
+                    .decode("utf-8"))
+            if listing is None:
+                raise ValueError("peer listing is not a JSON object")
+            # Never trust encrypted_cids / retracted_cids /
+            # revocation_statements / tip_profiles keys
+            # smuggled into the posts listing itself.
+            listing = {key: value for key, value in listing.items()
+                       if key not in ("encrypted_cids",
+                                      "retracted_cids",
+                                      "revocation_statements",
+                                      "tip_profiles")}
+            # Best-effort second listing: envelope CIDs only.
+            # Any failure (older peer without the route, bad
+            # JSON, timeout) leaves encrypted coverage unknown
+            # for this node; it stays reachable for posts.
+            try:
+                with self._open(f"{base}/encrypted",
+                                timeout=5, deadline=deadline) as resp:
+                    encrypted = _json_object(
                         _read_limited(resp, MAX_LISTING_BYTES)
                         .decode("utf-8"))
-                if listing is None:
-                    raise ValueError("peer listing is not a JSON object")
-                # Never trust encrypted_cids / retracted_cids /
-                # revocation_statements / tip_profiles keys
-                # smuggled into the posts listing itself.
-                listing = {key: value for key, value in listing.items()
-                           if key not in ("encrypted_cids",
-                                          "retracted_cids",
-                                          "revocation_statements",
-                                          "tip_profiles")}
-                # Best-effort second listing: envelope CIDs only.
-                # Any failure (older peer without the route, bad
-                # JSON, timeout) leaves encrypted coverage unknown
-                # for this node; it stays reachable for posts.
-                try:
-                    with self._open(f"{base}/encrypted",
-                                    timeout=5) as resp:
-                        encrypted = _json_object(
-                            _read_limited(resp, MAX_LISTING_BYTES)
-                            .decode("utf-8"))
-                    if encrypted is not None and isinstance(
-                            encrypted.get("cids"), list):
-                        listing = {**listing,
-                                   "encrypted_cids": encrypted["cids"]}
-                except Exception:
-                    pass
-                # Best-effort third listing: retracted post/envelope CIDs
-                # this node claims a tombstone for. Any failure
-                # leaves retract coverage unknown for this node;
-                # it stays reachable for posts.
-                try:
-                    with self._open(f"{base}/retracts",
-                                    timeout=5) as resp:
-                        retracts = _json_object(
-                            _read_limited(resp, MAX_LISTING_BYTES)
-                            .decode("utf-8"))
-                    if retracts is not None and isinstance(
-                            retracts.get("cids"), list):
-                        listing = {**listing,
-                                   "retracted_cids": retracts["cids"]}
-                except Exception:
-                    pass
-                # Best-effort fourth listing: revocation statement
-                # summaries (author, kind, seq, rid) this node
-                # claims to hold. An older peer's listing names
-                # authors but has no "statements" summaries; that
-                # is unknown coverage, never zero, exactly like a
-                # failed fetch. The node stays reachable for posts
-                # either way.
-                try:
-                    with self._open(f"{base}/revocations",
-                                    timeout=5) as resp:
-                        revocations = _json_object(
-                            _read_limited(resp, MAX_LISTING_BYTES)
-                            .decode("utf-8"))
-                    if revocations is not None and isinstance(
-                            revocations.get("statements"), list):
-                        listing = {
-                            **listing,
-                            "revocation_statements":
-                                revocations["statements"]}
-                except Exception:
-                    pass
-                # Best-effort fifth listing: tip profile summaries
-                # (author, updated_at, tid) this node claims to
-                # hold. An older peer's listing names authors but
-                # has no "profiles" summaries; that is unknown
-                # coverage, never zero, exactly like a failed
-                # fetch. The node stays reachable for posts either
-                # way.
-                try:
-                    with self._open(f"{base}/tips",
-                                    timeout=5) as resp:
-                        tips = _json_object(
-                            _read_limited(resp, MAX_LISTING_BYTES)
-                            .decode("utf-8"))
-                    if tips is not None and isinstance(
-                            tips.get("profiles"), list):
-                        listing = {**listing,
-                                   "tip_profiles": tips["profiles"]}
-                except Exception:
-                    pass
-                return listing
+                if encrypted is not None and isinstance(
+                        encrypted.get("cids"), list):
+                    listing = {**listing,
+                               "encrypted_cids": encrypted["cids"]}
+            except Exception:
+                pass
+            # Best-effort third listing: retracted post/envelope CIDs
+            # this node claims a tombstone for. Any failure
+            # leaves retract coverage unknown for this node;
+            # it stays reachable for posts.
+            try:
+                with self._open(f"{base}/retracts",
+                                timeout=5, deadline=deadline) as resp:
+                    retracts = _json_object(
+                        _read_limited(resp, MAX_LISTING_BYTES)
+                        .decode("utf-8"))
+                if retracts is not None and isinstance(
+                        retracts.get("cids"), list):
+                    listing = {**listing,
+                               "retracted_cids": retracts["cids"]}
+            except Exception:
+                pass
+            # Best-effort fourth listing: revocation statement
+            # summaries (author, kind, seq, rid) this node
+            # claims to hold. An older peer's listing names
+            # authors but has no "statements" summaries; that
+            # is unknown coverage, never zero, exactly like a
+            # failed fetch. The node stays reachable for posts
+            # either way.
+            try:
+                with self._open(f"{base}/revocations",
+                                timeout=5, deadline=deadline) as resp:
+                    revocations = _json_object(
+                        _read_limited(resp, MAX_LISTING_BYTES)
+                        .decode("utf-8"))
+                if revocations is not None and isinstance(
+                        revocations.get("statements"), list):
+                    listing = {
+                        **listing,
+                        "revocation_statements":
+                            revocations["statements"]}
+            except Exception:
+                pass
+            # Best-effort fifth listing: tip profile summaries
+            # (author, updated_at, tid) this node claims to
+            # hold. An older peer's listing names authors but
+            # has no "profiles" summaries; that is unknown
+            # coverage, never zero, exactly like a failed
+            # fetch. The node stays reachable for posts either
+            # way.
+            try:
+                with self._open(f"{base}/tips",
+                                timeout=5, deadline=deadline) as resp:
+                    tips = _json_object(
+                        _read_limited(resp, MAX_LISTING_BYTES)
+                        .decode("utf-8"))
+                if tips is not None and isinstance(
+                        tips.get("profiles"), list):
+                    listing = {**listing,
+                               "tip_profiles": tips["profiles"]}
+            except Exception:
+                pass
+            return listing
 
-            local = NodeSample(
-                url=self.base_url, reachable=True,
-                cids=frozenset(self.store.cids()),
-                encrypted_cids=frozenset(self.encrypted_cids()),
-                retracted_cids=frozenset(self.retract_cids()),
-                revocations=frozenset(
-                    (st.rid, st.author, st.kind, st.seq)
-                    for st in self._all_revocation_statements()),
-                tip_profiles=frozenset(
-                    (profile.tid, profile.author,
-                     profile.updated_at)
-                    for profile in self._all_tip_profiles()))
-            status = collect_status(list(self.peers), fetch_listing,
-                                    local=local)
-            self._status_cache = (time.monotonic(), status)
-            return status
+        with self._state_lock:
+            peers = list(self.peers)
+        return collect_status(peers, fetch_listing,
+                              local=self._local_status_sample(),
+                              deadline=deadline)
 
     def gossip(self) -> dict[str, int]:
         """One sync round with every known peer. Returns {peer: new_posts}.

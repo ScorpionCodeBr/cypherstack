@@ -731,7 +731,7 @@
   confirms nothing. Confirmation proves only that this node
   served it back then, never network-wide reach; tests in
   `tests/test_publish_helpers.py`, frontend paths pinned by
-  `scripts/publish_check.py` (23 assertions).
+  `scripts/publish_check.py` (35 assertions, which also pin the read-path trust boundary: a lying node's same-CID forgery is dropped in the client and never displaces the genuine cached post or envelope).
 
 - [x] Reliable time, local half (adversarial-review open question 4
   — the author-asserted `created_at` controlled feed order and

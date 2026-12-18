@@ -102,8 +102,8 @@ Confirmation proves only that this one node served the document
 back at that moment, never that it reached any other node or
 will keep serving it. Pinned by `tests/test_publish_helpers.py`
 and, for the frontend paths, `scripts/publish_check.py` +
-`scripts/publish_harness.mjs` (23 assertions against a fake
-fetch).
+`scripts/publish_harness.mjs` (35 assertions against a fake
+fetch, including the read-path forgery refusals).
 
 ## What this does not solve
 

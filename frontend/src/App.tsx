@@ -707,6 +707,16 @@ export default function App() {
     if (!networkChecked) return
     const client = new NodeClient(effectiveNodeUrl)
     try {
+      // fetchAllPosts is the trust boundary for fresh content
+      // (lib/api.ts): it returns only posts whose CID is the one
+      // listed and whose signature verifies here, so everything
+      // below — tombstones, fetchedCids, the union, the cache
+      // save — only ever sees verified posts. A lying node
+      // serving a forged title or body under a genuine CID gets
+      // that document dropped before it can be shown, cached, or
+      // displace the genuine cached copy, which then survives as
+      // cache-only below. fetchAllEncrypted holds envelopes to
+      // the same rule.
       const fetched = await client.fetchAllPosts()
       // Honour author tombstones locally too: a node may still
       // serve a post its author retracted (an older node, or one
@@ -780,9 +790,11 @@ export default function App() {
       // empty or censoring node wipe the reader's offline copies.
       // A cache-only post is kept only when no remembered or
       // newly learned tombstone retracts it and its signature
-      // verifies here, so a forged entry a lying node once got
-      // cached is dropped (and purged by the save below) instead
-      // of persisting across every later node.
+      // verifies here, so a forged entry already in the cache
+      // (cached by a build that trusted fresh posts unverified,
+      // or written into storage some other way) is dropped (and
+      // purged by the save below) instead of persisting across
+      // every later node.
       const knownTombstones = [...remembered, ...learned]
       const cacheOnlyKept: Post[] = []
       for (const post of cachedPosts) {

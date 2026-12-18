@@ -113,12 +113,34 @@ export class NodeClient {
     return (await res.json()) as Post
   }
 
+  /** Every post this node serves that verifies here — and only
+   *  those. This is the trust boundary for fresh content: a node
+   *  is volunteer-run and may lie, so a document is adopted only
+   *  when it is the one asked for (its CID is the listed CID, not
+   *  a substitute served under that address) and `verifyPost`
+   *  passes — exact shape, the CID recomputed over the content,
+   *  and the author signature over that CID. A forged title or
+   *  body under a genuine post's CID therefore never reaches the
+   *  caller at all: it cannot be shown, cannot be written to the
+   *  offline cache, and — because its CID is absent from what was
+   *  fetched — cannot displace the genuine cached copy, which
+   *  survives as cache-only. Invalid documents are dropped
+   *  silently, like a listed CID the node can no longer serve;
+   *  the counts the reader shows are counts of verified posts.
+   *  Verification is one SHA-256 and one Ed25519 check per post,
+   *  inside a loop that already fetches the posts one request at
+   *  a time, so it is not the slow part of a load. */
   async fetchAllPosts(): Promise<Post[]> {
     const cids = await this.listCids()
     const posts: Post[] = []
-    for (const cid of cids) {
+    // A listing naming one CID twice holds one post, not two.
+    for (const cid of new Set(cids)) {
+      if (typeof cid !== 'string') continue
       try {
-        posts.push(await this.fetchPost(cid))
+        const post = await this.fetchPost(cid)
+        if (post?.cid !== cid) continue
+        if (!(await verifyPost(post))) continue
+        posts.push(post)
       } catch {
         // A node may list a CID it can no longer serve; skip it.
       }
@@ -178,12 +200,25 @@ export class NodeClient {
     return (await res.json()) as EncryptedPost
   }
 
+  /** Every envelope this node serves that verifies here, under
+   *  exactly the rule `fetchAllPosts` states: the document asked
+   *  for (CID equal to the listed CID) and `verifyEncryptedPost`
+   *  passing — exact shape (so no key or plaintext field rides
+   *  along), CID recomputed over the envelope, author signature
+   *  over that CID. A forged teaser or ciphertext under a genuine
+   *  envelope's CID never reaches the caller, so it can neither
+   *  be shown nor overwrite the genuine cached envelope, which
+   *  survives the merge as cache-only. */
   async fetchAllEncrypted(): Promise<EncryptedPost[]> {
     const cids = await this.listEncryptedCids()
     const posts: EncryptedPost[] = []
-    for (const cid of cids) {
+    for (const cid of new Set(cids)) {
+      if (typeof cid !== 'string') continue
       try {
-        posts.push(await this.fetchEncrypted(cid))
+        const post = await this.fetchEncrypted(cid)
+        if (post?.cid !== cid) continue
+        if (!(await verifyEncryptedPost(post))) continue
+        posts.push(post)
       } catch {
         // A node may list a CID it can no longer serve; skip it.
       }

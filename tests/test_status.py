@@ -5,6 +5,9 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 
 import json
 import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import urlopen
 
 import pytest
@@ -824,3 +827,134 @@ def test_node_status_counts_tip_profile_copies(two_nodes):
     assert TIP_ADDRESS not in page
     assert "support-me-xyz" not in page
     assert profile.signature not in page
+
+
+def test_collection_deadline_leaves_unasked_peers_unknown():
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        time.sleep(0.2)  # first peer eats the whole budget
+        return {"cids": [CID_A]}
+
+    status = collect_status(
+        ["http://slow", "http://later", "http://later", "http://last"],
+        fetch, now=1, deadline=time.monotonic() + 0.05)
+    assert asked == ["http://slow"]
+    # Unasked is unknown, not unreachable: no invented samples,
+    # duplicates not double-counted.
+    assert status.nodes_sampled == 1 and status.nodes_unreachable == 0
+    assert status.peers_not_polled == 2
+    data = status.to_dict()
+    assert data["peers_not_polled"] == 2
+    assert data["local_only"] is False
+    assert data["refresh_in_progress"] is False
+    assert "not polled before the collection deadline" in \
+        render_status_page(status)
+
+
+def test_slow_peer_poll_never_blocks_other_requests(tmp_path):
+    """Reproduced denial, now a regression: one lock held across the
+    whole sequential poll let concurrent unauthenticated
+    /status.json requests queue behind one slow peer, occupying
+    every connection slot and refusing /info. One caller polls
+    under a deadline; everyone else answers at once, marked."""
+    polling = threading.Event()
+
+    class SlowPeer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            polling.set()
+            time.sleep(5)  # past the node's whole status deadline
+            body = json.dumps({"cids": []}).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass  # the node hung up at its deadline
+
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), SlowPeer)
+    peer.daemon_threads = True
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    node = VolunteerNode("status", tmp_path / "node", port=_free_port())
+    node.status_deadline_seconds = 2.5
+    node.add_peer(f"http://127.0.0.1:{peer.server_address[1]}")
+    node.add_peer("http://127.0.0.1:1")  # behind the slow peer
+    node.serve()
+    try:
+        first = {}
+
+        def get_first():
+            started = time.monotonic()
+            with urlopen(f"{node.base_url}/status.json",
+                         timeout=15) as resp:
+                first["data"] = json.loads(resp.read())
+            first["elapsed"] = time.monotonic() - started
+
+        poller = threading.Thread(target=get_first)
+        poller.start()
+        assert polling.wait(timeout=10)
+        # Mid-poll: a burst of status requests plus /info. If any
+        # queued behind the poll they would return the finished,
+        # unmarked snapshot instead of the marked local-only one.
+        answers = []
+        errors = []
+
+        def get_status():
+            try:
+                with urlopen(f"{node.base_url}/status.json",
+                             timeout=15) as resp:
+                    answers.append(json.loads(resp.read()))
+            except Exception as exc:  # surfaced by the assert below
+                errors.append(exc)
+
+        burst = [threading.Thread(target=get_status)
+                 for _ in range(32)]
+        for thread in burst:
+            thread.start()
+        with urlopen(f"{node.base_url}/info", timeout=15) as resp:
+            assert resp.status == 200
+        for thread in burst:
+            thread.join(timeout=15)
+        assert not errors and len(answers) == 32
+        assert poller.is_alive()  # all answered during the poll
+        for data in answers:
+            assert data["local_only"] is True
+            assert data["refresh_in_progress"] is True
+            assert data["nodes_sampled"] == 1  # this node only
+        poller.join(timeout=15)
+        assert not poller.is_alive()
+        # The polling caller is deadline-bounded too: not five
+        # 5-second listings, and the peer behind the slow one is
+        # unknown, not unreachable.
+        assert first["elapsed"] < 4.5
+        assert first["data"]["local_only"] is False
+        assert first["data"]["nodes_sampled"] == 2
+        assert first["data"]["nodes_unreachable"] == 1
+        assert first["data"]["peers_not_polled"] == 1
+
+        # With a snapshot cached, a caller mid-refresh gets that
+        # snapshot marked stale — a copy: the cache is not mutated.
+        polling.clear()
+        node.status_deadline_seconds = 1.0
+        cached = node.network_status()
+        node.status_cache_seconds = 0.0  # snapshot now stale
+        refresher = threading.Thread(
+            target=lambda: node.network_status(force=True))
+        refresher.start()
+        assert polling.wait(timeout=10)
+        stale = node.network_status()
+        assert stale.refresh_in_progress is True
+        assert stale.local_only is False
+        assert stale.generated_at == cached.generated_at
+        assert cached.refresh_in_progress is False
+        assert "previous snapshot" in render_status_page(stale)
+        refresher.join(timeout=15)
+        assert not refresher.is_alive()
+    finally:
+        node.stop()
+        peer.shutdown()

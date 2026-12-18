@@ -135,8 +135,29 @@ def is_sane_timestamp(value: object, now: int | None = None) -> bool:
     return 0 <= value <= current + MAX_FUTURE_SKEW_SECONDS
 
 
+def is_utf8_text(value: object) -> bool:
+    """True for a string encodable as UTF-8 (no unpaired surrogates).
+
+    ``json.loads`` happily accepts ``"\\ud800"``, a lone surrogate
+    that is not a Unicode character and cannot be encoded as UTF-8.
+    Left unchecked it reached ``canonical_bytes``/the body size check
+    inside ``verify()`` and raised UnicodeEncodeError instead of
+    returning False, so one unauthenticated poison document could
+    abort a whole sync/gossip loop whose callers trust verify() not
+    to raise. Every free-text field is therefore required to be real
+    UTF-8 text before anything hashes or measures it.
+    """
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def valid_title(title: object) -> bool:
-    return (isinstance(title, str) and bool(title.strip())
+    return (is_utf8_text(title) and bool(title.strip())
             and len(title) <= MAX_TITLE_CHARS)
 
 
@@ -146,7 +167,7 @@ def valid_tags(tags: object) -> bool:
         return False
     seen: set[str] = set()
     for tag in tags:
-        if not isinstance(tag, str) or not tag.strip() \
+        if not is_utf8_text(tag) or not tag.strip() \
                 or len(tag) > MAX_TAG_CHARS or tag in seen:
             return False
         seen.add(tag)
@@ -166,11 +187,17 @@ def check_exact_fields(data: dict, fields: frozenset, what: str) -> None:
 
 
 def loads_strict_json(raw: str) -> object:
-    """json.loads that refuses duplicate object keys (F9).
+    """json.loads refusing duplicate keys and unpaired surrogates.
 
     With plain ``json.loads`` a duplicated key silently keeps the
     last value, so two parsers can disagree about which author or
     timestamp a document carried. A signed document gets one reading.
+    Plain ``json.loads`` also accepts lone surrogates (``"\\ud800"``)
+    in any key or string; those are not UTF-8 text (see
+    :func:`is_utf8_text`) and are refused here with ValueError, the
+    same clean refusal as malformed JSON, so no document built from
+    the wire can carry text that later crashes hashing. Documents
+    built some other way are still caught by ``verify()``.
     """
     def no_duplicates(pairs: list) -> dict:
         obj: dict = {}
@@ -180,7 +207,23 @@ def loads_strict_json(raw: str) -> object:
             obj[key] = value
         return obj
 
-    return json.loads(raw, object_pairs_hook=no_duplicates)
+    parsed = json.loads(raw, object_pairs_hook=no_duplicates)
+    # Iterative walk: nesting depth is the sender's choice, so this
+    # must not add a recursion limit of its own.
+    stack = [parsed]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if not is_utf8_text(item):
+                raise ValueError(
+                    "JSON text contains an unpaired surrogate; "
+                    "documents must be valid UTF-8 text")
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return parsed
 
 
 @dataclass
@@ -204,10 +247,14 @@ class Post:
         """Author a post and sign it locally. Nothing is sent anywhere."""
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title must not be empty")
+        if not is_utf8_text(title):
+            raise ValueError("title must be valid UTF-8 text")
         if len(title.strip()) > MAX_TITLE_CHARS:
             raise ValueError(f"title exceeds {MAX_TITLE_CHARS} characters")
         if not isinstance(body, str) or not body.strip():
             raise ValueError("body must not be empty")
+        if not is_utf8_text(body):
+            raise ValueError("body must be valid UTF-8 text")
         if len(body.encode("utf-8")) > MAX_BODY_BYTES:
             raise ValueError(f"body exceeds {MAX_BODY_BYTES} bytes")
         clean_tags = list(tags or [])
@@ -302,12 +349,16 @@ class Post:
             return False
         if not valid_title(self.title) or not valid_tags(self.tags):
             return False
-        if not isinstance(self.body, str) or not self.body.strip() \
+        if not is_utf8_text(self.body) or not self.body.strip() \
                 or len(self.body.encode("utf-8")) > MAX_BODY_BYTES:
             return False
         if not is_sane_timestamp(self.created_at, now):
             return False
-        if compute_cid(self._unsigned_payload()) != self.cid:
+        try:
+            cid = compute_cid(self._unsigned_payload())
+        except UnicodeEncodeError:
+            return False  # malformed text: refuse, never raise
+        if cid != self.cid:
             return False  # content was altered after addressing
         author_key = bytes.fromhex(self.author)
         signature = bytes.fromhex(self.signature)
