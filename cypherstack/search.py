@@ -185,7 +185,8 @@ class SearchIndex:
     sorted term list per field that lets a prefix clause bisect to
     its range instead of scanning every distinct term. Adding a post
     indexes it; removing one (pruning) un-indexes it. The store owns
-    the ground truth on disk; this index is rebuilt from it at load.
+    the ground truth on disk; the store builds this index from it
+    lazily, on its first search, never at startup.
     """
 
     def __init__(self, posts: list[Post] | None = None) -> None:

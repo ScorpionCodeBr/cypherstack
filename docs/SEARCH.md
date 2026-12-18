@@ -97,9 +97,22 @@ instead of a re-fold per query per phrase — and the sorted term list
 per field, so a prefix clause bisects to the terms it matches
 instead of scanning the whole vocabulary. Both are dropped or
 invalidated when posts are added or removed. The store owns the
-ground truth on disk; the index is rebuilt from it at load, updated
-on `put()`, and pruned posts are removed from it when they are
-pruned from the store.
+ground truth on disk; the store builds the index from it lazily, on
+the first `search()` — never at startup. Indexing every held body
+was the largest single startup cost (measured 2026-12-18: roughly
+two thirds of load CPU for accented essay-length posts, ahead of
+signature verification and parsing combined), and neither the node
+nor the desktop app searches through the store — there is no search
+route, the reader searches its own fetched copies — so every start
+paid for an index nothing consulted. Verification is not deferred
+with it: every file is still parsed and fully verified at load, so
+a tampered or forged file on disk is refused exactly as before.
+Once built, the index is updated on `put()`, and pruned or deleted
+posts are removed from it when they leave the store; the first
+search after a start pays the one-time build, under the store lock.
+Startup itself stays linear in the archive — reading, parsing, and
+verifying every held post is the price of never trusting the disk,
+and there is no cache that skips it.
 
 ## Guarantees
 

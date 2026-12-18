@@ -168,7 +168,23 @@ class ContentStore:
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         self._posts: dict[str, Post] = {}
-        self._index = SearchIndex()
+        # The search index is derived state, built lazily by the
+        # first search() and kept current from then on — never at
+        # startup. Indexing (folding and tokenizing every held
+        # body) was the largest single startup cost, measured
+        # 2026-12-18 at roughly two thirds of load CPU for accented
+        # essay-length posts, ahead of signature verification and
+        # parsing combined; and neither the node nor the desktop
+        # app ever searches through the store (there is no search
+        # route — the reader searches its own fetched copies), so
+        # every start paid it for an index nothing consulted.
+        # Verification is NOT deferred with it: every file is still
+        # parsed and fully verified at load, so a tampered or
+        # forged file on disk is refused exactly as before. None
+        # means "not built yet"; mutations before the first search
+        # need no index bookkeeping because the build reads the
+        # posts held at that moment.
+        self._index: SearchIndex | None = None
         # One lock for every mutation and for reads that must see a
         # consistent snapshot (F4). Re-entrant: prune/deny compose
         # the helpers below while holding it.
@@ -231,7 +247,6 @@ class ContentStore:
                 file.unlink(missing_ok=True)
             elif post.verify():
                 self._posts[post.cid] = post
-                self._index.add(post)
 
     # -- local deletion record (denylist + pruned memory) -------------------
     def _load_denylist(self) -> None:
@@ -646,7 +661,8 @@ class ContentStore:
             # Denied/pruned/removed posts keep no receipt record; if
             # the post ever returns it is a fresh first sighting.
             self._journal_first_seen(f"- {cid}\n")
-        self._index.remove(cid)
+        if self._index is not None:
+            self._index.remove(cid)
         try:
             self._file_for(cid).unlink(missing_ok=True)
         except OSError:
@@ -732,7 +748,8 @@ class ContentStore:
             self._file_for(post.cid).write_text(
                 post.to_json(), encoding="utf-8")
             self._posts[post.cid] = post
-            self._index.add(post)
+            if self._index is not None:
+                self._index.add(post)
             stamp = int(time.time() if now is None else now)
             self._first_seen[post.cid] = stamp
             self._journal_first_seen(f"+ {post.cid} {stamp}\n")
@@ -808,8 +825,21 @@ class ContentStore:
         cannot win a search tie over earlier arrivals, the same
         reliable-time rule as ``all()``. See
         ``cypherstack/search.py`` and ``docs/SEARCH.md``.
+
+        The first search builds the index from the posts held at
+        that moment (startup never does — see ``__init__``), under
+        the store lock, so the build sees one consistent set and
+        every later put/remove keeps the built index current. That
+        first call therefore costs what indexing the held archive
+        costs, once; results are the same as an index maintained
+        since load, because ranking is a total order (score,
+        effective time, CID) that does not depend on insertion
+        order, and only verified, currently held posts are ever in
+        ``_posts`` to be indexed.
         """
         with self._lock:
+            if self._index is None:
+                self._index = SearchIndex(list(self._posts.values()))
             return self._index.search(
                 query, limit, first_seen=dict(self._first_seen))
 
