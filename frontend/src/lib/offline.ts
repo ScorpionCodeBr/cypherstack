@@ -9,8 +9,16 @@
  *
  * The cache is local-only and holds no identity, no private key, and
  * no tracking data — only the signed posts themselves, which are
- * public by design. A cached post is still signature-verified before
- * it is shown (see App.tsx), exactly like a freshly fetched one.
+ * public by design. A cached post or envelope is still fully
+ * verified before it is shown (loadVerifiedCachedPosts /
+ * loadVerifiedCachedEncryptedPosts below), exactly like a freshly
+ * fetched one: a cache written by an older build that trusted a
+ * node unverified, or edited in storage some other way, can hold a
+ * forged title, body or ciphertext under a genuine CID and
+ * signature, and a badged-invalid forgery is still a forgery on
+ * screen under the victim's key. The shape-only loaders remain for
+ * this module's own bookkeeping; nothing they return may be
+ * displayed or trusted.
  *
  * Locked posts ride along as envelopes only, under their own key:
  * the signed ciphertext and its plaintext teaser are public data,
@@ -281,18 +289,18 @@ export function saveCachedPosts(
   }
 }
 
-/**
- * Load the cache, or null when there is none, it is corrupt, it was
- * written by an older format, or it holds no valid post. A corrupt
- * entry is deleted so a bad cache cannot poison every later load.
- */
-export function loadCachedPosts(
+/** The stored document list under one cache key, unjudged: null
+ *  when there is none, it is corrupt (a corrupt entry is deleted
+ *  so it cannot poison every later load), or it was written by an
+ *  older format. Callers apply their own shape check — and, for
+ *  anything shown, full verification. */
+function readCachedDocuments(
   storage: StorageLike,
-  firstSeen?: Record<string, number>,
-): CachedPosts | null {
+  key: string,
+): { posts: unknown[]; savedAt: number } | null {
   let raw: string | null
   try {
-    raw = storage.getItem(OFFLINE_CACHE_KEY)
+    raw = storage.getItem(key)
   } catch {
     return null
   }
@@ -302,7 +310,7 @@ export function loadCachedPosts(
     parsed = JSON.parse(raw)
   } catch {
     try {
-      storage.removeItem(OFFLINE_CACHE_KEY)
+      storage.removeItem(key)
     } catch {
       /* best effort */
     }
@@ -312,12 +320,95 @@ export function loadCachedPosts(
   if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.posts)) {
     return null
   }
-  const posts = parsed.posts.filter(isValidPost)
-  if (posts.length === 0) return null
-  return { posts: sortNewestFirst(posts, firstSeen), savedAt: parsed.savedAt }
+  return { posts: parsed.posts, savedAt: parsed.savedAt }
 }
 
-/** Delete the cache (e.g. when the reader wants a clean slate). */
+/**
+ * The shape-valid candidates that actually verify, in newest-first
+ * order. Verification is injected (verifyPost /
+ * verifyEncryptedPost in App.tsx) so this module stays
+ * dependency-free for its Node harness, the same pattern as
+ * verifiedRevocationsForAuthor. It runs BEFORE any deduplication
+ * or trimming to the cache caps, deliberately: deduplicating by
+ * CID first lets a forgery stored beside the genuine copy be the
+ * copy that survives (whichever the merge saw last), and trimming
+ * first lets newer forgeries evict genuine documents before
+ * anything is judged. Work is still bounded — at most twice the
+ * cache cap of newest candidates is verified, which covers every
+ * cache this code ever wrote (at most the cap, deduplicated on
+ * save) with headroom for duplicate copies, while a hand-stuffed
+ * storage entry cannot make startup verify thousands of
+ * signatures. A verifier that throws refuses that document, never
+ * the whole cache.
+ */
+async function verifiedCandidates<
+  T extends { cid: string; created_at: number },
+>(
+  candidates: T[],
+  cap: number,
+  verify: (post: T) => Promise<boolean>,
+  firstSeen?: Record<string, number>,
+): Promise<T[]> {
+  const bounded = sortNewestFirst(candidates, firstSeen).slice(0, cap * 2)
+  const verdicts = await Promise.all(
+    bounded.map((post) => verify(post).catch(() => false)),
+  )
+  return bounded.filter((_, index) => verdicts[index])
+}
+
+/**
+ * Load the cache, or null when there is none, it is corrupt, it was
+ * written by an older format, or it holds no valid post. A corrupt
+ * entry is deleted so a bad cache cannot poison every later load.
+ * Shape only: the reader displays loadVerifiedCachedPosts, never
+ * this.
+ */
+export function loadCachedPosts(
+  storage: StorageLike,
+  firstSeen?: Record<string, number>,
+): CachedPosts | null {
+  const stored = readCachedDocuments(storage, OFFLINE_CACHE_KEY)
+  if (stored === null) return null
+  const posts = stored.posts.filter(isValidPost)
+  if (posts.length === 0) return null
+  return { posts: sortNewestFirst(posts, firstSeen), savedAt: stored.savedAt }
+}
+
+/**
+ * Load the post cache for display: only posts whose CID and
+ * signature verify here, deduplicated by CID and bounded by the
+ * cache caps, or null when nothing stored verifies. A forged
+ * legacy entry — cached by a build that trusted fresh posts
+ * unverified, or written into storage some other way — is dropped
+ * outright, not shown badged invalid under the victim's key, and
+ * a genuine copy stored beside it survives (see
+ * verifiedCandidates). Storage itself is not rewritten here:
+ * verification is time-dependent (a post dated more than a day
+ * ahead of this device's clock is refused, lib/crypto.ts), so
+ * purging on a failed verdict could permanently delete genuine
+ * posts from a reader whose clock is simply wrong; the next
+ * ordinary cache save, made from verified lists only, is what
+ * finally drops the forgery from disk.
+ */
+export async function loadVerifiedCachedPosts(
+  storage: StorageLike,
+  verify: (post: Post) => Promise<boolean>,
+  firstSeen?: Record<string, number>,
+): Promise<CachedPosts | null> {
+  const stored = readCachedDocuments(storage, OFFLINE_CACHE_KEY)
+  if (stored === null) return null
+  const verified = await verifiedCandidates(
+    stored.posts.filter(isValidPost),
+    MAX_CACHED_POSTS,
+    verify,
+    firstSeen,
+  )
+  const posts = trimForCache(unionPosts([], verified, firstSeen), firstSeen)
+  if (posts.length === 0) return null
+  return { posts, savedAt: stored.savedAt }
+}
+
+/** Delete the cache/** Delete the cache (e.g. when the reader wants a clean slate). */
 export function clearCachedPosts(storage: StorageLike): void {
   try {
     storage.removeItem(OFFLINE_CACHE_KEY)
@@ -345,8 +436,8 @@ const MAX_CIPHERTEXT_B64_CHARS = Math.ceil((1024 * 1024) / 3) * 4
  * decrypted body would hide, so it refuses the entry outright
  * instead of being carried along. This is a shape check only: the
  * signature and content ID are still verified before display
- * (verifyEncryptedPost in App.tsx), so a forged envelope that
- * passes here is shown as INVALID, never trusted.
+ * (loadVerifiedCachedEncryptedPosts), so a forged envelope that
+ * passes here is dropped, never shown or trusted.
  */
 export function isValidEncryptedPost(
   value: unknown,
@@ -487,43 +578,56 @@ export function saveCachedEncryptedPosts(
  * Load the envelope cache, or null when there is none, it is
  * corrupt, it was written by an older format, or it holds no valid
  * envelope. A corrupt entry is deleted, as with the post cache.
+ * Shape only: the reader displays
+ * loadVerifiedCachedEncryptedPosts, never this.
  */
 export function loadCachedEncryptedPosts(
   storage: StorageLike,
   firstSeen?: Record<string, number>,
 ): CachedEncryptedPosts | null {
-  let raw: string | null
-  try {
-    raw = storage.getItem(ENCRYPTED_CACHE_KEY)
-  } catch {
-    return null
-  }
-  if (raw === null) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    try {
-      storage.removeItem(ENCRYPTED_CACHE_KEY)
-    } catch {
-      /* best effort */
-    }
-    return null
-  }
-  if (!isRecord(parsed) || parsed.version !== CACHE_VERSION) return null
-  if (typeof parsed.savedAt !== 'number' || !Array.isArray(parsed.posts)) {
-    return null
-  }
-  const posts = parsed.posts.filter(isValidEncryptedPost)
+  const stored = readCachedDocuments(storage, ENCRYPTED_CACHE_KEY)
+  if (stored === null) return null
+  const posts = stored.posts.filter(isValidEncryptedPost)
   if (posts.length === 0) return null
   // Merging into an empty cache deduplicates by CID and re-applies
   // the caps, so a hand-edited cache cannot exceed the bounds.
   const bounded = mergeEncryptedPosts([], posts, firstSeen)
   if (bounded.length === 0) return null
-  return { posts: bounded, savedAt: parsed.savedAt }
+  return { posts: bounded, savedAt: stored.savedAt }
 }
 
-/** Delete the envelope cache. */
+/**
+ * Load the envelope cache for display: only envelopes whose CID
+ * and signature verify here, deduplicated by CID and bounded by
+ * the cache caps, or null when nothing stored verifies. The
+ * envelope half of loadVerifiedCachedPosts, for the same reasons
+ * and with the same storage rule (no rewrite on a failed verdict;
+ * the next save from verified lists purges). Without it a forged
+ * legacy envelope was the one document a successful node load
+ * never judged: cache-only envelopes merged and re-saved
+ * unverified, so the forgery survived every later node, shown
+ * under the victim's key with an unlock form for ciphertext the
+ * author never sealed.
+ */
+export async function loadVerifiedCachedEncryptedPosts(
+  storage: StorageLike,
+  verify: (post: EncryptedPost) => Promise<boolean>,
+  firstSeen?: Record<string, number>,
+): Promise<CachedEncryptedPosts | null> {
+  const stored = readCachedDocuments(storage, ENCRYPTED_CACHE_KEY)
+  if (stored === null) return null
+  const verified = await verifiedCandidates(
+    stored.posts.filter(isValidEncryptedPost),
+    MAX_CACHED_ENCRYPTED,
+    verify,
+    firstSeen,
+  )
+  const posts = mergeEncryptedPosts([], verified, firstSeen)
+  if (posts.length === 0) return null
+  return { posts, savedAt: stored.savedAt }
+}
+
+/** Delete the envelope cache/** Delete the envelope cache. */
 export function clearCachedEncryptedPosts(storage: StorageLike): void {
   try {
     storage.removeItem(ENCRYPTED_CACHE_KEY)

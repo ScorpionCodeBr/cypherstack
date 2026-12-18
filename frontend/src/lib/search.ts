@@ -102,35 +102,85 @@ function tieBreakTime(
     : post.created_at
 }
 
-function clauseMatches(post: Post, clause: Clause): number {
+// A post prepared once per search: tokens and folded text are
+// derived lazily and reused across clauses, never re-derived per
+// clause. The old per-clause version also re-scanned the whole body
+// token list once per distinct matched term, so one valid stuffed
+// post (20,000 invented "meshNNNNN" tokens) froze the reader for
+// tens of seconds on an honest "mesh*" — quadratic in a body any
+// author may publish.
+interface PreparedPost {
+  post: Post
+  tokens: { tags: string[]; title: string[]; body: string[] } | null
+  folded: { title: string; tags: string[]; body: string } | null
+}
+
+function preparedTokens(prep: PreparedPost) {
+  prep.tokens ??= {
+    tags: prep.post.tags.flatMap((t) => tokenize(t)),
+    title: tokenize(prep.post.title),
+    body: tokenize(prep.post.body),
+  }
+  return prep.tokens
+}
+
+function preparedFolded(prep: PreparedPost) {
+  prep.folded ??= {
+    title: fold(prep.post.title),
+    tags: prep.post.tags.map((t) => fold(t)),
+    body: fold(prep.post.body),
+  }
+  return prep.folded
+}
+
+function clauseMatches(prep: PreparedPost, clause: Clause): number {
   if (clause.kind === 'phrase') {
+    const folded = preparedFolded(prep)
     let score = 0
-    if (fold(post.title).includes(clause.phrase)) score += PHRASE_TITLE_WEIGHT
-    if (post.tags.map((t) => fold(t)).join(' ').includes(clause.phrase)) {
+    if (folded.title.includes(clause.phrase)) score += PHRASE_TITLE_WEIGHT
+    // Per tag, never across two tags joined by a space the author
+    // never wrote.
+    if (folded.tags.some((t) => t.includes(clause.phrase))) {
       score += PHRASE_TAG_WEIGHT
     }
-    if (fold(post.body).includes(clause.phrase)) score += PHRASE_BODY_WEIGHT
+    if (folded.body.includes(clause.phrase)) score += PHRASE_BODY_WEIGHT
     return score
   }
+  const tokens = preparedTokens(prep)
+  const hits = (tok: string) =>
+    clause.prefix ? tok.startsWith(clause.term) : tok === clause.term
+  // One fixed weight per field hit (docs/SEARCH.md), however many
+  // distinct terms a prefix matched there — mirroring search.py.
+  // Scoring per distinct term let a stuffed post score 20,000 on
+  // "mesh*" against an honest guide's 8. Extra matched body
+  // occurrences add the same capped bonus an exact term gets.
   let score = 0
-  // Score per distinct term matched, mirroring search.py: a prefix that
-  // matches several words ("mesh*" → "mesh", "meshes") scores once per word.
-  const matchedTerms = (tokens: string[]): string[] => {
-    const distinct = [...new Set(tokens)]
-    return distinct.filter((t) =>
-      clause.prefix ? t.startsWith(clause.term) : t === clause.term,
-    )
-  }
-  const tagTokens = post.tags.flatMap((t) => tokenize(t))
-  score += matchedTerms(tagTokens).length * TAG_WEIGHT
-  const titleTokens = tokenize(post.title)
-  score += matchedTerms(titleTokens).length * TITLE_WEIGHT
-  const bodyTokens = tokenize(post.body)
-  for (const term of matchedTerms(bodyTokens)) {
-    const count = bodyTokens.filter((t) => t === term).length
-    score += BODY_WEIGHT + Math.min(count - 1, MAX_BODY_BONUS)
+  if (tokens.tags.some(hits)) score += TAG_WEIGHT
+  if (tokens.title.some(hits)) score += TITLE_WEIGHT
+  let occurrences = 0
+  for (const tok of tokens.body) if (hits(tok)) occurrences++
+  if (occurrences > 0) {
+    score += BODY_WEIGHT + Math.min(occurrences - 1, MAX_BODY_BONUS)
   }
   return score
+}
+
+/** Distinct clauses with their repetition counts: a repeated
+ *  clause still scores per repetition, but is evaluated once. */
+function distinctClauses(
+  clauses: Clause[],
+): Array<{ clause: Clause; count: number }> {
+  const byKey = new Map<string, { clause: Clause; count: number }>()
+  for (const clause of clauses) {
+    const key =
+      clause.kind === 'phrase'
+        ? `p:${clause.phrase}`
+        : `t:${clause.prefix ? '*' : ''}${clause.term}`
+    const entry = byKey.get(key)
+    if (entry) entry.count++
+    else byKey.set(key, { clause, count: 1 })
+  }
+  return [...byKey.values()]
 }
 
 /** Search posts held locally, best match first. Empty query → []. */
@@ -143,16 +193,18 @@ export function searchPosts(
   const clauses = parseQuery(query)
   if (clauses.length === 0) return []
   const results: SearchResult[] = []
+  const distinct = distinctClauses(clauses)
   for (const post of posts) {
+    const prep: PreparedPost = { post, tokens: null, folded: null }
     let score = 0
     let matched = true
-    for (const clause of clauses) {
-      const hit = clauseMatches(post, clause)
+    for (const { clause, count } of distinct) {
+      const hit = clauseMatches(prep, clause)
       if (hit === 0) {
         matched = false
         break
       }
-      score += hit
+      score += hit * count
     }
     if (matched) results.push({ post, score })
   }
@@ -181,20 +233,19 @@ function envelopeClauseMatches(post: EncryptedPost, clause: Clause): number {
   if (clause.kind === 'phrase') {
     let score = 0
     if (fold(post.title).includes(clause.phrase)) score += PHRASE_TITLE_WEIGHT
-    if (post.tags.map((t) => fold(t)).join(' ').includes(clause.phrase)) {
+    if (post.tags.some((t) => fold(t).includes(clause.phrase))) {
       score += PHRASE_TAG_WEIGHT
     }
     return score
   }
+  // One fixed weight per field hit, as plain search: a teaser
+  // stuffed with invented prefix words ranks as the same teaser
+  // with the word once would.
+  const hits = (tok: string) =>
+    clause.prefix ? tok.startsWith(clause.term) : tok === clause.term
   let score = 0
-  const matchedTerms = (tokens: string[]): string[] => {
-    const distinct = [...new Set(tokens)]
-    return distinct.filter((t) =>
-      clause.prefix ? t.startsWith(clause.term) : t === clause.term,
-    )
-  }
-  score += matchedTerms(post.tags.flatMap((t) => tokenize(t))).length * TAG_WEIGHT
-  score += matchedTerms(tokenize(post.title)).length * TITLE_WEIGHT
+  if (post.tags.flatMap((t) => tokenize(t)).some(hits)) score += TAG_WEIGHT
+  if (tokenize(post.title).some(hits)) score += TITLE_WEIGHT
   return score
 }
 

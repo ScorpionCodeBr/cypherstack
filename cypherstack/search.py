@@ -163,6 +163,9 @@ class SearchIndex:
         self._tags: dict[str, dict[str, int]] = {}
         self._titles: dict[str, dict[str, int]] = {}
         self._bodies: dict[str, dict[str, int]] = {}
+        # cid -> (tag, title, body) term sets, so removal costs the
+        # post being removed, never a scan of the whole index.
+        self._terms_by_cid: dict[str, tuple[set, set, set]] = {}
         for post in posts or []:
             self.add(post)
 
@@ -171,27 +174,39 @@ class SearchIndex:
         """Index a post. Re-adding the same CID replaces its entry."""
         self.remove(post.cid)
         self._posts[post.cid] = post
-        for tag in post.tags:
-            for token in tokenize(tag):
-                self._tags.setdefault(token, {}).setdefault(post.cid, 0)
-                self._tags[token][post.cid] += 1
-        for token in tokenize(post.title):
-            self._titles.setdefault(token, {}).setdefault(post.cid, 0)
-            self._titles[token][post.cid] += 1
-        for token in tokenize(post.body):
-            self._bodies.setdefault(token, {}).setdefault(post.cid, 0)
-            self._bodies[token][post.cid] += 1
+        term_sets = []
+        for field, tokens in (
+            (self._tags,
+             [tok for tag in post.tags for tok in tokenize(tag)]),
+            (self._titles, tokenize(post.title)),
+            (self._bodies, tokenize(post.body)),
+        ):
+            term_sets.append(set(tokens))
+            for token in tokens:
+                cids = field.setdefault(token, {})
+                cids[post.cid] = cids.get(post.cid, 0) + 1
+        self._terms_by_cid[post.cid] = tuple(term_sets)  # type: ignore[assignment]
 
     def remove(self, cid: str) -> None:
-        """Drop a post from the index. Unknown CIDs are a no-op."""
-        if cid not in self._posts:
+        """Drop a post from the index. Unknown CIDs are a no-op.
+
+        Removal walks only the post's own recorded terms — never a
+        scan of every term in the index. Scanning made removal
+        cost the whole hostile corpus: retracting one small post,
+        or pruning a subset, walked every term any held post had
+        ever introduced, per removal, under the store lock.
+        """
+        if self._posts.pop(cid, None) is None:
             return
-        del self._posts[cid]
-        for field in (self._tags, self._titles, self._bodies):
-            for term in [t for t, cids in field.items() if cid in cids]:
-                del field[term][cid]
-                if not field[term]:
-                    del field[term]
+        fields = zip((self._tags, self._titles, self._bodies),
+                     self._terms_by_cid.pop(cid, (set(), set(), set())))
+        for field, terms in fields:
+            for term in terms:
+                cids = field.get(term)
+                if cids is not None and cid in cids:
+                    del cids[cid]
+                    if not cids:
+                        del field[term]
 
     def __len__(self) -> int:
         return len(self._posts)
@@ -206,37 +221,54 @@ class SearchIndex:
             terms = sorted(set(terms))
         else:
             terms = [clause.term]
+        # One fixed weight per field hit (docs/SEARCH.md), however
+        # many distinct terms a prefix matched there. Scoring per
+        # distinct term let one stuffed post — 20,000 invented
+        # "meshNNNNN" body tokens inside the size limit — score
+        # 20,000 on "mesh*" against an honest guide's 8, pinning
+        # itself first for that prefix forever; the body-repetition
+        # cap never applied because no term ever repeated. Extra
+        # matched occurrences still add the same capped bonus an
+        # exact term gets.
         scores: dict[str, int] = {}
+        for field, weight in ((self._tags, TAG_WEIGHT),
+                              (self._titles, TITLE_WEIGHT)):
+            hit: set[str] = set()
+            for term in terms:
+                hit.update(field.get(term, {}))
+            for cid in hit:
+                scores[cid] = scores.get(cid, 0) + weight
+        body_counts: dict[str, int] = {}
         for term in terms:
-            for cid in self._tags.get(term, {}):
-                scores[cid] = scores.get(cid, 0) + TAG_WEIGHT
-            for cid in self._titles.get(term, {}):
-                scores[cid] = scores.get(cid, 0) + TITLE_WEIGHT
             for cid, count in self._bodies.get(term, {}).items():
-                bonus = min(count - 1, MAX_BODY_BONUS)
-                scores[cid] = scores.get(cid, 0) + BODY_WEIGHT + bonus
+                body_counts[cid] = body_counts.get(cid, 0) + count
+        for cid, count in body_counts.items():
+            scores[cid] = scores.get(cid, 0) + BODY_WEIGHT \
+                + min(count - 1, MAX_BODY_BONUS)
         return scores
 
-    def _phrase_matches(self, clause: PhraseClause) -> dict[str, int]:
+    def _phrase_matches(self, clause: PhraseClause,
+                        candidates: set[str] | None = None,
+                        ) -> dict[str, int]:
         """CIDs containing the phrase verbatim, with their scores.
 
         Phrases are checked against the folded text rather than the
-        token index, so word order and adjacency are honoured.
+        token index, so word order and adjacency are honoured —
+        per tag, never across two tags joined by a space the author
+        never wrote. ``candidates`` restricts the fold to posts the
+        cheaper clauses already kept.
         """
         scores: dict[str, int] = {}
-        for cid, post in self._posts.items():
+        cids = self._posts if candidates is None else candidates
+        for cid in cids:
+            post = self._posts[cid]
             if clause.phrase in fold(post.title):
                 scores[cid] = scores.get(cid, 0) + PHRASE_TITLE_WEIGHT
-            if clause.phrase in " ".join(fold(tag) for tag in post.tags):
+            if any(clause.phrase in fold(tag) for tag in post.tags):
                 scores[cid] = scores.get(cid, 0) + PHRASE_TAG_WEIGHT
             if clause.phrase in fold(post.body):
                 scores[cid] = scores.get(cid, 0) + PHRASE_BODY_WEIGHT
         return scores
-
-    def _clause_matches(self, clause: Clause) -> dict[str, int]:
-        if isinstance(clause, PhraseClause):
-            return self._phrase_matches(clause)
-        return self._term_matches(clause)
 
     def search_scored(self, query: str, limit: int | None = None,
                       first_seen: Mapping[str, int] | None = None,
@@ -254,14 +286,38 @@ class SearchIndex:
         clauses = parse_query(query)
         if not clauses:
             return []
-        per_clause = [self._clause_matches(c) for c in clauses]
-        common = set(per_clause[0])
-        for matches in per_clause[1:]:
-            common &= set(matches)
+        # Evaluate each distinct clause once (a repeated clause
+        # still scores per repetition), cheapest first — exact
+        # terms, then prefixes, then phrases — and stop as soon as
+        # the AND is empty, folding phrase text only for posts
+        # still in the running. Evaluating every clause over the
+        # whole corpus made an impossible term plus a few quoted
+        # phrases re-fold every held body per phrase (measured:
+        # 13 s for 200 phrases over two posts, under the store
+        # lock), when the first clause already answered [].
+        multiplicity: dict[Clause, int] = {}
+        for clause in clauses:
+            multiplicity[clause] = multiplicity.get(clause, 0) + 1
+        ordered = sorted(
+            multiplicity,
+            key=lambda c: 2 if isinstance(c, PhraseClause)
+            else int(c.prefix))
+        per_clause: list[tuple[dict[str, int], int]] = []
+        common: set[str] | None = None
+        for clause in ordered:
+            if isinstance(clause, PhraseClause):
+                matches = self._phrase_matches(clause, common)
+            else:
+                matches = self._term_matches(clause)
+            per_clause.append((matches, multiplicity[clause]))
+            common = set(matches) if common is None \
+                else common & set(matches)
+            if not common:
+                return []
         results = [
             SearchResult(self._posts[cid],
-                         sum(m[cid] for m in per_clause))
-            for cid in common
+                         sum(m[cid] * n for m, n in per_clause))
+            for cid in common or set()
         ]
         results.sort(key=lambda r: (-r.score,
                                     -_tie_break_time(r.post, first_seen),
@@ -308,22 +364,22 @@ def _envelope_clause_score(post: "EncryptedPost", clause: Clause) -> int:
         score = 0
         if clause.phrase in fold(post.title):
             score += PHRASE_TITLE_WEIGHT
-        if clause.phrase in " ".join(fold(tag) for tag in post.tags):
+        if any(clause.phrase in fold(tag) for tag in post.tags):
             score += PHRASE_TAG_WEIGHT
         return score
     score = 0
-    # Score per distinct term matched, as the plain index does: a
-    # prefix matching several words scores once per word.
+    # One fixed weight per field hit, as the plain index does: a
+    # teaser stuffed with invented prefix words ("mesh0 mesh1 …"
+    # across title and all twenty tags scored 170 against an
+    # honest 7) ranks exactly as the same teaser with the word
+    # once would.
     for tokens, weight in (
         ([tok for tag in post.tags for tok in tokenize(tag)], TAG_WEIGHT),
         (tokenize(post.title), TITLE_WEIGHT),
     ):
-        if clause.prefix:
-            matched = {tok for tok in tokens
-                       if tok.startswith(clause.term)}
-        else:
-            matched = {tok for tok in tokens if tok == clause.term}
-        score += len(matched) * weight
+        if any(tok.startswith(clause.term) if clause.prefix
+               else tok == clause.term for tok in tokens):
+            score += weight
     return score
 
 

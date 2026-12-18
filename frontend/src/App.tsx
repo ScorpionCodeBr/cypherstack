@@ -20,8 +20,10 @@ import { defaultNodeUrl, NodeClient } from './lib/api'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
 import {
-  loadCachedEncryptedPosts,
-  loadCachedPosts,
+  MAX_CACHED_ENCRYPTED,
+  MAX_CACHED_POSTS,
+  loadVerifiedCachedEncryptedPosts,
+  loadVerifiedCachedPosts,
   loadCachedRetracts,
   loadCachedRevocations,
   loadCachedTipProfiles,
@@ -49,7 +51,7 @@ import {
   type FirstSeenRecord,
 } from './lib/timekeeping'
 import { searchEncryptedPosts, searchPosts } from './lib/search'
-import { loadDraft, saveDraft } from './lib/draft'
+import { isEmptyDraft, loadDraft, saveDraft } from './lib/draft'
 import {
   BLOCKED_KEY,
   FOLLOWS_KEY,
@@ -106,7 +108,12 @@ import {
   type NetworkAction,
   type NetworkStatus,
 } from './lib/network'
-import { buildArchive, parseArchive, MAX_ARCHIVE_BYTES } from './lib/archive'
+import {
+  buildArchiveParts,
+  parseArchive,
+  serializeArchive,
+  MAX_ARCHIVE_BYTES,
+} from './lib/archive'
 import logoUrl from './assets/logo.png'
 
 /** The real doors out of the empty network — the site, the node
@@ -340,9 +347,15 @@ export default function App() {
     }
     setTab(next)
   }
-  // Start from the offline cache, so already-fetched posts are readable
-  // immediately — even before the node answers, and even with no
-  // connection at all. The node refresh replaces them when it can.
+  // Start from the offline cache, so already-fetched posts are
+  // readable before the node answers, and even with no connection
+  // at all — but only after verification (the mount effect below):
+  // verification is async, and a synchronous cache snapshot put a
+  // forged legacy entry on screen unverified, then badged invalid
+  // under the victim's key, body and all. The feed therefore
+  // starts empty for the moments verification takes (no status is
+  // shown yet either), and nothing unverified is ever displayed.
+  // The node refresh replaces the cache when it can.
   // Reader-side reliable time: when this browser first saw each post.
   // Ordering uses min(created_at, first_seen), so a future-dated post
   // cannot pin itself above earlier arrivals on this screen either
@@ -350,9 +363,13 @@ export default function App() {
   const [firstSeen, setFirstSeen] = useState<FirstSeenRecord>(() =>
     loadFirstSeen(localStorage),
   )
-  const [posts, setPosts] = useState<Post[]>(
-    () => loadCachedPosts(localStorage, loadFirstSeen(localStorage))?.posts ?? [],
-  )
+  const [posts, setPosts] = useState<Post[]>([])
+  // Whether anything authoritative (a node load, a publish, an
+  // import, a retract) has written each half of the feed. The
+  // async verified-cache seed applies only to a half nothing has
+  // written yet, so it can never restore a stale snapshot over a
+  // load that already landed.
+  const feedWrittenRef = useRef({ posts: false, locked: false })
   const [verified, setVerified] = useState<Map<string, boolean>>(new Map())
   // Encrypted envelopes (v0.4): signed, content-addressed, bodies
   // readable only by key-holders. They start from their own offline
@@ -360,11 +377,7 @@ export default function App() {
   // key-holder can still unlock with no node reachable. The key and
   // the decrypted body never enter any cache; decryption happens
   // in memory, per card.
-  const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>(
-    () =>
-      loadCachedEncryptedPosts(localStorage, loadFirstSeen(localStorage))
-        ?.posts ?? [],
-  )
+  const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>([])
   const [encryptedVerified, setEncryptedVerified] = useState<Map<string, boolean>>(new Map())
   // Revocation status per author key, resolved in this browser from
   // the signed statements themselves (never from the node's own
@@ -482,6 +495,10 @@ export default function App() {
     identity ? loadDraft(localStorage, identity.publicKeyHex) : null,
   )
   const [draftRestored, setDraftRestored] = useState(restoredDraft !== null)
+  // True while autosave is refusing the non-empty draft on screen
+  // (too large, or storage full or blocked): the stored copy is
+  // then an older draft, and the writer must say so in the open.
+  const [draftSaveFailed, setDraftSaveFailed] = useState(false)
   const [title, setTitle] = useState(restoredDraft?.title ?? '')
   const [body, setBody] = useState(restoredDraft?.body ?? '')
   const [tags, setTags] = useState(restoredDraft?.tags ?? '')
@@ -497,17 +514,24 @@ export default function App() {
   // Autosave the draft on every change. An empty draft clears
   // this author's stored one, so a confirmed publish (which
   // empties the fields) and hand-emptying both forget it; another
-  // author's stored draft is never cleared from under them, and a
-  // failing or full storage simply does not autosave.
+  // author's stored draft is never cleared from under them. A
+  // refused save (draft over the byte cap, storage full or
+  // blocked) is never silent: ignoring it let an older stored
+  // draft — encrypt toggle and all — quietly come back on reload
+  // in place of the text on screen, so the writer warns until a
+  // save succeeds again. An empty draft needs no warning: nothing
+  // on screen can be lost, and false there can just mean another
+  // author's draft was left alone.
   useEffect(() => {
     if (!identity) return
-    saveDraft(localStorage, {
+    const saved = saveDraft(localStorage, {
       author: identity.publicKeyHex,
       title,
       body,
       tags,
       encrypt: encryptPost,
     })
+    setDraftSaveFailed(!saved && !isEmptyDraft({ title, body, tags }))
   }, [identity, title, body, tags, encryptPost])
 
   // On an identity switch, show that author's stored draft (or
@@ -561,6 +585,18 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [workMessage, setWorkMessage] = useState<string | null>(null)
+  // A verified work file waiting for an explicit yes: it carries
+  // another author's texts, or more than the bounded offline
+  // cache holds, so merging it could push the oldest texts kept
+  // here out and offers everything in it to the node. Nothing is
+  // merged, saved or published while it waits; cancelling drops
+  // it and changes nothing (same pattern as pendingImport above).
+  const [pendingWorkImport, setPendingWorkImport] = useState<{
+    kept: Post[]
+    keptLocked: EncryptedPost[]
+    refused: number
+    authors: number
+  } | null>(null)
   const [publishMessage, setPublishMessage] = useState<string | null>(null)
   const [inviteCopied, setInviteCopied] = useState(false)
   const bodyRef = useRef<HTMLTextAreaElement | null>(null)
@@ -579,84 +615,77 @@ export default function App() {
         saveFirstSeen(localStorage, record)
       }
       const ordered = sortByEffectiveTime(incoming, record)
+      feedWrittenRef.current.posts = true
       setPosts(ordered)
       return ordered
     },
     [firstSeen],
   )
 
-  // The feed starts from the post and envelope caches
-  // synchronously, before any tombstone can be verified
-  // (verification is async), so cached content its author later
-  // retracted can be on screen for the first moments. Purge it as
-  // soon as the remembered tombstones verify: filter the
-  // *current* feed by CID (never restore the initial snapshot
-  // over a fresh load that already landed), and purge each cache
-  // too — but only while it still holds exactly the initial
-  // snapshot, since a completed loadPosts has already saved a
-  // filtered cache of its own.
+  // Every authoritative envelope write goes through here, so the
+  // verified-cache seed knows that half of the feed is taken.
+  const applyEncryptedPosts = useCallback((next: EncryptedPost[]) => {
+    feedWrittenRef.current.locked = true
+    setEncryptedPosts(next)
+  }, [])
+
+  // Seed the feed from the offline caches, verified: only posts
+  // and envelopes whose CID and signature verify in this browser
+  // (loadVerifiedCachedPosts / loadVerifiedCachedEncryptedPosts,
+  // lib/offline.ts), filtered through the remembered tombstones
+  // re-verified against each document — so a forged legacy entry
+  // (cached by a build that trusted a node unverified, or written
+  // into storage some other way) and content its author later
+  // retracted are never on screen, not even for the first moments
+  // and not badged invalid under the victim's key. Each half
+  // applies only while nothing authoritative has written it, and
+  // the tombstones are read after verification, so a load that
+  // landed meanwhile — and any retraction it learned — is never
+  // undone here. Storage is not rewritten on a failed verdict
+  // (lib/offline.ts: verification is clock-dependent); the next
+  // save from verified lists purges the forgery from disk.
   useEffect(() => {
     let cancelled = false
     void (async () => {
+      const [cached, cachedLocked] = await Promise.all([
+        loadVerifiedCachedPosts(localStorage, verifyPost, firstSeen),
+        loadVerifiedCachedEncryptedPosts(
+          localStorage,
+          verifyEncryptedPost,
+          firstSeen,
+        ),
+      ])
+      if (cancelled) return
       const tombstones =
         loadCachedRetracts(localStorage)?.statements ?? []
-      if (
-        tombstones.length === 0 ||
-        (posts.length === 0 && encryptedPosts.length === 0)
-      ) {
-        return
-      }
-      const { hidden } = await withoutRetracted(posts, tombstones)
-      const { hidden: hiddenLocked } = await withoutRetracted(
-        encryptedPosts,
-        tombstones,
-      )
-      if (cancelled || (hidden.length === 0 && hiddenLocked.length === 0)) {
-        return
-      }
-      const hiddenCids = new Set(hidden.map((p) => p.cid))
-      setPosts((prev) => prev.filter((p) => !hiddenCids.has(p.cid)))
-      const cached = loadCachedPosts(localStorage, firstSeen)
-      if (
-        cached &&
-        cached.posts.length === posts.length &&
-        cached.posts.every((p) => posts.some((q) => q.cid === p.cid))
-      ) {
-        saveCachedPosts(
-          localStorage,
-          cached.posts.filter((p) => !hiddenCids.has(p.cid)),
-          firstSeen,
+      if (cached && !feedWrittenRef.current.posts) {
+        const { visible } = await withoutRetracted(
+          cached.posts,
+          tombstones,
         )
+        if (!cancelled && !feedWrittenRef.current.posts && visible.length > 0) {
+          setPosts(visible)
+          setVerified(new Map(visible.map((post) => [post.cid, true])))
+        }
       }
-      const hiddenLockedCids = new Set(hiddenLocked.map((p) => p.cid))
-      setEncryptedPosts((prev) =>
-        prev.filter((p) => !hiddenLockedCids.has(p.cid)),
-      )
-      const cachedLocked = loadCachedEncryptedPosts(
-        localStorage,
-        firstSeen,
-      )
-      if (
-        cachedLocked &&
-        cachedLocked.posts.length === encryptedPosts.length &&
-        cachedLocked.posts.every((p) =>
-          encryptedPosts.some((q) => q.cid === p.cid),
+      if (cachedLocked && !feedWrittenRef.current.locked) {
+        const { visible } = await withoutRetracted(
+          cachedLocked.posts,
+          tombstones,
         )
-      ) {
-        saveCachedEncryptedPosts(
-          localStorage,
-          cachedLocked.posts.filter(
-            (p) => !hiddenLockedCids.has(p.cid),
-          ),
-          firstSeen,
-        )
+        if (!cancelled && !feedWrittenRef.current.locked && visible.length > 0) {
+          setEncryptedPosts(visible)
+          setEncryptedVerified(
+            new Map(visible.map((post) => [post.cid, true])),
+          )
+        }
       }
     })()
     return () => {
       cancelled = true
     }
-    // Mount only: `posts`/`encryptedPosts`/`firstSeen` here are
-    // the initial cache snapshot this purge exists for.
+    // Mount only: `firstSeen` here is the initial record this seed
+    // orders the cache by.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -765,8 +794,12 @@ export default function App() {
       // before some other node serves the post again. Bounded by
       // the post cache, whatever the listing claims.
       const fetchedCids = new Set(fetched.map((p) => p.cid))
+      // Verified on load, like everything displayed: a forged
+      // legacy entry neither triggers a tombstone fetch nor
+      // reaches the union or the save below.
       const cachedPosts =
-        loadCachedPosts(localStorage, firstSeen)?.posts ?? []
+        (await loadVerifiedCachedPosts(localStorage, verifyPost, firstSeen))
+          ?.posts ?? []
       for (const post of cachedPosts) {
         if (fetchedCids.has(post.cid) || !retractedCids.has(post.cid)) {
           continue
@@ -789,18 +822,15 @@ export default function App() {
       // the cache with only what this node served would let one
       // empty or censoring node wipe the reader's offline copies.
       // A cache-only post is kept only when no remembered or
-      // newly learned tombstone retracts it and its signature
-      // verifies here, so a forged entry already in the cache
-      // (cached by a build that trusted fresh posts unverified,
-      // or written into storage some other way) is dropped (and
-      // purged by the save below) instead of persisting across
-      // every later node.
+      // newly learned tombstone retracts it; it already verified
+      // on load above, so a forged entry already in the cache is
+      // dropped (and purged by the save below) instead of
+      // persisting across every later node.
       const knownTombstones = [...remembered, ...learned]
       const cacheOnlyKept: Post[] = []
       for (const post of cachedPosts) {
         if (fetchedCids.has(post.cid)) continue
         if (await postIsRetracted(post, knownTombstones)) continue
-        if (!(await verifyPost(post))) continue
         cacheOnlyKept.push(post)
       }
       const union = unionPosts(cacheOnlyKept, visible, firstSeen)
@@ -812,11 +842,21 @@ export default function App() {
       // win on the same CID; cache-only envelopes survive a node
       // that pruned them. A failed listing is unknown coverage, not
       // proof the node holds none, so the cached envelopes stay.
+      // The cached side verifies on load exactly like posts: this
+      // merge used to be the one place a forged legacy envelope
+      // was never judged, so it merged and re-saved unverified and
+      // survived every later node under the victim's key.
       const fetchedLocked = await client
         .fetchAllEncrypted()
         .catch(() => null)
       const cachedLocked =
-        loadCachedEncryptedPosts(localStorage, firstSeen)?.posts ?? []
+        (
+          await loadVerifiedCachedEncryptedPosts(
+            localStorage,
+            verifyEncryptedPost,
+            firstSeen,
+          )
+        )?.posts ?? []
       const locked =
         fetchedLocked === null
           ? cachedLocked
@@ -868,7 +908,7 @@ export default function App() {
         visibleLocked,
         lockedRecord,
       )
-      setEncryptedPosts(orderedLocked)
+      applyEncryptedPosts(orderedLocked)
       if (fetchedLocked !== null || visibleLocked.length !== locked.length) {
         saveCachedEncryptedPosts(localStorage, orderedLocked, lockedRecord)
       }
@@ -891,21 +931,29 @@ export default function App() {
       setNodeOk(false)
       // No node reachable: fall back to posts this browser already
       // fetched, clearly labelled with their age. Cached posts and
-      // envelopes are still signature-verified before display,
-      // like fresh ones — and still filtered through remembered
+      // envelopes verify on load before display, like fresh ones
+      // (a forged legacy entry is dropped, not shown badged
+      // invalid, and a cache holding nothing that verifies falls
+      // through to the demo) — and still filtered through remembered
       // tombstones, so going offline cannot resurrect retracted
       // content from either cache. Hidden items are purged from
       // their cache; the age shown stays the original cache's,
       // not the purge's.
-      const cached = loadCachedPosts(localStorage, firstSeen)
-      const cachedLocked = loadCachedEncryptedPosts(localStorage, firstSeen)
+      const [cached, cachedLocked] = await Promise.all([
+        loadVerifiedCachedPosts(localStorage, verifyPost, firstSeen),
+        loadVerifiedCachedEncryptedPosts(
+          localStorage,
+          verifyEncryptedPost,
+          firstSeen,
+        ),
+      ])
       const tombstones =
         loadCachedRetracts(localStorage)?.statements ?? []
       const lockedSplit = cachedLocked
         ? await withoutRetracted(cachedLocked.posts, tombstones)
         : null
       if (cachedLocked && lockedSplit) {
-        setEncryptedPosts(lockedSplit.visible)
+        applyEncryptedPosts(lockedSplit.visible)
         if (lockedSplit.hidden.length > 0) {
           saveCachedEncryptedPosts(
             localStorage,
@@ -953,7 +1001,7 @@ export default function App() {
         setNodeStatus(t('status.demo'))
       }
     }
-  }, [effectiveNodeUrl, networkChecked, applyPosts, firstSeen, lang, t])
+  }, [effectiveNodeUrl, networkChecked, applyPosts, applyEncryptedPosts, firstSeen, lang, t])
 
   useEffect(() => {
     void loadPosts()
@@ -1282,7 +1330,7 @@ export default function App() {
           // (ciphertext only — the key below is still shown once
           // and stored nowhere), so it stays unlockable here offline.
           const nextLocked = mergeEncryptedPosts(encryptedPosts, [post], firstSeen)
-          setEncryptedPosts(nextLocked)
+          applyEncryptedPosts(nextLocked)
           saveCachedEncryptedPosts(localStorage, nextLocked, firstSeen)
           setEncryptedVerified((prev) => new Map(prev).set(post.cid, true))
           setTitle('')
@@ -1559,7 +1607,7 @@ export default function App() {
           const remainingLocked = encryptedPosts.filter(
             (p) => p.cid !== post.cid,
           )
-          setEncryptedPosts(remainingLocked)
+          applyEncryptedPosts(remainingLocked)
           saveCachedEncryptedPosts(
             localStorage,
             remainingLocked,
@@ -1777,23 +1825,48 @@ export default function App() {
 
   const exportWork = () => {
     if (!identity) return
-    const archive = buildArchive(identity, posts, encryptedPosts)
-    if (archive.posts.length + archive.encrypted_posts.length === 0) {
+    // Parts, never one unbounded file: each part stays inside both
+    // import limits (lib/archive.ts), so the program can always
+    // restore what it exported, and the compact serialization is
+    // the one those limits were measured against — indentation
+    // must not decide whether a backup fits.
+    const parts = buildArchiveParts(identity, posts, encryptedPosts)
+    const total = parts.reduce(
+      (n, part) => n + part.posts.length + part.encrypted_posts.length,
+      0,
+    )
+    if (total === 0) {
       setWorkMessage(t('work.none'))
       return
     }
-    downloadText(
-      `cypherstack-obra-${identity.pseudonym}.json`,
-      JSON.stringify(archive, null, 2),
-      'application/json',
+    parts.forEach((part, index) => {
+      const suffix =
+        parts.length > 1 ? `-parte-${index + 1}-de-${parts.length}` : ''
+      downloadText(
+        `cypherstack-obra-${identity.pseudonym}${suffix}.json`,
+        serializeArchive(part),
+        'application/json',
+      )
+    })
+    // Several downloads at once may need the person's permission,
+    // so say how many files to expect and to check they all landed.
+    setWorkMessage(
+      parts.length > 1 ? t('work.exportedParts', { n: parts.length }) : null,
     )
   }
 
-  // Import verifies every signature (lib/archive.ts), honours
-  // remembered tombstones, keeps the texts here whatever the node
-  // says, and offers them to this computer's node best-effort so a
-  // later sync can carry them.
+  // Import verifies every signature (lib/archive.ts) and honors
+  // remembered tombstones — but a verified signature proves
+  // authorship, not welcome. A file carrying anyone else's texts,
+  // or more than the bounded offline cache holds, waits for an
+  // explicit yes first: merging it can push the oldest texts kept
+  // here out of the cache (a few hundred genuinely signed spam
+  // texts once replaced the whole cache), and everything in it is
+  // offered to the node this program uses. Only the person's own
+  // texts, within the caps, import straight away.
   const importWork = async (file: File) => {
+    // A newly chosen file supersedes one still waiting for a yes.
+    setPendingWorkImport(null)
     try {
       if (file.size > MAX_ARCHIVE_BYTES) throw new Error('too large')
       const work = await parseArchive(await file.text())
@@ -1802,24 +1875,68 @@ export default function App() {
       const keptLocked = (
         await withoutRetracted(work.encryptedPosts, tombstones)
       ).visible
-      const merged = unionPosts(posts, kept, firstSeen)
-      const ordered = applyPosts(merged)
-      saveCachedPosts(localStorage, ordered, observePosts(firstSeen, merged))
-      const locked = mergeEncryptedPosts(encryptedPosts, keptLocked, firstSeen)
-      setEncryptedPosts(locked)
-      saveCachedEncryptedPosts(localStorage, locked, firstSeen)
-      const client = new NodeClient(effectiveNodeUrl)
-      for (const post of kept) await client.publish(post).catch(() => null)
-      for (const post of keptLocked)
-        await client.publishEncrypted(post).catch(() => null)
-      const n = kept.length + keptLocked.length
-      setWorkMessage(
-        t('work.imported', { n }) +
-          (work.refused > 0 ? t('work.refused', { n: work.refused }) : ''),
+      const authors = new Set(
+        [...kept, ...keptLocked].map((post) => post.author),
       )
+      const postTotal = new Set(
+        [...posts, ...kept].map((post) => post.cid),
+      ).size
+      const lockedTotal = new Set(
+        [...encryptedPosts, ...keptLocked].map((post) => post.cid),
+      ).size
+      const needsConfirmation =
+        kept.length + keptLocked.length > 0 &&
+        ([...authors].some((author) => author !== identity?.publicKeyHex) ||
+          postTotal > MAX_CACHED_POSTS ||
+          lockedTotal > MAX_CACHED_ENCRYPTED)
+      if (needsConfirmation) {
+        setWorkMessage(null)
+        setPendingWorkImport({
+          kept,
+          keptLocked,
+          refused: work.refused,
+          authors: authors.size,
+        })
+        return
+      }
+      await applyWorkImport(kept, keptLocked, work.refused)
     } catch {
       setWorkMessage(t('work.failed'))
     }
+  }
+
+  // The merging half of an import, reached only straight away for
+  // the person's own texts within the caps, or after the explicit
+  // yes above. Keeps the texts here whatever the node says, and
+  // offers them to the node best-effort so a later sync can carry
+  // them. A cache save that fails (quota, blocked storage) is
+  // said in the open: the texts show now, but may not survive
+  // closing the program, and "imported" alone would be a lie.
+  const applyWorkImport = async (
+    kept: Post[],
+    keptLocked: EncryptedPost[],
+    refused: number,
+  ) => {
+    const merged = unionPosts(posts, kept, firstSeen)
+    const ordered = applyPosts(merged)
+    const postsSaved = saveCachedPosts(
+      localStorage,
+      ordered,
+      observePosts(firstSeen, merged),
+    )
+    const locked = mergeEncryptedPosts(encryptedPosts, keptLocked, firstSeen)
+    applyEncryptedPosts(locked)
+    const lockedSaved = saveCachedEncryptedPosts(localStorage, locked, firstSeen)
+    const client = new NodeClient(effectiveNodeUrl)
+    for (const post of kept) await client.publish(post).catch(() => null)
+    for (const post of keptLocked)
+      await client.publishEncrypted(post).catch(() => null)
+    const n = kept.length + keptLocked.length
+    setWorkMessage(
+      t('work.imported', { n }) +
+        (refused > 0 ? t('work.refused', { n: refused }) : '') +
+        (!postsSaved || !lockedSaved ? t('work.cacheFailed') : ''),
+    )
   }
 
   // Advanced only: point the reader at another node, or come back
@@ -2432,10 +2549,16 @@ export default function App() {
                   <span>{t('write.encrypt')}</span>
                 </label>
                 {encryptPost && <p className="hint">{t('write.encryptBody')}</p>}
-                <p className="hint">
-                  {draftRestored ? t('write.draftRestored') : ''}
-                  {t('write.draft')}
-                </p>
+                {draftSaveFailed ? (
+                  <p className="warn-box" role="alert">
+                    {t('write.draftSaveFailed')}
+                  </p>
+                ) : (
+                  <p className="hint">
+                    {draftRestored ? t('write.draftRestored') : ''}
+                    {t('write.draft')}
+                  </p>
+                )}
                 <div className="publish-bar">
                   <div className="publish-bar-inner">
                     <div className="publish-bar-text">
@@ -2976,6 +3099,45 @@ export default function App() {
                   />
                 </label>
               </div>
+              {pendingWorkImport && (
+                <div className="warn-box pending-import">
+                  <p>
+                    <strong>
+                      {t('work.confirm', {
+                        n:
+                          pendingWorkImport.kept.length +
+                          pendingWorkImport.keptLocked.length,
+                      })}
+                      {t('work.confirmAuthors', {
+                        n: pendingWorkImport.authors,
+                      })}
+                    </strong>
+                  </p>
+                  <p>{t('work.confirmBody')}</p>
+                  <div className="actions">
+                    <button
+                      className="btn primary"
+                      onClick={() => {
+                        const pending = pendingWorkImport
+                        setPendingWorkImport(null)
+                        void applyWorkImport(
+                          pending.kept,
+                          pending.keptLocked,
+                          pending.refused,
+                        )
+                      }}
+                    >
+                      {t('work.confirmYes')}
+                    </button>
+                    <button
+                      className="btn ghost"
+                      onClick={() => setPendingWorkImport(null)}
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </div>
+                </div>
+              )}
               {workMessage && (
                 <p className="message progress" role="status">{workMessage}</p>
               )}
