@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -52,6 +53,15 @@ PHRASE_TAG_WEIGHT = 4
 # Extra body occurrences add a little, capped so a long post cannot
 # outrank a short on-topic one by sheer repetition.
 MAX_BODY_BONUS = 2
+# A query is something a person types into a search box. These caps
+# are far above that (8,192 characters, 256 clauses) and exist so a
+# pasted megabyte cannot make parsing — or 250,000 quoted phrases —
+# the expensive part of a search, under the store lock. A query over
+# either cap finds nothing: refusing whole is honest, where silently
+# dropping AND clauses would return posts the query excluded.
+# Keep in sync with frontend/src/lib/search.ts.
+MAX_QUERY_CHARS = 8192  # Unicode code points
+MAX_QUERY_CLAUSES = 256
 
 _TOKEN_RE = re.compile(r"[^\w]+", re.UNICODE)
 _PHRASE_RE = re.compile(r'"([^"]+)"')
@@ -59,6 +69,13 @@ _PHRASE_RE = re.compile(r'"([^"]+)"')
 
 def fold(text: str) -> str:
     """Lowercase and strip accents, so ``café`` and ``cafe`` compare equal."""
+    if text.isascii():
+        # Exact, not an approximation: no ASCII character has an NFKD
+        # decomposition and none is a combining mark, so the general
+        # path below would return precisely text.lower(). It just
+        # walked every character in Python to do it — the dominant
+        # cost of indexing and phrase-searching ordinary bodies.
+        return text.lower()
     decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return stripped.lower()
@@ -97,8 +114,14 @@ def parse_query(query: str) -> list[Clause]:
 
     A bare term ending in ``*`` is a prefix term. An empty query parses
     to no clauses, and no clauses means no results — searching for
-    nothing finds nothing.
+    nothing finds nothing. A query over ``MAX_QUERY_CHARS`` code
+    points or ``MAX_QUERY_CLAUSES`` clauses likewise parses to no
+    clauses (refused whole, never truncated; see the caps above).
+    The length is checked before any regex runs, so the refusal
+    itself costs nothing.
     """
+    if len(query) > MAX_QUERY_CHARS:
+        return []
     clauses: list[Clause] = []
     phrases = _PHRASE_RE.findall(query)
     query = _PHRASE_RE.sub(" ", query)
@@ -115,6 +138,8 @@ def parse_query(query: str) -> list[Clause]:
                 clauses.append(TermClause(stems[0], prefix=True))
             continue
         clauses.extend(TermClause(tok) for tok in tokenize(raw))
+    if len(clauses) > MAX_QUERY_CLAUSES:
+        return []
     return clauses
 
 
@@ -150,11 +175,17 @@ def _tie_break_time(post, first_seen: Mapping[str, int] | None) -> int:
 class SearchIndex:
     """An inverted index over locally held posts. In-memory only.
 
-    The index holds no post text of its own beyond token sets: it maps
-    each term to the CIDs that carry it, per field, and keeps the post
-    objects so a search can return them ranked. Adding a post indexes
-    it; removing one (pruning) un-indexes it. The store owns the
-    ground truth on disk; this index is rebuilt from it at load.
+    The index maps each term to the CIDs that carry it, per field, and
+    keeps the post objects so a search can return them ranked. Two
+    lazy caches sit on top, both derived and both dropped with the
+    posts they describe: folded title/tags/body for posts a phrase
+    search has actually examined (so a corpus never phrase-searched
+    pays no memory for it, and one that is pays roughly its own text
+    size, once, instead of a re-fold per query per phrase), and the
+    sorted term list per field that lets a prefix clause bisect to
+    its range instead of scanning every distinct term. Adding a post
+    indexes it; removing one (pruning) un-indexes it. The store owns
+    the ground truth on disk; this index is rebuilt from it at load.
     """
 
     def __init__(self, posts: list[Post] | None = None) -> None:
@@ -166,6 +197,14 @@ class SearchIndex:
         # cid -> (tag, title, body) term sets, so removal costs the
         # post being removed, never a scan of the whole index.
         self._terms_by_cid: dict[str, tuple[set, set, set]] = {}
+        # cid -> (folded title, folded tags, folded body), filled
+        # lazily by phrase search and dropped on remove/replace.
+        self._folded: dict[str, tuple[str, tuple[str, ...], str]] = {}
+        # Bumped by every add/remove; the sorted-term cache below is
+        # rebuilt lazily on the next prefix search that finds it
+        # stale, so ingest never pays a sort it may not need.
+        self._version = 0
+        self._sorted: tuple[int, tuple[list, list, list]] | None = None
         for post in posts or []:
             self.add(post)
 
@@ -186,6 +225,7 @@ class SearchIndex:
                 cids = field.setdefault(token, {})
                 cids[post.cid] = cids.get(post.cid, 0) + 1
         self._terms_by_cid[post.cid] = tuple(term_sets)  # type: ignore[assignment]
+        self._version += 1
 
     def remove(self, cid: str) -> None:
         """Drop a post from the index. Unknown CIDs are a no-op.
@@ -198,6 +238,10 @@ class SearchIndex:
         """
         if self._posts.pop(cid, None) is None:
             return
+        # The folded text describes the post just dropped; a later
+        # re-add of the same CID must never be served it.
+        self._folded.pop(cid, None)
+        self._version += 1
         fields = zip((self._tags, self._titles, self._bodies),
                      self._terms_by_cid.pop(cid, (set(), set(), set())))
         for field, terms in fields:
@@ -212,15 +256,49 @@ class SearchIndex:
         return len(self._posts)
 
     # -- searching ------------------------------------------------------------
+    def _sorted_terms(self) -> tuple[list, list, list]:
+        """Sorted distinct terms per field (tags, titles, bodies),
+        rebuilt only when an add/remove has moved the version."""
+        if self._sorted is None or self._sorted[0] != self._version:
+            self._sorted = (self._version, (sorted(self._tags),
+                                             sorted(self._titles),
+                                             sorted(self._bodies)))
+        return self._sorted[1]
+
+    @staticmethod
+    def _clause_terms(field: dict, sorted_terms: list,
+                      clause: TermClause):
+        """The terms of one field a clause matches.
+
+        A prefix bisects the sorted list to its range and walks only
+        the terms it actually matches — the old version scanned every
+        distinct term in all three fields, unioned and re-sorted the
+        matches, then probed each field for every matched term, so
+        ``mesh*`` over a stuffed corpus (320,000 invented terms) paid
+        some six passes over the corpus vocabulary, and even a
+        no-match prefix paid the full scan. The matched terms
+        themselves are still walked: every one may carry a post no
+        other term carries, and silently truncating them would drop
+        results, so a prefix that genuinely matches most of a hostile
+        vocabulary stays linear in what it matches.
+        """
+        if not clause.prefix:
+            return (clause.term,) if clause.term in field else ()
+        start = bisect_left(sorted_terms, clause.term)
+        end = start
+        while end < len(sorted_terms) \
+                and sorted_terms[end].startswith(clause.term):
+            end += 1
+        return sorted_terms[start:end]
+
     def _term_matches(self, clause: TermClause) -> dict[str, int]:
         """CIDs matching one term clause, with their per-field scores."""
-        if clause.prefix:
-            terms = [t for t in self._tags if t.startswith(clause.term)]
-            terms += [t for t in self._titles if t.startswith(clause.term)]
-            terms += [t for t in self._bodies if t.startswith(clause.term)]
-            terms = sorted(set(terms))
-        else:
-            terms = [clause.term]
+        sorted_terms = self._sorted_terms() if clause.prefix \
+            else ([], [], [])  # an exact term never consults them
+        tag_terms, title_terms, body_terms = (
+            self._clause_terms(field, terms, clause)
+            for field, terms in zip(
+                (self._tags, self._titles, self._bodies), sorted_terms))
         # One fixed weight per field hit (docs/SEARCH.md), however
         # many distinct terms a prefix matched there. Scoring per
         # distinct term let one stuffed post — 20,000 invented
@@ -231,16 +309,17 @@ class SearchIndex:
         # matched occurrences still add the same capped bonus an
         # exact term gets.
         scores: dict[str, int] = {}
-        for field, weight in ((self._tags, TAG_WEIGHT),
-                              (self._titles, TITLE_WEIGHT)):
+        for field, terms, weight in ((self._tags, tag_terms, TAG_WEIGHT),
+                                     (self._titles, title_terms,
+                                      TITLE_WEIGHT)):
             hit: set[str] = set()
             for term in terms:
-                hit.update(field.get(term, {}))
+                hit.update(field[term])
             for cid in hit:
                 scores[cid] = scores.get(cid, 0) + weight
         body_counts: dict[str, int] = {}
-        for term in terms:
-            for cid, count in self._bodies.get(term, {}).items():
+        for term in body_terms:
+            for cid, count in self._bodies[term].items():
                 body_counts[cid] = body_counts.get(cid, 0) + count
         for cid, count in body_counts.items():
             scores[cid] = scores.get(cid, 0) + BODY_WEIGHT \
@@ -255,20 +334,40 @@ class SearchIndex:
         Phrases are checked against the folded text rather than the
         token index, so word order and adjacency are honoured —
         per tag, never across two tags joined by a space the author
-        never wrote. ``candidates`` restricts the fold to posts the
-        cheaper clauses already kept.
+        never wrote. Deliberately no token-index pre-filter: a phrase
+        may span punctuation or token boundaries (``"mesh, network"``,
+        ``"a mesh"``), so requiring its tokens in the index would
+        change what matches. ``candidates`` restricts the scan to
+        posts the cheaper clauses already kept.
+
+        The folded text is memoized per post on first examination.
+        Re-folding per query per phrase made one phrase over 100
+        near-maximum posts take seconds, and five phrases five times
+        that, under the store lock; now the first phrase search over
+        a post folds it once and every later phrase is a substring
+        scan of text already folded.
         """
         scores: dict[str, int] = {}
         cids = self._posts if candidates is None else candidates
         for cid in cids:
-            post = self._posts[cid]
-            if clause.phrase in fold(post.title):
+            title, tags, body = self._folded_text(cid)
+            if clause.phrase in title:
                 scores[cid] = scores.get(cid, 0) + PHRASE_TITLE_WEIGHT
-            if any(clause.phrase in fold(tag) for tag in post.tags):
+            if any(clause.phrase in tag for tag in tags):
                 scores[cid] = scores.get(cid, 0) + PHRASE_TAG_WEIGHT
-            if clause.phrase in fold(post.body):
+            if clause.phrase in body:
                 scores[cid] = scores.get(cid, 0) + PHRASE_BODY_WEIGHT
         return scores
+
+    def _folded_text(self, cid: str) -> tuple[str, tuple[str, ...], str]:
+        folded = self._folded.get(cid)
+        if folded is None:
+            post = self._posts[cid]
+            folded = (fold(post.title),
+                      tuple(fold(tag) for tag in post.tags),
+                      fold(post.body))
+            self._folded[cid] = folded
+        return folded
 
     def search_scored(self, query: str, limit: int | None = None,
                       first_seen: Mapping[str, int] | None = None,

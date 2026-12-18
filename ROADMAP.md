@@ -783,10 +783,18 @@ and signatures in the reader's own browser, a local cache, and only
 much later — optionally — a chain-registered name pointing at a
 hash. Somebody serves each visit; nobody is the center. The signed
 static mirror runs today (`cypherstack/mirror.py`,
-`scripts/mirror_demo.py`, 10 tests); the verifying shell, cache, and
+`scripts/mirror_demo.py`, 20 tests); the verifying shell, cache, and
 any name wait for a real volunteer network, and are labelled unbuilt
 until then. Full design and honest limits:
 [`docs/NODE_SUSTAINED_SITE.md`](docs/NODE_SUSTAINED_SITE.md).
+
+0.2.1 (2026-12-18) ships the fixes accumulated since 0.2.0 plus a
+hostile-input and response-speed round: nested or giant JSON
+refused cleanly at every boundary, bounded reads for a node's and
+the app's own files, the receipt record journaled (ingest no
+longer quadratic), phrase search bounded, and mirror pages
+verified byte for byte against the signed posts. The mirror stays
+a proof of concept with no live network behind it.
 
 ## Principles that do not change
 

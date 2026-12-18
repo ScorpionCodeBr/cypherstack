@@ -84,6 +84,36 @@ async function nodeError(res: Response): Promise<string | undefined> {
   }
 }
 
+/** Requests in flight at once while loading a feed. Eight turns a
+ *  first sync of hundreds of texts from one round trip after
+ *  another into a few waves, without opening hundreds of sockets
+ *  against a volunteer node (or this computer's own). */
+export const FEED_FETCH_CONCURRENCY = 8
+
+/** Map with at most `limit` calls in flight, results in input
+ *  order whatever order they finish in. A rejection rejects the
+ *  whole map, like Promise.all; callers that skip failures catch
+ *  inside their own function. */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, limit), items.length) },
+    async () => {
+      while (next < items.length) {
+        const index = next++
+        results[index] = await fn(items[index], index)
+      }
+    },
+  )
+  await Promise.all(workers)
+  return results
+}
+
 export class NodeClient {
   public baseUrl: string
 
@@ -113,6 +143,71 @@ export class NodeClient {
     return (await res.json()) as Post
   }
 
+  /** The shared half of the two feed loads: the listed documents,
+   *  reusing the caller's already-verified copies and fetching
+   *  only the CIDs it does not hold, a few requests at a time.
+   *
+   *  `known` is a trust contract, not a hint: every document in
+   *  it must already have verified in this browser (CID
+   *  recomputed over the content, author signature checked —
+   *  the offline caches verify on load, and everything the feed
+   *  holds verified before it was shown). A CID is the hash of
+   *  the content, so a verified copy IS the document that CID
+   *  names; asking the node for it again could only return the
+   *  same bytes or a forgery to drop. Skipping the request is
+   *  therefore not a weaker check — a node serving forged bytes
+   *  under a known CID never gets them read at all, and the
+   *  genuine copy stands. The one thing given up is re-proving
+   *  that the node can still serve what it lists: a listed,
+   *  already-known CID counts as held by the node on the
+   *  listing's word. Content never rests on that word.
+   *
+   *  Order is the listing's until the final sort, exactly as the
+   *  one-request-at-a-time loop had it, so equal timestamps keep
+   *  the order they always had. */
+  private async fetchAllVerified<
+    T extends { cid: string; created_at: number },
+  >(
+    cids: string[],
+    known: Iterable<T>,
+    fetchOne: (cid: string) => Promise<T>,
+    verify: (doc: T) => Promise<boolean>,
+  ): Promise<T[]> {
+    const knownByCid = new Map<string, T>()
+    for (const doc of known) {
+      if (doc && typeof doc.cid === 'string' && !knownByCid.has(doc.cid)) {
+        knownByCid.set(doc.cid, doc)
+      }
+    }
+    // A listing naming one CID twice holds one document, not two.
+    const listed = [...new Set(cids)].filter(
+      (cid): cid is string => typeof cid === 'string',
+    )
+    const slots: Array<T | null> = listed.map(
+      (cid) => knownByCid.get(cid) ?? null,
+    )
+    const missing = listed
+      .map((cid, index) => ({ cid, index }))
+      .filter(({ index }) => slots[index] === null)
+    await mapWithConcurrency(
+      missing,
+      FEED_FETCH_CONCURRENCY,
+      async ({ cid, index }) => {
+        try {
+          const doc = await fetchOne(cid)
+          if (doc?.cid !== cid) return
+          if (!(await verify(doc))) return
+          slots[index] = doc
+        } catch {
+          // A node may list a CID it can no longer serve; skip it.
+        }
+      },
+    )
+    return slots
+      .filter((doc): doc is T => doc !== null)
+      .sort((a, b) => b.created_at - a.created_at)
+  }
+
   /** Every post this node serves that verifies here — and only
    *  those. This is the trust boundary for fresh content: a node
    *  is volunteer-run and may lie, so a document is adopted only
@@ -127,25 +222,20 @@ export class NodeClient {
    *  survives as cache-only. Invalid documents are dropped
    *  silently, like a listed CID the node can no longer serve;
    *  the counts the reader shows are counts of verified posts.
-   *  Verification is one SHA-256 and one Ed25519 check per post,
-   *  inside a loop that already fetches the posts one request at
-   *  a time, so it is not the slow part of a load. */
-  async fetchAllPosts(): Promise<Post[]> {
-    const cids = await this.listCids()
-    const posts: Post[] = []
-    // A listing naming one CID twice holds one post, not two.
-    for (const cid of new Set(cids)) {
-      if (typeof cid !== 'string') continue
-      try {
-        const post = await this.fetchPost(cid)
-        if (post?.cid !== cid) continue
-        if (!(await verifyPost(post))) continue
-        posts.push(post)
-      } catch {
-        // A node may list a CID it can no longer serve; skip it.
-      }
-    }
-    return posts.sort((a, b) => b.created_at - a.created_at)
+   *
+   *  `known` carries the posts this browser already holds
+   *  verified (see `fetchAllVerified` for the contract): a
+   *  listed CID among them is not fetched again, and the missing
+   *  ones load a few at a time instead of one round trip after
+   *  another — reopening the program used to re-ask the node for
+   *  every text already on this computer, sequentially. */
+  async fetchAllPosts(known: Iterable<Post> = []): Promise<Post[]> {
+    return this.fetchAllVerified(
+      await this.listCids(),
+      known,
+      (cid) => this.fetchPost(cid),
+      verifyPost,
+    )
   }
 
   /** Publish a post and confirm by read-back: `confirmed` is true
@@ -209,21 +299,19 @@ export class NodeClient {
    *  envelope's CID never reaches the caller, so it can neither
    *  be shown nor overwrite the genuine cached envelope, which
    *  survives the merge as cache-only. */
-  async fetchAllEncrypted(): Promise<EncryptedPost[]> {
-    const cids = await this.listEncryptedCids()
-    const posts: EncryptedPost[] = []
-    for (const cid of new Set(cids)) {
-      if (typeof cid !== 'string') continue
-      try {
-        const post = await this.fetchEncrypted(cid)
-        if (post?.cid !== cid) continue
-        if (!(await verifyEncryptedPost(post))) continue
-        posts.push(post)
-      } catch {
-        // A node may list a CID it can no longer serve; skip it.
-      }
-    }
-    return posts.sort((a, b) => b.created_at - a.created_at)
+  async fetchAllEncrypted(
+    known: Iterable<EncryptedPost> = [],
+  ): Promise<EncryptedPost[]> {
+    // Same reuse as posts: `known` holds envelopes already
+    // verified in this browser, a listed CID among them is not
+    // fetched again, and the missing ones load a few at a time
+    // (see `fetchAllVerified` for the contract).
+    return this.fetchAllVerified(
+      await this.listEncryptedCids(),
+      known,
+      (cid) => this.fetchEncrypted(cid),
+      verifyEncryptedPost,
+    )
   }
 
   /** Publish an encrypted envelope, confirmed by read-back exactly
@@ -451,4 +539,20 @@ export function defaultNodeUrl(): string {
     }
   }
   return 'http://127.0.0.1:8777'
+}
+
+/** Whether `url` is this page's own origin — the installed app,
+ *  whose embedded node serves the reader and the node API from
+ *  the same place. Only there may the reader use the app's own
+ *  doors (`/app/...`, like the network panel and the work
+ *  import): the dev proxy (`/node`), a file copy pointed at a
+ *  local port, and any node address a person chose in Advanced
+ *  are all somebody else's node, and get only the public node
+ *  API. A static copy IS its own origin but has no app backend;
+ *  callers must treat a missing door there as ordinary. */
+export function isOwnOriginNode(url: string): boolean {
+  if (typeof window === 'undefined') return false
+  const { protocol, origin } = window.location
+  if (protocol !== 'http:' && protocol !== 'https:') return false
+  return url.replace(/\/+$/, '') === origin
 }

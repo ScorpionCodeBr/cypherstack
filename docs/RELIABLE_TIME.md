@@ -68,6 +68,19 @@ on purpose, while forgetting a receipt time only delays age
 pruning and orders by arrival. Malformed individual entries are
 dropped (and re-stamped at load) without discarding the rest.
 
+Receipt changes between compactions are appended to
+`first_seen.journal` beside `first_seen.json` (one bounded line per
+change, replayed in order at startup, idempotent over a record that
+already contains it), so accepting a post no longer rewrites the
+whole record — ingest stays linear in the number of posts held
+instead of quadratic. The record and the journal are both read
+under declared size caps, and a file too large, too deeply nested,
+or otherwise unparseable resets the same safe way as above rather
+than bricking the start. The same bounded-read rule covers the
+other files a node or the app loads from its own folder (posts,
+denylist, settings, launcher state): a giant or hostile file
+planted there is refused or skipped, never loaded whole.
+
 `/info` reports a `timekeeping` note: the policy in one string,
 plus how many held posts carry a receipt record. Per-post receipt
 times are not advertised — when this node first saw a post is this

@@ -21,10 +21,21 @@ gateway. What can be eliminated — completely — is the central
 server: the owner, the source of truth, the one machine whose
 seizure, bankruptcy, or change of mind ends the publication. The
 volunteer who serves you a page can be anybody, is interchangeable
-with everybody else, and cannot change a word of what they serve.
+with everybody else, and cannot change a word of what they serve
+and still pass verification.
 
-That last sentence is not a hope. It is what the protocol already
-does, and the proof of concept below demonstrates it end to end.
+That last clause carries weight, and an adversarial review of the
+first proof of concept is why it is there. Signed documents alone do
+not protect the HTML a plain-browser reader actually sees: the first
+verifier hashed pages against the exporter's own manifest, so a
+volunteer could keep the genuine posts, replace a page with a lying
+one, re-sign the manifest, and be accepted. Verification now
+re-renders every page from the author-verified posts and demands
+byte equality, which closes that hole for anyone who checks the
+folder — and a page a reader was simply handed, unchecked, is only
+as honest as its server until somebody does. That gap is exactly
+what the verifying shell in layer 2 exists to close, and it is not
+built yet.
 
 ## Why this is possible at all
 
@@ -76,8 +87,8 @@ gets its first page, and what name they type.
 ### 1. Volunteer mirrors — the main door
 
 Any node with a public address can serve a read-only static mirror
-of the signed posts it already holds: an index, a page per post, the
-signed documents themselves, and a manifest listing the hash of
+of the plain signed posts it already holds: an index, a page per
+post, the signed documents themselves, and a manifest listing the hash of
 every file, signed by the exporting volunteer's key. Many mirrors,
 many domains, none of them official, none of them necessary. A
 mirror that censors a post has censored only itself; a mirror that
@@ -174,9 +185,15 @@ kept — pinned — by at least one machine, because a hash nobody
 holds is an address to nothing. In this design the pinners are the
 users' own nodes, which is the point: the collection survives
 because its readers hold it, not because a hosting bill is paid.
-`check_static_requirements` in `cypherstack/mirror.py` enforces the
-static, backend-free, relative-link part automatically, and a test
-proves the generated mirror passes and a re-centered one fails.
+`check_static_requirements` in `cypherstack/mirror.py` checks the
+static, backend-free, relative-link part with a real HTML parser —
+tags, attributes in every quoting and case, event handlers, meta
+refreshes, srcset, styles — and tests prove the generated mirror
+passes and the known bypass spellings fail. It is not a browser, and
+a browser is the only complete judge of HTML; a verified mirror does
+not rest on it, because byte-exact re-rendering is stronger than any
+lint. The check is for stating and testing the static property on
+its own, including on folders nobody has verified.
 
 What remains for that door is named, and deliberately not done:
 registering a name costs money and is a real-world act, so it is a
@@ -194,31 +211,65 @@ and tested in `tests/test_mirror.py`:
 
 ```bash
 python scripts/mirror_demo.py mirror-demo
-python -m http.server --directory mirror-demo 8000
+python -m http.server --bind 127.0.0.1 --directory mirror-demo 8000
 # open http://127.0.0.1:8000/ in any browser
 ```
 
-A node exports the signed posts it holds as a static site with a
-signed manifest. Anyone verifies the folder offline: exact manifest
-form, the manifest's ID against its content, its signature, exactly
-the listed files and no others, every file's hash, and finally every
-post against its own author's key. The tests prove, with the origin
-store deleted outright, that the content is still readable over
-plain HTTP from a second copy of the folder, importable into a fresh
-node that never met the first, and that an altered page, an altered
-manifest, a smuggled extra file, a path escaping the folder, a
-snapshot re-signed by the wrong key, and — the case that matters —
-a perfectly consistent signed manifest wrapped around a forged post
-are all refused. No manifest can vouch a post into existence.
+A node exports the plain signed posts it holds as a static site with
+a signed manifest. Anyone verifies the folder offline: exact
+manifest form, the manifest's ID against its content, its signature,
+exactly the listed files and no others, every file's hash, every
+post against its own author's key, and finally every page — each
+post page and the index — byte for byte against a deterministic
+re-rendering of those verified posts. Each file is read once, within
+a stated byte bound derived from what honest code can produce. The
+tests prove, with the origin store deleted outright, that the
+content is still readable over plain HTTP from a second copy of the
+folder, importable into a fresh node that never met the first, and
+that an altered page, an altered manifest, a smuggled extra file, a
+path escaping the folder, a snapshot re-signed by the wrong key, a
+perfectly consistent signed manifest wrapped around a forged post,
+and — the case an adversarial review found open — genuine documents
+under lying, script-carrying or swapped HTML re-signed by an
+attacker or by the pinned volunteer are all refused. No manifest
+can vouch a post into existence, and none can bless words its
+authors never signed.
+
+Two consequences, plainly. Byte equality is with *this* rendering,
+so a folder exported by older proof-of-concept code — no dates, no
+content-security policy — does not verify under newer code; that is
+intended while the mirror has never shipped in an installer, and
+re-exporting the same signed posts is the whole migration. And
+verification checks a folder at a moment: whoever serves it could
+change files afterwards, which is why the check belongs to whoever
+takes the folder in, and why many mirrors matter.
+
+Retractions and encrypted text, stated rather than implied.
+Encrypted envelopes are absent from a mirror entirely — a public
+static folder is the wrong door for paid or private text — so a
+mirror carries plain signed posts only, never everything a node
+holds. A live node's store already drops a post its author
+retracted, and the exporter also accepts verified tombstones so a
+stale store or archive, handed those tombstones, does not
+resurrect retracted text; a stranger's
+tombstone censors nothing. But a snapshot does not update: a mirror
+exported *before* a retraction keeps the text until whoever serves
+it replaces the folder. Deletion-that-sticks ends at a stale
+mirror's door, and no static design can honestly promise otherwise.
 
 What it does not prove: a live network, discovery, updates
 travelling between nodes, verification inside the browser, a name
 anyone can type, or a single real reader. A mirror is a photograph,
 stale the moment it is taken, bounded here to a stated number of
-posts because verification hashes every file a stranger lists. The
-manifest proves only that one key exported this set at a stated
-time; readers who care which volunteer pin that key. Completeness
-and freshness are claims no snapshot can make about itself.
+posts and a stated size per file, because verification reads every
+file a stranger lists — the total job is still posts times post
+size, which is what checking a snapshot means, but no single file
+or manifest is unbounded. The manifest proves only that one key
+exported this set at a stated time (in or after 2020; within that
+window a stamp can still be backdated, because a stated time is not
+proof of when anything happened); readers who care which volunteer
+pin that key. Completeness and freshness are claims no snapshot can
+make about itself.
 
 ## Limits that stay true at every layer
 

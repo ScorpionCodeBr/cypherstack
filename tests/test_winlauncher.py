@@ -270,3 +270,22 @@ def test_stable_port_refusal_reaches_the_person_verbatim(tmp_path):
     assert code == 1
     (text,) = boxes
     assert reason in text and "Traceback" not in text
+
+
+def test_hostile_state_files_are_unusable_state_never_a_crash(tmp_path):
+    # Origin/state/ready files are a few hundred bytes; a giant or
+    # deeply nested file planted in the data folder must read as
+    # "no usable state", bounded, never loaded whole or crashing
+    # the launcher before the app can start.
+    giant = tmp_path / "giant.json"
+    giant.write_bytes(b'{"port": 1, "pad": "' + b"x" * (2 * 1024 * 1024) + b'"}')
+    assert wl._read_json(giant) is None
+    nested = tmp_path / "nested.json"
+    nested.write_bytes(b'{"a":' + b"[" * 30000 + b"1"
+                       + b"]" * 30000 + b"}")
+    assert wl._read_json(nested) is None
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"port": 23456, "instance": "mine"}),
+                    encoding="utf-8")
+    assert wl._read_json(good) == {"port": 23456, "instance": "mine"}
+    assert wl._read_json(tmp_path / "missing.json") is None

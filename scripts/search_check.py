@@ -49,6 +49,15 @@ QUERIES = [
     "cafe mesh",
     "zebra",  # only inside a locked body: must match nothing
     "",
+    # Query caps (docs/SEARCH.md) agree too: at the clause cap the
+    # query still means what it says, one clause over it — or over
+    # the character cap — finds nothing on either side, and the
+    # character cap counts code points, so astral characters do not
+    # count double in the reader.
+    "mesh " * 256,
+    "mesh " * 257,
+    "mesh " + "x" * 8192,
+    "mesh " + "\U0001f600" * 8000,
 ]
 
 

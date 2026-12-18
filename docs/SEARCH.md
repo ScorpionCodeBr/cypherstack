@@ -26,7 +26,11 @@ that is by design, not a limitation to work around.
 
 An empty query finds nothing (the reader shows the full feed instead).
 Single-letter tokens are ignored. A term with `*` is a prefix term;
-anything else is an exact term.
+anything else is an exact term. A query is capped at 8,192 Unicode
+code points and 256 clauses — far above anything typed into a search
+box, on both implementations. Over either cap the query finds
+nothing: it is refused whole, never truncated, because dropping
+clauses from an AND would return posts the query excluded.
 
 ## Ranking
 
@@ -85,9 +89,17 @@ it once receipt caps it, on both sides).
 
 The index is in-memory only. It maps each term to the CIDs that carry
 it, per field (tags / title / body), and keeps the post objects so a
-search can return them ranked. The store owns the ground truth on
-disk; the index is rebuilt from it at load, updated on `put()`, and
-pruned posts are removed from it when they are pruned from the store.
+search can return them ranked. Two lazy, derived caches sit on top:
+the folded (lowercased, accent-stripped) text of posts a phrase
+search has actually examined — so the first phrase search over a
+post folds it once and every later phrase is a substring scan,
+instead of a re-fold per query per phrase — and the sorted term list
+per field, so a prefix clause bisects to the terms it matches
+instead of scanning the whole vocabulary. Both are dropped or
+invalidated when posts are added or removed. The store owns the
+ground truth on disk; the index is rebuilt from it at load, updated
+on `put()`, and pruned posts are removed from it when they are
+pruned from the store.
 
 ## Guarantees
 
@@ -117,6 +129,15 @@ change with it — the two files carry a comment saying so.
   prefix term (`censor*`) for that.
 - There is no typo tolerance. A misspelled query finds nothing, and
   the reader says so rather than silently guessing.
+- Speed, stated as costs rather than adjectives: the first phrase
+  search over a post still folds its text once (an accented
+  near-maximum body is the expensive case), and the folded cache
+  then holds roughly the examined text's own size for the index's
+  lifetime; a phrase scan is linear in the candidate text; a prefix
+  that genuinely matches most of a hostile vocabulary is linear in
+  the terms it matches — they are never silently truncated, because
+  any one may carry a post no other term carries. Search is
+  local-only, so these are reader-app costs, not a remote surface.
 - Effective-time tie-breaking is only as good as the local receipt
   record: a post with no record (never observed by this node or
   reader, or dropped from the reader's bounded 1,000-sighting

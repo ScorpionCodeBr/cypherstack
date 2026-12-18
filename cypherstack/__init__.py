@@ -7,5 +7,5 @@ Nothing here phones home. Nothing here needs an account, an email, or a
 name. A key is an identity; a signature is a byline; a hash is an address.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 __all__ = ["identity", "post", "store", "node", "sync", "feed", "directory", "tls", "tor", "search", "publication"]

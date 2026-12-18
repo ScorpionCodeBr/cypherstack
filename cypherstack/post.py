@@ -37,6 +37,7 @@ every feed, and crashed the pages that tried to render its date.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import time
@@ -174,16 +175,51 @@ def valid_tags(tags: object) -> bool:
     return True
 
 
+#: Unknown keys named in a check_exact_fields refusal. The sender
+#: chooses how many unknown keys a document carries (500,000 keys
+#: once built a 5.4 MB error message and took seconds sorting and
+#: joining them), so the refusal names a bounded sample and counts
+#: the rest — an error message is not a place to echo the attack.
+_MAX_NAMED_UNKNOWN_FIELDS = 8
+_MAX_NAMED_FIELD_CHARS = 80
+
+
 def check_exact_fields(data: dict, fields: frozenset, what: str) -> None:
-    """Raise ValueError unless ``data`` has exactly ``fields`` (F9)."""
-    keys = set(data)
-    if keys != fields:
-        missing = sorted(fields - keys)
-        extra = sorted(keys - fields)
+    """Raise ValueError unless ``data`` has exactly ``fields`` (F9).
+
+    The verdict is exact however many keys the document carries;
+    only the *message* is bounded (see
+    ``_MAX_NAMED_UNKNOWN_FIELDS``). Ordinary documents — a handful
+    of short unknown keys — get the same message as always.
+    """
+    missing = sorted(field for field in fields if field not in data)
+    extra_count = len(data) - (len(fields) - len(missing))
+    if missing or extra_count:
+        named = ""
+        if extra_count:
+            # One linear pass keeping a bounded sample; the full
+            # unknown set is never built, sorted, or joined.
+            unknown = (key for key in data if key not in fields)
+            try:
+                sample = heapq.nsmallest(
+                    _MAX_NAMED_UNKNOWN_FIELDS, unknown)
+            except TypeError:  # mixed key types, never from JSON
+                sample = heapq.nsmallest(
+                    _MAX_NAMED_UNKNOWN_FIELDS,
+                    (key for key in data if key not in fields),
+                    key=repr)
+            sample = [
+                key if not isinstance(key, str)
+                or len(key) <= _MAX_NAMED_FIELD_CHARS
+                else key[:_MAX_NAMED_FIELD_CHARS - 3] + "..."
+                for key in sample]
+            named = f"; unknown {sample}"
+            if extra_count > len(sample):
+                named += f" and {extra_count - len(sample)} more"
         raise ValueError(
             f"{what} must have exactly the fields {sorted(fields)}"
             + (f"; missing {missing}" if missing else "")
-            + (f"; unknown {extra}" if extra else ""))
+            + named)
 
 
 def loads_strict_json(raw: str) -> object:
@@ -198,6 +234,18 @@ def loads_strict_json(raw: str) -> object:
     same clean refusal as malformed JSON, so no document built from
     the wire can carry text that later crashes hashing. Documents
     built some other way are still caught by ``verify()``.
+
+    Nesting depth is the sender's choice too, and ``json.loads``
+    itself recurses: a ~200 KB document nested 100,000 deep — far
+    under every ingress byte cap — raised ``RecursionError``, which
+    no caller catches (they all catch ``ValueError`` and friends),
+    so one cheap document killed a request thread outright, aborted
+    a whole sync round over one hostile peer listing, and bricked
+    startup over one planted file. Depth the parser cannot hold is
+    refused here as ``ValueError``, the same clean refusal as
+    malformed JSON, without echoing the input. Every document that
+    parsed before parses identically; only the crash became a
+    refusal.
     """
     def no_duplicates(pairs: list) -> dict:
         obj: dict = {}
@@ -207,7 +255,12 @@ def loads_strict_json(raw: str) -> object:
             obj[key] = value
         return obj
 
-    parsed = json.loads(raw, object_pairs_hook=no_duplicates)
+    try:
+        parsed = json.loads(raw, object_pairs_hook=no_duplicates)
+    except RecursionError:
+        raise ValueError(
+            "JSON is nested too deeply to parse; documents in this "
+            "protocol are flat") from None
     # Iterative walk: nesting depth is the sender's choice, so this
     # must not add a recursion limit of its own.
     stack = [parsed]

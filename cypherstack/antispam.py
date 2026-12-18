@@ -255,7 +255,11 @@ class AdmissionLedger:
         entries are dropped here, not carried into memory.
         """
         try:
-            raw = self._state_path.read_bytes()
+            # Bounded read, not read-then-measure: an oversized
+            # planted file is refused after cap+1 bytes, never held
+            # whole, and with no stat/read race.
+            with self._state_path.open("rb") as fh:
+                raw = fh.read(_MAX_STATE_BYTES + 1)
             if len(raw) > _MAX_STATE_BYTES:
                 return
             data = json.loads(raw.decode("utf-8"))
@@ -265,7 +269,10 @@ class AdmissionLedger:
                     or not isinstance(data.get("new_author_events"), list) \
                     or not isinstance(data.get("known"), dict):
                 return
-        except (OSError, ValueError, UnicodeDecodeError):
+        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+            # RecursionError: json.loads recurses, so a hand-planted
+            # state file nested ~100,000 deep (well under the byte
+            # cap) is corrupt like any other, never a bricked start.
             return
         events: dict[str, list[float]] = {}
         for author, stamps in data["events"].items():

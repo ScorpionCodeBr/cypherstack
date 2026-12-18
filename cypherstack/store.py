@@ -99,6 +99,36 @@ DENYLIST_FORMAT = "cypherstack-denylist/1"
 FIRST_SEEN_FILE = "first_seen.json"
 FIRST_SEEN_FORMAT = "cypherstack-first-seen/1"
 
+#: Append-only journal of receipt-record changes since the last
+#: compaction into ``first_seen.json`` (speed round 2026-12-18, D3:
+#: rewriting the whole sorted record on every put made ingesting N
+#: posts O(N^2) bytes under the lock). One line per change,
+#: ``+ <cid> <stamp>`` or ``- <cid>``, newline-terminated; a line
+#: without its newline is a torn append and is discarded. When the
+#: journal holds as many entries as the compacted record it is
+#: folded back into ``first_seen.json`` atomically and removed —
+#: doubling, so total compaction work over N puts is O(N) and a put
+#: is O(1) except for the rare compaction put itself.
+FIRST_SEEN_JOURNAL_FILE = "first_seen.journal"
+
+#: Longest journal line ever read back. A real line is at most
+#: ``+ cs1-enc-<64 hex> <stamp>`` — well under 128 bytes; anything
+#: longer is damage or hostility and is skipped in bounded chunks,
+#: never read into memory whole.
+_FIRST_SEEN_JOURNAL_LINE_BYTES = 256
+
+#: Byte cap for one post file at load, checked before parse (speed
+#: round 2026-12-18, D4: a 50 MB ``cs1-*.json`` was read and parsed
+#: whole). The store holds only plain posts (envelopes live in the
+#: node's own directory), and this can never refuse a file the
+#: program itself wrote: a verified post serialises to at most
+#: 6 x MAX_BODY_BYTES (JSON ``\\u00XX`` escaping of a 256 KiB body
+#: of control characters = 1,572,864 bytes) + 6 x 300 title +
+#: 20 x (6 x 64 + quotes) tags + under 1 KiB of fixed fields
+#: < 1.59 MB < 2 MiB, the same bound the node already applies at
+#: network ingress. A file over the cap is a damaged file: skipped.
+MAX_STORE_POST_FILE_BYTES = 2 * 1024 * 1024
+
 _CID_RE = re.compile(r"^cs1-[0-9a-f]{64}$")
 _ENCRYPTED_CID_RE = re.compile(r"^cs1-enc-[0-9a-f]{64}$")
 _CONTENT_ID_RE = re.compile(r"^cs1-(?:enc-|tip-)?[0-9a-f]{64}$")
@@ -150,6 +180,10 @@ class ContentStore:
         self._denied: set[str] = set()
         self._pruned: set[str] = set()
         self._first_seen: dict[str, int] = {}
+        # Entries in the compacted record / in the journal since,
+        # for the doubling compaction trigger.
+        self._first_seen_base_entries = 0
+        self._first_seen_journal_entries = 0
         self._load_denylist()
         self._load_first_seen()
         self._load_all()
@@ -174,9 +208,24 @@ class ContentStore:
                 file.unlink(missing_ok=True)
                 continue
             try:
-                post = Post.from_json(file.read_text(encoding="utf-8"))
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
-                continue  # a damaged file is skipped, never trusted
+                # Bounded read before parse (D4): cap+1 bytes at
+                # most, so an oversized file is refused by size
+                # without ever being held or parsed whole, even if
+                # it grows between a stat and the read.
+                with file.open("rb") as fh:
+                    raw = fh.read(MAX_STORE_POST_FILE_BYTES + 1)
+                if len(raw) > MAX_STORE_POST_FILE_BYTES:
+                    continue  # larger than any post this program wrote
+                post = Post.from_json(raw.decode("utf-8"))
+            except (ValueError, KeyError, TypeError, OSError,
+                    RecursionError):
+                # A damaged file is skipped, never trusted — and
+                # never bricks startup: deeply nested JSON raises
+                # RecursionError from the parser (D1), undecodable
+                # bytes raise UnicodeDecodeError (a ValueError),
+                # an unreadable file raises OSError. Skipping is
+                # silent, the existing convention here.
+                continue
             if self.refuses(post.cid):
                 # Refused content under an innocent filename.
                 file.unlink(missing_ok=True)
@@ -206,9 +255,15 @@ class ContentStore:
                     raise ValueError(f"{key} is not a list of CIDs")
             self._denied = set(data["denied"])
             self._pruned = set(data["pruned"]) - self._denied
-        except (ValueError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:
             # Fail closed: starting with a forgotten denylist would
             # resurrect posts the operator deleted on purpose.
+            # Deeply nested JSON (RecursionError from the parser,
+            # D1) is the same refusal, not a crash with a traceback
+            # the operator cannot act on. No byte cap here: the
+            # record legitimately grows with every deletion and
+            # prune, so a cap could refuse a real record — its cost
+            # is linear in entries the operator's own node created.
             raise ValueError(
                 f"{file} is unreadable ({exc}); refusing to start "
                 "with a forgotten deletion record — fix or remove "
@@ -251,33 +306,104 @@ class ContentStore:
         one bad line cannot discard every other post's history.
         """
         file = self.path / FIRST_SEEN_FILE
-        if not file.exists():
-            return
+        if file.exists():
+            try:
+                data = json.loads(file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) \
+                        or data.get("format") != FIRST_SEEN_FORMAT \
+                        or not isinstance(data.get("first_seen"), dict):
+                    raise ValueError("unknown format")
+            except (ValueError, OSError, RecursionError):
+                # Deeply nested JSON included (D1): the documented
+                # safe reset, never a bricked start. The journal is
+                # discarded with the record it was journaling
+                # against — replaying changes onto a record that no
+                # longer parses could resurrect stamps the reset is
+                # supposed to forget.
+                self._first_seen = {}
+                (self.path / FIRST_SEEN_JOURNAL_FILE).unlink(
+                    missing_ok=True)
+                return
+            for cid, stamp in data["first_seen"].items():
+                # Posts and encrypted envelopes carry receipt records
+                # (2026-12-16: envelopes joined the reliable-time
+                # rule); tip profiles do not — their newer-wins rule
+                # is signed protocol semantics, not local ordering.
+                if self._valid_first_seen(cid, stamp):
+                    self._first_seen[cid] = stamp
+            self._first_seen_base_entries = len(self._first_seen)
+        # No compacted record but a journal (the record file removed
+        # by hand, or a crash in a narrow window) still replays: the
+        # stamps in it are real receipts, and forgetting them would
+        # only be the conservative reset, never a requirement.
+        self._replay_first_seen_journal()
+
+    @staticmethod
+    def _valid_first_seen(cid: object, stamp: object) -> bool:
+        return (is_valid_cid(cid)
+                or (isinstance(cid, str)
+                    and _ENCRYPTED_CID_RE.match(cid) is not None)) \
+            and isinstance(stamp, int) \
+            and not isinstance(stamp, bool) and stamp >= 0
+
+    def _replay_first_seen_journal(self) -> None:
+        """Apply journalled receipt changes, in order, over the
+        compacted record.
+
+        ``+`` applies only when the CID has no stamp yet (the first
+        sighting wins, exactly as in memory; a stamp after a ``-``
+        is a fresh first sighting), ``-`` drops the stamp. That
+        makes replay idempotent over a record the journal was
+        already compacted into, so a crash between the atomic
+        record replace and the journal unlink changes nothing.
+        Malformed, oversized, and torn (newline-less) lines are
+        skipped: a torn append could otherwise parse as a truncated
+        stamp, and a lost stamp only resets conservatively at
+        reconcile.
+        """
+        file = self.path / FIRST_SEEN_JOURNAL_FILE
         try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) \
-                    or data.get("format") != FIRST_SEEN_FORMAT \
-                    or not isinstance(data.get("first_seen"), dict):
-                raise ValueError("unknown format")
-        except (ValueError, json.JSONDecodeError, OSError):
-            self._first_seen = {}
-            return
-        for cid, stamp in data["first_seen"].items():
-            # Posts and encrypted envelopes carry receipt records
-            # (2026-12-16: envelopes joined the reliable-time rule);
-            # tip profiles do not — their newer-wins rule is signed
-            # protocol semantics, not local ordering.
-            if (is_valid_cid(cid)
-                    or _ENCRYPTED_CID_RE.match(cid or "")) \
-                    and isinstance(stamp, int) \
-                    and not isinstance(stamp, bool) and stamp >= 0:
-                self._first_seen[cid] = stamp
+            fh = file.open("rb")
+        except OSError:
+            return  # absent or unreadable: the record alone stands
+        with fh:
+            while True:
+                line = fh.readline(_FIRST_SEEN_JOURNAL_LINE_BYTES + 1)
+                if not line:
+                    break
+                if len(line) > _FIRST_SEEN_JOURNAL_LINE_BYTES:
+                    # Oversized line: consume its rest in bounded
+                    # chunks, never whole.
+                    while not line.endswith(b"\n"):
+                        line = fh.readline(
+                            _FIRST_SEEN_JOURNAL_LINE_BYTES + 1)
+                        if not line:
+                            break
+                    continue
+                if not line.endswith(b"\n"):
+                    break  # torn final append
+                self._first_seen_journal_entries += 1
+                parts = line.decode("ascii", "replace").split()
+                if len(parts) == 3 and parts[0] == "+" \
+                        and parts[2].isascii() and parts[2].isdigit():
+                    stamp = int(parts[2])
+                    if self._valid_first_seen(parts[1], stamp):
+                        self._first_seen.setdefault(parts[1], stamp)
+                elif len(parts) == 2 and parts[0] == "-":
+                    if is_valid_cid(parts[1]) or \
+                            _ENCRYPTED_CID_RE.match(parts[1]):
+                        self._first_seen.pop(parts[1], None)
 
     def _save_first_seen(self) -> None:
-        """Persist receipt times atomically (tmp file + rename),
-        like the denylist, so a crash mid-write cannot leave a
-        truncated record (which would reset conservatively anyway).
-        Caller holds the lock (or is still in ``__init__``)."""
+        """Compact: persist the whole receipt record atomically
+        (tmp file + rename), like the denylist, then remove the
+        journal it now contains. A crash between the replace and
+        the unlink replays the journal over a record that already
+        holds it, which changes nothing (see
+        ``_replay_first_seen_journal``). This is the startup
+        reconcile path and the doubling trigger — never the per-put
+        path any more (D3). Caller holds the lock (or is still in
+        ``__init__``)."""
         payload = {
             "format": FIRST_SEEN_FORMAT,
             "first_seen": dict(sorted(self._first_seen.items())),
@@ -294,6 +420,34 @@ class ContentStore:
             except OSError:
                 pass
             raise
+        (self.path / FIRST_SEEN_JOURNAL_FILE).unlink(missing_ok=True)
+        self._first_seen_base_entries = len(self._first_seen)
+        self._first_seen_journal_entries = 0
+
+    def _journal_first_seen(self, line: str) -> None:
+        """Persist one receipt change in O(1): append its line.
+
+        Durability is the one the full rewrite had, decided
+        consciously (D3): the append is flushed and closed before
+        the caller returns, so it survives a process crash exactly
+        like the old atomic replace did; neither fsyncs, so a power
+        loss can still lose the last stamps — which is the
+        documented safe reset (load time, nothing prunes early),
+        never a weakened deletion or a fabricated receipt. The
+        post file itself is written before its stamp, so a lost
+        stamp always has a held post to re-stamp. When the journal
+        reaches the compacted record's size it is folded back in
+        (doubling: O(N) total compaction over N puts, one
+        compaction put in O(N) puts pays O(N), every other put is
+        flat). Caller holds the lock.
+        """
+        with (self.path / FIRST_SEEN_JOURNAL_FILE).open(
+                "a", encoding="ascii", newline="\n") as fh:
+            fh.write(line)
+        self._first_seen_journal_entries += 1
+        if self._first_seen_journal_entries \
+                >= max(1, self._first_seen_base_entries):
+            self._save_first_seen()
 
     def _reconcile_first_seen(self, load_now: int) -> None:
         """Align the record with the posts actually held at startup.
@@ -321,7 +475,8 @@ class ContentStore:
             reconciled.setdefault(cid, load_now)
         if reconciled != self._first_seen:
             self._first_seen = reconciled
-            if reconciled or (self.path / FIRST_SEEN_FILE).exists():
+            if reconciled or (self.path / FIRST_SEEN_FILE).exists() \
+                    or (self.path / FIRST_SEEN_JOURNAL_FILE).exists():
                 self._save_first_seen()
 
     def first_seen(self, cid: str) -> int | None:
@@ -363,7 +518,7 @@ class ContentStore:
             if stamp is None:
                 stamp = int(time.time() if now is None else now)
                 self._first_seen[cid] = stamp
-                self._save_first_seen()
+                self._journal_first_seen(f"+ {cid} {stamp}\n")
             return stamp
 
     def reconcile_encrypted_first_seen(
@@ -469,7 +624,7 @@ class ContentStore:
         with self._lock:
             if self._first_seen.pop(cid, None) is None:
                 return False
-            self._save_first_seen()
+            self._journal_first_seen(f"- {cid}\n")
             return True
 
     def remove_stored_posts(self, cids) -> list[str]:
@@ -490,7 +645,7 @@ class ContentStore:
         if self._first_seen.pop(cid, None) is not None:
             # Denied/pruned/removed posts keep no receipt record; if
             # the post ever returns it is a fresh first sighting.
-            self._save_first_seen()
+            self._journal_first_seen(f"- {cid}\n")
         self._index.remove(cid)
         try:
             self._file_for(cid).unlink(missing_ok=True)
@@ -524,7 +679,7 @@ class ContentStore:
                 # A denied envelope keeps no receipt record either;
                 # if it ever returns (undeny + gossip) that is a
                 # fresh first sighting.
-                self._save_first_seen()
+                self._journal_first_seen(f"- {cid}\n")
             return newly
 
     def undeny(self, cid: str) -> bool:
@@ -578,9 +733,9 @@ class ContentStore:
                 post.to_json(), encoding="utf-8")
             self._posts[post.cid] = post
             self._index.add(post)
-            self._first_seen[post.cid] = int(
-                time.time() if now is None else now)
-            self._save_first_seen()
+            stamp = int(time.time() if now is None else now)
+            self._first_seen[post.cid] = stamp
+            self._journal_first_seen(f"+ {post.cid} {stamp}\n")
             return "new"
 
     def put(self, post: Post,

@@ -35,8 +35,11 @@ origin serves three things:
   and bound only to ``127.0.0.1`` on its own internal port — the
   same verified store, admission quotas and tombstone rules as a
   public node, because it *is* the same code;
-- a small local control API (``GET``/``POST /app/network``) that
-  exists only here and is never exposed by a public volunteer node.
+- a small local control API (``GET``/``POST /app/network`` and
+  ``POST /app/import-item``, the quota-exempt restore of the
+  person's own work file — see :meth:`DesktopApp.import_item`)
+  that exists only here and is never exposed by a public volunteer
+  node.
 
 The network is **off by default, and off means zero outbound
 connections**. The choice and the peer list persist in
@@ -147,10 +150,16 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlparse
 
+from .encrypted import EncryptedPost
 from .node import (
     INTERNAL_TOKEN_HEADER,
+    MAX_ENVELOPE_JSON_BYTES,
     MAX_LISTING_BYTES,
     MAX_NODE_PEERS,
+    MAX_POST_JSON_BYTES,
+    MAX_RETRACT_JSON_BYTES,
+    MAX_REVOCATION_JSON_BYTES,
+    MAX_TIPS_JSON_BYTES,
     VolunteerNode,
     canonical_peer_host,
     is_self_peer_url,
@@ -160,6 +169,7 @@ from .node import (
     publish_revocation_statement,
     publish_tips,
 )
+from .post import Post, loads_strict_json
 from .tor import is_onion_host
 from .transport import declared_body_length
 
@@ -178,6 +188,11 @@ STABLE_PORT_MAX = 45000
 STABLE_PORT_RETRY_SECONDS = 5.0
 SETTINGS_FORMAT = "cypherstack-app/1"
 MAX_SETTINGS_BYTES = 256 * 1024
+#: The origin file this program writes is three short fields (a
+#: format name, a port, a 32-hex-character instance id) — a few
+#: hundred bytes. Anything past this is damaged, and is refused by
+#: a bounded read instead of being read and parsed whole.
+MAX_ORIGIN_BYTES = 16 * 1024
 
 #: Fixed, identical for every installation: the node name is shown in
 #: the app and in the loopback ``/info``, and a random per-install
@@ -227,11 +242,14 @@ READER_CSP = (
     "manifest-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'")
 
-#: Largest body this app will read from a local client. The node's
-#: own caps are smaller (2 MiB for a post); this only bounds the
-#: proxy before the node applies its real limits.
-MAX_REQUEST_BYTES = 4 * 1024 * 1024
 MAX_CONTROL_BYTES = 16 * 1024
+#: Largest ``/app/import-item`` body: one document at the node's own
+#: wire cap (2 MiB, post or envelope) plus the small
+#: ``{"kind": ..., "document": ...}`` wrapper around it. The
+#: document's real limits are its verified field limits, exactly as
+#: at the node's door; this only bounds what is read and parsed.
+MAX_IMPORT_BYTES = max(MAX_POST_JSON_BYTES,
+                       MAX_ENVELOPE_JSON_BYTES) + MAX_CONTROL_BYTES
 #: Largest node response proxied back (a /posts listing of a very
 #: large local store is the big one). The node is ours, on loopback;
 #: the bound exists so a bug cannot buffer without limit.
@@ -248,9 +266,20 @@ _NODE_GET_EXACT = frozenset({
 })
 _NODE_GET_PREFIXES = ("/post/", "/encrypted/", "/retract/",
                       "/author/", "/page/")
-_NODE_POST_EXACT = frozenset({
-    "/post", "/tips", "/revocation", "/retract", "/encrypted-post",
-})
+#: Proxied POST routes, each with the node's own body cap for it.
+#: The cap is enforced here, before forwarding, because the node
+#: refuses an oversized body without reading it and closes — which
+#: the proxy could only report as "local node did not answer" (a
+#: 3 MB post came back 502, not 413). Same numbers as the node's
+#: door, imported rather than copied, so no legitimate request the
+#: node would accept is refused here.
+_NODE_POST_CAPS = {
+    "/post": MAX_POST_JSON_BYTES,
+    "/tips": MAX_TIPS_JSON_BYTES,
+    "/revocation": MAX_REVOCATION_JSON_BYTES,
+    "/retract": MAX_RETRACT_JSON_BYTES,
+    "/encrypted-post": MAX_ENVELOPE_JSON_BYTES,
+}
 
 _LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -510,7 +539,10 @@ class DesktopApp:
         """
         path = self.settings_path
         try:
-            raw = path.read_bytes()
+            # Bounded read: the cap is enforced while reading, so a
+            # giant file planted here is never loaded whole first.
+            with path.open("rb") as handle:
+                raw = handle.read(MAX_SETTINGS_BYTES + 1)
         except OSError:
             return  # first run: off, no peers
         try:
@@ -519,7 +551,11 @@ class DesktopApp:
             data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("settings must be an object")
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            # RecursionError: json.loads recurses, so a settings
+            # file nested ~100,000 deep fits the byte cap; it is
+            # corrupt like any other, preserved and set aside,
+            # never a crash before the app can start.
             try:
                 # A second corrupt file is preserved beside the
                 # first, never left in place to be overwritten by
@@ -672,6 +708,57 @@ class DesktopApp:
                 "remove_peer or sync_now")
         return self.network_status()
 
+    def import_item(self, payload: object) -> str:
+        """Restore one signed document from the person's own file.
+
+        ``{"kind": "post"|"encrypted", "document": {...}}``, the
+        document exactly as the reader would POST it to ``/post`` or
+        ``/encrypted-post``; returns "new", "present", or "refused"
+        (an operator denial here, or the author's own tombstone), and
+        raises :class:`AppError` for anything malformed or unverified.
+
+        This exists because restoring through ``POST /post`` silently
+        lost work: the public door's anti-spam quota keeps 20 posts
+        per author per hour and answers the rest exactly like stored
+        ones (no oracle, F5), and its 120-a-minute ingress limit cut
+        a large restore off with 429s — so a person migrating
+        computers with 60 texts was told "imported" while the node
+        held 20 and the rest never synced. A restore on the person's
+        own machine is not ingress: it takes the node's in-process
+        archive-restore path instead (verified item by item, quota
+        neither applied nor charged, pruned memory lifted, denials
+        and tombstones never lifted, the truthful outcome reported).
+        The HTTP door to it is this app's guarded control surface
+        only — loopback Host, own Origin, the app header — and the
+        embedded node is called in-process, so no new route appears
+        on any node's public surface and the per-run internal token
+        still walls the node's own socket.
+        """
+        if not isinstance(payload, dict):
+            raise AppError("invalid_import",
+                           "request must be a JSON object")
+        kind = payload.get("kind")
+        document = payload.get("document")
+        if kind not in ("post", "encrypted") \
+                or not isinstance(document, dict):
+            raise AppError(
+                "invalid_import",
+                'kind must be "post" or "encrypted" and document '
+                "the signed document object")
+        try:
+            item = Post.from_dict(document) if kind == "post" \
+                else EncryptedPost.from_dict(document)
+        except (ValueError, KeyError, TypeError):
+            raise AppError("invalid_import",
+                           "document is not a well-formed "
+                           f"{'post' if kind == 'post' else 'envelope'}")
+        status = self.node.restore_post_status(item) \
+            if kind == "post" \
+            else self.node.restore_envelope_status(item)
+        if status == "invalid":
+            raise AppError("invalid_import", "verification failed")
+        return status
+
     # -- sync -----------------------------------------------------------------
 
     def _peer_json(self, url: str,
@@ -687,7 +774,11 @@ class DesktopApp:
             raw = resp.read(MAX_LISTING_BYTES + 1)
         if len(raw) > MAX_LISTING_BYTES:
             raise ValueError("peer listing is too large")
-        data = json.loads(raw.decode("utf-8"))
+        # Strict, like the node's own peer parsing: duplicate keys
+        # get one reading, and nesting too deep for the parser is a
+        # ValueError the per-peer handlers already catch — one
+        # hostile listing skips that peer, never the whole round.
+        data = loads_strict_json(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("peer listing is not a JSON object")
         return data
@@ -917,7 +1008,11 @@ class DesktopApp:
         it silently.
         """
         try:
-            raw = self.origin_path.read_bytes()
+            # Bounded read: an oversized planted file is damaged
+            # (refused below), never read and parsed whole, and
+            # with no stat/read race.
+            with self.origin_path.open("rb") as fh:
+                raw = fh.read(MAX_ORIGIN_BYTES + 1)
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -927,6 +1022,8 @@ class DesktopApp:
                 "alterado. Verifique se a pasta de dados está "
                 "acessível e tente de novo.") from exc
         try:
+            if len(raw) > MAX_ORIGIN_BYTES:
+                raise ValueError("origin file too large")
             data = json.loads(raw.decode("utf-8"))
             port = data["port"]
             instance = data["instance"]
@@ -934,8 +1031,11 @@ class DesktopApp:
                     and 1024 <= port <= 65535
                     and isinstance(instance, str) and instance):
                 raise ValueError("origin out of shape")
-        except (ValueError, KeyError, TypeError, UnicodeDecodeError) \
-                as exc:
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError,
+                RecursionError) as exc:
+            # RecursionError included: a deeply nested origin file
+            # is damaged, and damaged means this refusal, in words,
+            # never a traceback.
             raise OriginPortError(
                 "O arquivo que guarda o endereço fixo do "
                 f"CypherStack está danificado ({self.origin_path}). "
@@ -948,15 +1048,58 @@ class DesktopApp:
     def _bind(self, port: int) -> ThreadingHTTPServer:
         return _AppServer((self.host, port), _make_handler(self))
 
+    def _own_instance_running(self, port: int) -> bool:
+        """True when this data folder's own app answers on ``port``.
+
+        One short loopback probe of ``/app/network``, whose instance
+        id only this folder's app reports. Anything else — silence,
+        another program, another folder's app — is False, and the
+        caller keeps the generic refusal.
+        """
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        try:
+            conn.request("GET", "/app/network")
+            resp = conn.getresponse()
+            # A full peer list makes this answer tens of KiB; the
+            # bound only keeps a squatter from feeding us a novel.
+            data = resp.read(1024 * 1024 + 1)
+            if resp.status != 200 or len(data) > 1024 * 1024:
+                return False
+            status = loads_strict_json(data.decode("utf-8"))
+            return isinstance(status, dict) \
+                and status.get("instance") == self.instance
+        except (OSError, ValueError, UnicodeDecodeError,
+                http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
     def _bind_stable(self) -> ThreadingHTTPServer:
         existing = self._read_origin()
         if existing is not None:
             port, self.instance = existing
             deadline = time.monotonic() + self._port_retry_seconds
+            probed = False
             while True:
                 try:
                     return self._bind(port)
                 except OSError as exc:
+                    if not probed:
+                        probed = True
+                        if self._own_instance_running(port):
+                            # A second copy used to wait out the whole
+                            # retry in silence and then blame "another
+                            # program". It is us: say so at once.
+                            raise OriginPortError(
+                                "O CypherStack já está aberto neste "
+                                "computador "
+                                f"(http://127.0.0.1:{port}/). Use a "
+                                "janela que já está aberta — uma "
+                                "segunda cópia da mesma pasta não é "
+                                "necessária, e nada foi alterado. Se "
+                                "você não encontra a janela, reinicie "
+                                "o computador e abra o CypherStack "
+                                "de novo.") from exc
                     if time.monotonic() >= deadline:
                         raise OriginPortError(
                             "Outro programa está usando o endereço "
@@ -1349,27 +1492,41 @@ def _make_handler(app: DesktopApp):
                 self._refuse(403, {"error": "forbidden origin"})
                 return
             path = urlparse(self.path).path
-            if path == "/app/network":
+            if path in ("/app/network", "/app/import-item"):
+                # Both control POSTs behind the same guards: loopback
+                # Host and own Origin above, the app header here. The
+                # import path is quota-exempt and truthful, so it
+                # must never be easier to reach than the switch.
                 if self.headers.get(APP_HEADER) != "1":
                     self._refuse(403, {
                         "error": f"{APP_HEADER}: 1 header required"})
                     return
-                body = self._read_body(MAX_CONTROL_BYTES)
+                body = self._read_body(
+                    MAX_CONTROL_BYTES if path == "/app/network"
+                    else MAX_IMPORT_BYTES)
                 if body is None:
                     self._refuse(413, {"error": "request too large"})
                     return
                 try:
-                    payload = json.loads(body.decode("utf-8")) \
+                    # The strict loader, like every other door: a
+                    # duplicated key, a lone surrogate, or nesting
+                    # the parser cannot hold is one clean refusal.
+                    payload = loads_strict_json(body.decode("utf-8")) \
                         if body else None
                 except (ValueError, UnicodeDecodeError):
                     payload = None
                 if payload is None:
                     self._send_json(400, {
-                        "error_code": "bad_action",
+                        "error_code": "bad_action"
+                        if path == "/app/network" else "invalid_import",
                         "message": "request must be a JSON object"})
                     return
                 try:
-                    self._send_json(200, app.apply_action(payload))
+                    if path == "/app/network":
+                        self._send_json(200, app.apply_action(payload))
+                    else:
+                        self._send_json(
+                            200, {"status": app.import_item(payload)})
                 except AppError as exc:
                     self._send_json(400, {"error_code": exc.code,
                                           "message": exc.message})
@@ -1387,8 +1544,8 @@ def _make_handler(app: DesktopApp):
                     return
                 self._send_json(200, {"synced": app.sync_round()})
                 return
-            if path in _NODE_POST_EXACT:
-                body = self._read_body(MAX_REQUEST_BYTES)
+            if path in _NODE_POST_CAPS:
+                body = self._read_body(_NODE_POST_CAPS[path])
                 if body is None:
                     self._refuse(413, {"error": "request too large"})
                     return

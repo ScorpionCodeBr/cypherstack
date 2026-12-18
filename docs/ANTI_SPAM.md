@@ -105,6 +105,35 @@ and, for the frontend paths, `scripts/publish_check.py` +
 `scripts/publish_harness.mjs` (35 assertions against a fake
 fetch, including the read-path forgery refusals).
 
+### Restoring your own work is not ingress (desktop app only)
+
+The silent quota door once ate restores: measured on the exact
+0.2.1 pre-release artifact, sixty old posts by one author imported
+through `POST /post` all answered "stored" while the embedded node
+kept twenty (the per-author hour quota, keyed on receipt time), and
+two hundred posts met the 120-a-minute ingress limit with eighty
+429s. The rest lived only in the browser's bounded cache and never
+synced — exactly the migration the work-file backup exists for.
+
+The installed app therefore has a local restore door,
+`POST /app/import-item`, on the same guarded control surface as its
+network switch: loopback Host, own Origin, and the app header
+required, strict JSON, per-document size cap. It calls the embedded
+node in process with archive-restore semantics — every signature
+verified item by item, the anti-spam quota and ingress limit neither
+applied nor charged, pruned memory lifted, operator denials and the
+author's own tombstone never lifted — and answers the truth the
+public door must not: `{"status": "new" | "present" | "refused"}`,
+400 for an invalid document, 413 for one too large. No route is
+added to any node's public surface: a volunteer node is unchanged,
+quota, anti-oracle answer, and ingress limit intact, and importing
+into some other node still goes through its public door, where the
+reader counts read-back confirmations and says plainly how many of
+how many that node kept. Honest limits: restored items are not
+pushed to peers live over WebSocket; they leave on later sync rounds,
+at most 50 posts per round, and with the network off they stay on
+this machine. Pinned by `tests/test_local_import.py`.
+
 ## What this does not solve
 
 - **Sybil identities are bounded, not eliminated.** An attacker who

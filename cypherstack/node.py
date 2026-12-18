@@ -297,6 +297,25 @@ def validate_peer_url(url: str) -> str:
 #: Largest request/response body for one post or envelope JSON. The
 #: document limits (post.py/encrypted.py) bound the content; this
 #: bounds the wire, including JSON escaping overhead.
+#:
+#: The tip/revocation/retract/envelope bounds are also the caps on
+#: one file of each kind at startup load (``_read_file_limited``):
+#: each directory holds exactly one bare signed document per file —
+#: the same ``to_json()`` the wire carries, no wrapper, metadata or
+#: collection that could legitimately grow — so a disk file over
+#: its wire bound is damage or hostility, never something this
+#: program wrote. Provably so, from the verified field limits: the
+#: largest envelope is 1 MiB of ciphertext base64-encoded
+#: (1,398,104 characters) plus a fully escaped title/tags and the
+#: fixed fields, under 1.45 MB (the pruning.py archive derivation);
+#: a tip profile is at most 8 addresses of at most 128 characters
+#: with 64-character labels (six JSON bytes per character at worst)
+#: plus fixed hex fields, a few KiB; a revocation or retract
+#: statement is fixed hex fields and small integers, under 1 KiB.
+#: There is deliberately no cap on a directory as a whole: how many
+#: authors or tombstones a node legitimately holds has no bound, so
+#: startup time stays linear in the node's own files — the same
+#: honest limit as the denylist/first-seen records.
 MAX_POST_JSON_BYTES = 2 * 1024 * 1024
 MAX_ENVELOPE_JSON_BYTES = 2 * 1024 * 1024
 MAX_TIPS_JSON_BYTES = 64 * 1024
@@ -417,6 +436,34 @@ def _read_limited(resp, limit: int) -> bytes:
     if len(data) > limit:
         raise ValueError(f"peer response exceeds {limit} bytes")
     return data
+
+
+def _read_file_limited(path: Path, limit: int) -> str:
+    """Read one stored document file, refusing anything over ``limit``.
+
+    The disk half of :func:`_read_limited`: the startup loaders used
+    ``read_text`` with no bound, so one planted or restored-from-a-
+    hostile-backup file — say 500 MB of JSON whitespace around a
+    valid tip profile — was read and parsed whole before anything
+    could refuse it, however small every document this program
+    writes provably is (see the ``MAX_*_JSON_BYTES`` derivation).
+    Reading ``limit + 1`` bytes detects overflow without buffering
+    the rest and without a stat/read race. Over the cap raises
+    ``ValueError``, undecodable bytes ``UnicodeDecodeError`` (a
+    ``ValueError``), and an unreadable or vanished file ``OSError``:
+    every loader catches those (and ``RecursionError``, belt and
+    braces beside ``loads_strict_json``) and skips the file, exactly
+    as it already skipped a damaged one. Skipped means unserved,
+    not unlinked — an oversized file is never parsed, so a refused
+    document hiding in one under an innocent name stays on disk,
+    as any unparseable file already did; the filename-based
+    unlink for refused envelopes still runs before any read.
+    """
+    with path.open("rb") as fh:
+        raw = fh.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"stored file exceeds {limit} bytes")
+    return raw.decode("utf-8")
 
 
 def _validated_unique(items, is_valid, cap: int) -> list[str]:
@@ -981,7 +1028,7 @@ class VolunteerNode:
         for file in self._tips_dir.glob("*.json"):
             try:
                 profile = TipProfile.from_json(
-                    file.read_text(encoding="utf-8"))
+                    _read_file_limited(file, MAX_TIPS_JSON_BYTES))
                 if self.store.is_denied(profile.tid):
                     # Operator-deleted profile still on disk (crash,
                     # restored backup, hand copy-back): unlink it,
@@ -994,7 +1041,8 @@ class VolunteerNode:
                     if existing is None or \
                             profile.updated_at > existing.updated_at:
                         self._tips[profile.author] = profile
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, OSError,
+                    RecursionError):
                 continue
 
     def publish_tips(self, profile: TipProfile) -> bool:
@@ -1094,14 +1142,16 @@ class VolunteerNode:
         for file in self._revocations_dir.glob("*.json"):
             try:
                 statement = RevocationStatement.from_json(
-                    file.read_text(encoding="utf-8"))
+                    _read_file_limited(
+                        file, MAX_REVOCATION_JSON_BYTES))
                 if not statement.verify():
                     continue
                 slots = self._revocations.setdefault(statement.author, {})
                 existing = slots.get(statement.kind)
                 if existing is None or statement.seq > existing.seq:
                     slots[statement.kind] = statement
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, OSError,
+                    RecursionError):
                 continue
 
     def publish_revocation(self, statement: RevocationStatement) -> bool:
@@ -1227,11 +1277,11 @@ class VolunteerNode:
         for file in self._retracts_dir.glob("*.json"):
             try:
                 statement = RetractStatement.from_json(
-                    file.read_text(encoding="utf-8"))
+                    _read_file_limited(file, MAX_RETRACT_JSON_BYTES))
                 if statement.verify():
                     self._retracts[statement.cid] = statement
-            except (ValueError, KeyError, TypeError,
-                    json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, OSError,
+                    RecursionError):
                 continue
 
     def publish_retract(self, statement: RetractStatement) -> bool:
@@ -1445,12 +1495,13 @@ class VolunteerNode:
                 continue
             try:
                 post = EncryptedPost.from_json(
-                    file.read_text(encoding="utf-8"))
+                    _read_file_limited(file, MAX_ENVELOPE_JSON_BYTES))
                 if self.store.refuses(post.cid):
                     file.unlink(missing_ok=True)
                 elif post.verify():
                     self._encrypted[post.cid] = post
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+            except (ValueError, KeyError, TypeError, OSError,
+                    RecursionError):
                 continue
 
     def publish_encrypted(self, post: EncryptedPost) -> bool:
@@ -1726,36 +1777,95 @@ class VolunteerNode:
         new = 0
         with self._admission_lock:
             for post in read_archive(path):
-                tombstone = self._retracts.get(post.cid)
-                if self.store.has(post.cid) \
-                        or self.store.is_denied(post.cid) \
-                        or (tombstone is not None
-                            and tombstone.author == post.author):
-                    continue
-                self.store.forget_pruned(post.cid)
-                if self.store.put(post):
-                    self._author_content_counts[post.author] = \
-                        self._author_content_counts.get(post.author, 0) + 1
+                if self._restore_post_locked(post) == "new":
                     new += 1
             for envelope in read_archive_envelopes(path):
-                tombstone = self._retracts.get(envelope.cid)
-                if self.store.is_denied(envelope.cid) \
-                        or (tombstone is not None
-                            and tombstone.author == envelope.author):
-                    continue
-                with self._state_lock:
-                    if envelope.cid in self._encrypted:
-                        continue
-                    self.store.forget_pruned(envelope.cid)
-                    _write_json_atomic(
-                        self._encrypted_dir / f"{envelope.cid}.json",
-                        envelope.to_json())
-                    self._encrypted[envelope.cid] = envelope
-                    self.store.record_first_seen(envelope.cid)
-                self._author_content_counts[envelope.author] = \
-                    self._author_content_counts.get(envelope.author, 0) + 1
-                new += 1
+                if self._restore_envelope_locked(envelope) == "new":
+                    new += 1
         return new
+
+    def _restore_post_locked(self, post: Post) -> str:
+        """Restore one verified post (caller holds the admission lock).
+
+        The per-item half of :meth:`restore_archive`, shared with
+        :meth:`restore_post_status` so a file restore and the local
+        app's import can never drift apart: the pruned memory is
+        lifted, an operator denial or the author's own tombstone
+        never is, and no admission quota is charged. "new",
+        "present", or "refused" ("invalid" only if the store door
+        disagrees with the caller's verification).
+        """
+        tombstone = self._retracts.get(post.cid)
+        if tombstone is not None and tombstone.author == post.author:
+            return "refused"
+        if self.store.has(post.cid):
+            return "present"
+        if self.store.is_denied(post.cid):
+            return "refused"
+        self.store.forget_pruned(post.cid)
+        status = self.store.put_status(post)
+        if status == "new":
+            self._author_content_counts[post.author] += 1
+        return status
+
+    def _restore_envelope_locked(self, envelope: EncryptedPost) -> str:
+        """Restore one verified envelope; the post rule, sealed.
+
+        Stored exactly as a published one (file, first-seen receipt,
+        author count) but not pushed live to subscribers — it
+        arrived by a local restore, not by gossip; peers pick it up
+        on the next sync. Caller holds the admission lock.
+        """
+        tombstone = self._retracts.get(envelope.cid)
+        if tombstone is not None \
+                and tombstone.author == envelope.author:
+            return "refused"
+        if self.store.is_denied(envelope.cid):
+            return "refused"
+        with self._state_lock:
+            if envelope.cid in self._encrypted:
+                return "present"
+            self.store.forget_pruned(envelope.cid)
+            _write_json_atomic(
+                self._encrypted_dir / f"{envelope.cid}.json",
+                envelope.to_json())
+            self._encrypted[envelope.cid] = envelope
+            self.store.record_first_seen(envelope.cid)
+        self._author_content_counts[envelope.author] += 1
+        return "new"
+
+    def restore_post_status(self, post: Post) -> str:
+        """Restore one post locally: "new"/"present"/"refused"/"invalid".
+
+        The archive-restore semantics of :meth:`restore_archive` for
+        a single item, with the truthful outcome that restore needs:
+        verified here, exempt from the anti-spam admission quota
+        (and charging none of it, so a new post by the same author
+        that hour is still admitted), pruned memory lifted, an
+        operator denial or the author's own tombstone still refused.
+
+        **In-process only — never wire this to a network route.**
+        The quota exemption and the truthful status are safe only
+        where the caller is already the machine's owner (the desktop
+        app importing the person's own work file on loopback); on a
+        public door they would be a spam lane and a denylist oracle,
+        exactly what ``POST /post`` refuses to be (F5). This node's
+        HTTP surface deliberately has no route to it.
+        """
+        if not post.verify():
+            return "invalid"
+        with self._admission_lock:
+            return self._restore_post_locked(post)
+
+    def restore_envelope_status(self, envelope: EncryptedPost) -> str:
+        """Restore one envelope locally; :meth:`restore_post_status`.
+
+        Same exemption, same refusals, same in-process-only rule.
+        """
+        if not envelope.verify():
+            return "invalid"
+        with self._admission_lock:
+            return self._restore_envelope_locked(envelope)
 
     def _forget_stored_author(self, author: str | None) -> None:
         """Drop one stored-content count (caller holds admission lock)."""

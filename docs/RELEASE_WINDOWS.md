@@ -185,3 +185,93 @@ folder. Wine limits, plainly: no Edge (the logged browser
 fallback is what ran, `python.exe` stood in for `pythonw.exe`),
 no SmartScreen. The own-window Edge path on real Windows 11
 remains the maintainer's retest, which is the final proof.
+
+2026-12-18, **0.2.1**: the accumulated reader and node fixes since
+0.2.0 (a lying node can no longer displace genuine cached copies,
+cache from older builds verified before display, archive
+import/export hardened, search stuffing and phrase-search costs
+bounded, surrogate poison documents refused, a slow status poll
+never blocks the node), plus this round's hostile-input and speed
+work — deeply nested or giant JSON refused cleanly at every wire
+and disk boundary instead of crashing a request, a sync round, an
+archive restore, or startup; bounded reads for the individual
+documents and fixed-shape files a node, the app, and the launcher
+load from their own folder — not every disk boundary is capped,
+and honestly so: the denylist and first-seen records, and a
+directory as a whole, legitimately grow with how much a node has
+held, so startup stays linear in the node's own files; the receipt
+record journaled so ingest is no longer quadratic; and the static
+mirror verifier now compares every page byte for byte against a
+re-rendering of the signed posts. Pin validation remains
+volunteer-node CLI only (`--pin-cid`/`--pin-author` are not in the
+desktop UI), and the mirror remains a proof of concept: no mirror
+button in the app, no volunteer mirrors, no registered name, no
+chain — see `docs/NODE_SUSTAINED_SITE.md`, whose limits are
+unchanged. Before publishing, hidden rigorous clients exercised the exact
+pre-release artifact and found real flaws, fixed in this release
+rather than shipped. Restoring your own work lost texts silently:
+sixty old posts by one author imported through the public door all
+answered "stored" while the embedded node kept twenty (its
+anti-spam quota), two hundred met the 120-a-minute ingress limit
+with eighty 429s on the person's own machine, and the reader
+announced everything imported anyway. The app now restores through
+a guarded local door (`POST /app/import-item`, see
+`docs/ANTI_SPAM.md`): signatures verified item by item, quota
+neither applied nor charged, denials and the author's own
+tombstone never lifted, and the reader counts and says how many of
+how many the node actually kept, with progress; sixty of sixty and
+two hundred with no 429 are pinned by tests, and a concurrent
+restore (four in flight, as the reader sends them) was verified
+end to end against the real app. A volunteer node's public surface
+is unchanged. The feed no longer refetches every text one by one on
+every opening: only content IDs the verified cache does not hold
+are fetched, eight at a time (measured on a mock node: 200 listed
+with 180 already known went from 200 sequential requests, about
+9.7 s, to 20 requests, about 0.5 s; fresh documents are still
+verified at the client boundary, and a known ID counts as held on
+the node's listing word alone). Search no longer retokenizes the
+whole archive per keystroke: prepared texts are cached by content
+ID with a short debounce (200 posts, about 107 ms per keystroke to
+0.43 ms warm; 2,000 posts, 762 ms to 2.74 ms; identical results,
+and the first cold search still tokenizes once). Node errors reach
+the person in plain Portuguese instead of raw English codes, an
+oversized body answers 413 instead of a misleading 502, a second
+click says plainly the program is already open, and the reader
+shows its version. Not fixed this round, plainly: startup still
+grows with the archive, restored items are not pushed to peers
+live (later sync rounds, at most 50 posts per round), and some
+local library error messages are not yet mapped to plain words.
+
+Frontend built fresh; installer
+`CypherStack-Setup-0.2.1.exe`, 11196019 bytes, SHA-256
+`26757e1a51567255c565901765b6f3af91d0ae73f844288ccce07733b8be5e25`;
+`cypherstack.pyz`, 676684 bytes, SHA-256
+`9b9a61f8f69b18febe11f542cdc57f03fbad3a16a01b319dc79054cda4f8fac0`.
+Full suite green in named blocks on this tree: 850 passed
+(224 + 189 + 306 non-release, 32 + 33 + 33 + 33 release,
+including the real-tree release scanner over the new reader
+bytes; four key-directory tests first refused a group-writable
+test scratch directory and passed on rerun in a private one), the
+frontend dist byte-identical before and after, and the exact
+`cypherstack.pyz` smoked as a user — `--version` prints 0.2.1, a
+fresh data folder starts with the network off and serves the
+reader over loopback. This sentence was filled in after that run;
+the hosted run on the published tree is the check that covers it.
+The final installer then got its own Wine rerun before publishing:
+silent install to the per-user folder with desktop and Start Menu
+shortcuts pointing at `pythonw.exe` + launcher, the launcher
+started the real app (ready file, HTTP 200 for the reader,
+`/app/network` with the network off, and `/info` reporting
+`cypherstack/0.2.1`, stable origin persisted), a second click
+reused the running app, `--stop` ended it, a restart came back on
+exactly the same port, and the uninstaller removed the program
+and shortcuts while preserving the data folder. Wine limits,
+plainly: no Edge (the logged browser fallback is what ran),
+`python.exe` stood in for `pythonw.exe`, no SmartScreen, and Wine
+is still not Windows. Still unsigned (SmartScreen may warn),
+Windows 11, amd64, network off by default, no live volunteer
+network, bootstrap, or discovery, no independent security review,
+no auto-update; the data folder is untouched by updating. The
+maintainer's real Windows 11 retest remains the final proof; the
+own-window Edge path has never been exercised on real Windows
+here.

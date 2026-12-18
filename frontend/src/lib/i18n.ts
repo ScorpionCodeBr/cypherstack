@@ -470,6 +470,25 @@ const pt = {
   'work.confirmBody': 'Assinatura conferida quer dizer que o texto é mesmo daquele autor — não quer dizer que é seu, nem que é bem-vindo. O espaço guardado neste computador é limitado: se importar, os textos mais antigos guardados aqui podem sair para caber, e todos os textos do arquivo serão oferecidos ao nó que este programa usa. Cancelar não muda nada.',
   'work.confirmYes': 'Importar mesmo assim',
   'work.cacheFailed': ' Atenção: não deu para guardar tudo neste computador (armazenamento cheio ou bloqueado). Os textos aparecem agora, mas podem não continuar aqui ao fechar o programa — guarde o arquivo.',
+  'work.importing': 'Importando… {done} de {total} textos.',
+  'work.importingCheck': 'Conferindo as assinaturas do arquivo…',
+  'work.importedNode': 'O nó guardou {n} de {total} textos, conferidos.',
+  'work.importedNode_one': 'O nó guardou 1 de {total} textos, conferido.',
+  'work.alreadyPresent': ' {n} já estavam lá.',
+  'work.alreadyPresent_one': ' 1 já estava lá.',
+  'work.notKept': ' {n} ficaram só neste aparelho — o nó não guardou, então não sincronizam com outros nós. Guarde o arquivo e tente importar de novo depois.',
+  'work.notKept_one': ' 1 ficou só neste aparelho — o nó não guardou, então não sincroniza com outros nós. Guarde o arquivo e tente importar de novo depois.',
+  'work.importedDone': ' Já está tudo em Ler.',
+  'advanced.version': 'CypherStack {version}',
+  'nodeError.rateLimited': 'muitos pedidos seguidos; espere um pouco e tente de novo',
+  'nodeError.verification': 'o texto não passou na conferência de assinatura do nó',
+  'nodeError.tooLarge': 'o texto é grande demais para esse nó',
+  'nodeError.invalid': 'o nó não aceitou o formato do texto',
+  'nodeError.forbidden': 'esse nó não aceita pedidos daqui',
+  'nodeError.notFound': 'esse nó não tem esse caminho (pode ser uma versão antiga)',
+  'nodeError.server': 'o nó teve um problema do lado dele; tente de novo em instantes',
+  'nodeError.generic': 'resposta {code} do nó ({detail})',
+  'nodeError.noDetail': 'sem detalhe',
   'bridge.title': 'Como você encontra um leitor, hoje',
   'bridge.body': 'Ainda não existe uma rede viva nem uma lista pública de nós — e não vamos inventar uma. O caminho real de hoje é este:',
   'bridge.step1': '1. Uma pessoa (você, uma amiga, um grupo) roda um nó voluntário alcançável pela internet e compartilha o endereço. O guia do nó explica como, passo a passo.',
@@ -928,6 +947,25 @@ const en: Record<MessageKey, string> = {
   'work.confirmBody': 'A checked signature means the text really is that author’s — not that it is yours, and not that it is welcome. The space kept on this computer is limited: if you import, the oldest texts kept here may leave to make room, and every text in the file will be offered to the node this program uses. Cancelling changes nothing.',
   'work.confirmYes': 'Import anyway',
   'work.cacheFailed': ' Careful: not everything could be kept on this computer (storage full or blocked). The texts show now, but may not still be here after closing the program — keep the file.',
+  'work.importing': 'Importing… {done} of {total} texts.',
+  'work.importingCheck': 'Checking the file’s signatures…',
+  'work.importedNode': 'The node kept {n} of {total} texts, checked.',
+  'work.importedNode_one': 'The node kept 1 of {total} texts, checked.',
+  'work.alreadyPresent': ' {n} were already there.',
+  'work.alreadyPresent_one': ' 1 was already there.',
+  'work.notKept': ' {n} stayed only on this device — the node did not keep them, so they do not sync with other nodes. Keep the file and try importing again later.',
+  'work.notKept_one': ' 1 stayed only on this device — the node did not keep it, so it does not sync with other nodes. Keep the file and try importing again later.',
+  'work.importedDone': ' Everything is already under Read.',
+  'advanced.version': 'CypherStack {version}',
+  'nodeError.rateLimited': 'too many requests in a row; wait a little and try again',
+  'nodeError.verification': 'the text did not pass the node’s signature check',
+  'nodeError.tooLarge': 'the text is too large for that node',
+  'nodeError.invalid': 'the node did not accept the text’s format',
+  'nodeError.forbidden': 'that node does not accept requests from here',
+  'nodeError.notFound': 'that node does not have that path (it may be an old version)',
+  'nodeError.server': 'the node had a problem on its side; try again in a moment',
+  'nodeError.generic': 'answer {code} from the node ({detail})',
+  'nodeError.noDetail': 'no detail',
   'bridge.title': 'How you find a reader, today',
   'bridge.body': 'There is no live network and no public list of nodes yet — and we will not invent one. The real path today is this:',
   'bridge.step1': '1. One person (you, a friend, a group) runs a volunteer node reachable over the internet and shares its address. The node guide explains how, step by step.',
@@ -979,4 +1017,43 @@ export function makeTranslator(lang: Lang): Translator {
     }
     return text
   }
+}
+
+/**
+ * A node's refusal in plain words, in the reader's language.
+ * Nodes answer in short English protocol phrases ("rate
+ * limited", "verification failed"); dropping one raw inside a
+ * Portuguese sentence tells a writer nothing. The known
+ * refusals map to what happened and, where there is one, what to
+ * do; an unknown one stays honest — the answer code and the
+ * node's own detail, trimmed — instead of being dressed up as
+ * something it may not be.
+ */
+export function plainNodeError(
+  t: Translator,
+  status: number | null,
+  error?: string,
+): string {
+  const detail = (error ?? '').toLowerCase()
+  if (status === 429 || detail.includes('rate limited')) {
+    return t('nodeError.rateLimited')
+  }
+  if (detail.includes('verification')) return t('nodeError.verification')
+  if (status === 413 || detail.includes('too large')) {
+    return t('nodeError.tooLarge')
+  }
+  if (status === 403 || detail.includes('forbidden')) {
+    return t('nodeError.forbidden')
+  }
+  if (status === 404 || detail.includes('not found')) {
+    return t('nodeError.notFound')
+  }
+  if (status === 400 || detail.includes('invalid')) {
+    return t('nodeError.invalid')
+  }
+  if (status !== null && status >= 500) return t('nodeError.server')
+  return t('nodeError.generic', {
+    code: status ?? '?',
+    detail: error?.slice(0, 120) || t('nodeError.noDetail'),
+  })
 }

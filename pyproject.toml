@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cypherstack"
-version = "0.2.0"
+version = "0.2.1"
 description = "CypherStack — the uncensorable Substack. Signed, content-addressed publishing on a volunteer-run network."
 license = { text = "MIT" }
 requires-python = ">=3.10"

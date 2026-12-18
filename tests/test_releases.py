@@ -549,7 +549,7 @@ def test_verify_rejects_wrong_format(tmp_path: Path) -> None:
 
 
 def test_read_version_from_real_pyproject() -> None:
-    assert read_version(REPO_ROOT) == "0.2.0"
+    assert read_version(REPO_ROOT) == "0.2.1"
 
 
 def test_version_must_agree_everywhere_it_is_declared(tmp_path: Path) -> None:
@@ -733,7 +733,7 @@ def test_assemble_refuses_to_wipe_folder_with_planted_manifest(
 
 
 def test_make_and_verify_cli_unsigned(tmp_path: Path) -> None:
-    out_dir = tmp_path / "release" / "0.2.0"
+    out_dir = tmp_path / "release" / "0.2.1"
     result = _run_cli(
         "make_release.py",
         "--out",
@@ -745,7 +745,7 @@ def test_make_and_verify_cli_unsigned(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "UNSIGNED" in result.stderr
     manifest = load_manifest(out_dir / MANIFEST_FILENAME)
-    assert manifest["version"] == "0.2.0"
+    assert manifest["version"] == "0.2.1"
     assert manifest["source_date_epoch"] == 1796322000
     assert manifest["files"], "release must contain files"
     assert verify_release_tree(out_dir, manifest) == []
@@ -767,7 +767,7 @@ def test_make_and_verify_cli_signed(tmp_path: Path) -> None:
     pub_file = tmp_path / "RELEASE_KEY.pub"
     pub_file.write_text(identity.public_key_hex + "\n")
 
-    out_dir = tmp_path / "release" / "0.2.0"
+    out_dir = tmp_path / "release" / "0.2.1"
     result = _run_cli(
         "make_release.py",
         "--out",

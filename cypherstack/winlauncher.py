@@ -100,7 +100,18 @@ _EDGE_RELATIVE = r"Microsoft\Edge\Application\msedge.exe"
 # opened or probed; a tampered ready/state file cannot point the
 # window at the network.
 _LOOPBACK_RE = re.compile(r"^http://127\.0\.0\.1:(\d{1,5})(/.*)?$")
-READY_TIMEOUT = 60.0
+# Cold start grows with the store (every held text is loaded and
+# verified before the ready file appears) and a slow, busy computer
+# multiplies it; 60 s could declare a large, healthy library dead.
+# Waiting longer costs a person whose app is truly stuck only time,
+# and a child that exits is still reported at once.
+READY_TIMEOUT = 120.0
+# Origin/state/ready files hold a port, an instance id and a URL:
+# a few hundred bytes each. This generous cap means a giant or
+# deeply nested file planted in the data folder is simply "no
+# usable state", never a memory load or a crash before the app
+# can start.
+MAX_STATE_BYTES = 64 * 1024
 # An app-window process that dies faster than this handed the
 # window to an already-running profile process; it did not close.
 _HANDOFF_GRACE = 3.0
@@ -209,8 +220,15 @@ def probe_app(url: str, timeout: float = 1.5) -> bool:
 
 def _read_json(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_STATE_BYTES + 1)
+        if len(raw) > MAX_STATE_BYTES:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        # RecursionError: json.loads recurses, so a file nested
+        # tens of thousands deep fits the byte cap; it is unusable
+        # state like any other corrupt file, never a crash.
         return None
     return data if isinstance(data, dict) else None
 
@@ -224,7 +242,7 @@ def _fetch_instance(url: str, timeout: float = 1.5) -> str | None:
         return None
     try:
         data = json.loads(answer[1].decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     instance = data.get("instance") if isinstance(data, dict) else None
     return instance if isinstance(instance, str) and instance else None

@@ -16,7 +16,8 @@ import {
   type Identity,
   type Post,
 } from './lib/crypto'
-import { defaultNodeUrl, NodeClient } from './lib/api'
+import { defaultNodeUrl, isOwnOriginNode, NodeClient } from './lib/api'
+import { sendWorkImport } from './lib/workImport'
 import { buildDemoPosts } from './lib/demoPosts'
 import { renderMarkdown } from './lib/markdown'
 import {
@@ -97,6 +98,7 @@ import {
 import {
   loadLang,
   makeTranslator,
+  plainNodeError,
   saveLang,
   type Lang,
   type MessageKey,
@@ -115,6 +117,10 @@ import {
   MAX_ARCHIVE_BYTES,
 } from './lib/archive'
 import logoUrl from './assets/logo.png'
+// The reader's own version, from the one place the release bumps
+// it — shown in the identity footer so a person reporting a
+// problem can say what they run, never typed twice.
+import { version as APP_VERSION } from '../package.json'
 
 /** The real doors out of the empty network — the site, the node
  *  guide and the public Discussions. No node of ours is invented. */
@@ -379,6 +385,18 @@ export default function App() {
   // in memory, per card.
   const [encryptedPosts, setEncryptedPosts] = useState<EncryptedPost[]>([])
   const [encryptedVerified, setEncryptedVerified] = useState<Map<string, boolean>>(new Map())
+  // What the feed holds right now, for the node load to reuse:
+  // everything here verified before it was shown, so a listed CID
+  // among it needs no second request (lib/api.ts). A ref, not a
+  // load dependency — a load that sets the feed must not retrigger
+  // itself.
+  const feedRef = useRef<{ posts: Post[]; locked: EncryptedPost[] }>({
+    posts: [],
+    locked: [],
+  })
+  useEffect(() => {
+    feedRef.current = { posts, locked: encryptedPosts }
+  }, [posts, encryptedPosts])
   // Revocation status per author key, resolved in this browser from
   // the signed statements themselves (never from the node's own
   // resolved status — a node is a witness, not an authority).
@@ -417,7 +435,21 @@ export default function App() {
   const showFollowedOnly = tab === 'following'
   const [notice, setNotice] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const activeQuery = tab === 'search' ? query : ''
+  // The search itself waits a breath after the last key: the
+  // prepared cache (lib/search.ts) made each search cheap, but
+  // re-ranking and redrawing a large library for every letter of
+  // a word still fights the typing. Clearing the box applies at
+  // once, so the empty page never lags behind the hand.
+  const [settledQuery, setSettledQuery] = useState('')
+  useEffect(() => {
+    if (!query.trim()) {
+      setSettledQuery('')
+      return
+    }
+    const timer = setTimeout(() => setSettledQuery(query), 150)
+    return () => clearTimeout(timer)
+  }, [query])
+  const activeQuery = tab === 'search' ? settledQuery : ''
   // The embedded app's network panel (lib/network.ts). Null until
   // /app/network answers with a real status: a dev server, a
   // remote node, or a static copy has no panel, and none is shown.
@@ -585,6 +617,13 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null)
   const [showKey, setShowKey] = useState(false)
   const [workMessage, setWorkMessage] = useState<string | null>(null)
+  // An import in flight: how many texts have settled of how many,
+  // so a large file shows it is working instead of a mute screen,
+  // and the file door stays shut until it finishes.
+  const [workImporting, setWorkImporting] = useState<{
+    done: number
+    total: number
+  } | null>(null)
   // A verified work file waiting for an explicit yes: it carries
   // another author's texts, or more than the bounded offline
   // cache holds, so merging it could push the oldest texts kept
@@ -746,7 +785,22 @@ export default function App() {
       // displace the genuine cached copy, which then survives as
       // cache-only below. fetchAllEncrypted holds envelopes to
       // the same rule.
-      const fetched = await client.fetchAllPosts()
+      //
+      // What this browser already holds verified — the offline
+      // cache, verified on load just below, and the feed on
+      // screen — goes in as known, so only CIDs held nowhere here
+      // are fetched, a few at a time: reopening the program used
+      // to re-ask the node for every text already on this
+      // computer, one request after another. A known CID the node
+      // no longer lists still survives as cache-only below, and
+      // forged bytes under a known CID are never even read.
+      const cachedPosts =
+        (await loadVerifiedCachedPosts(localStorage, verifyPost, firstSeen))
+          ?.posts ?? []
+      const fetched = await client.fetchAllPosts([
+        ...cachedPosts,
+        ...feedRef.current.posts,
+      ])
       // Honour author tombstones locally too: a node may still
       // serve a post its author retracted (an older node, or one
       // that refuses tombstones), and the offline cache may hold
@@ -794,12 +848,9 @@ export default function App() {
       // before some other node serves the post again. Bounded by
       // the post cache, whatever the listing claims.
       const fetchedCids = new Set(fetched.map((p) => p.cid))
-      // Verified on load, like everything displayed: a forged
-      // legacy entry neither triggers a tombstone fetch nor
-      // reaches the union or the save below.
-      const cachedPosts =
-        (await loadVerifiedCachedPosts(localStorage, verifyPost, firstSeen))
-          ?.posts ?? []
+      // cachedPosts above verified on load, like everything
+      // displayed: a forged legacy entry neither triggers a
+      // tombstone fetch nor reaches the union or the save below.
       for (const post of cachedPosts) {
         if (fetchedCids.has(post.cid) || !retractedCids.has(post.cid)) {
           continue
@@ -846,9 +897,6 @@ export default function App() {
       // merge used to be the one place a forged legacy envelope
       // was never judged, so it merged and re-saved unverified and
       // survived every later node under the victim's key.
-      const fetchedLocked = await client
-        .fetchAllEncrypted()
-        .catch(() => null)
       const cachedLocked =
         (
           await loadVerifiedCachedEncryptedPosts(
@@ -857,6 +905,9 @@ export default function App() {
             firstSeen,
           )
         )?.posts ?? []
+      const fetchedLocked = await client
+        .fetchAllEncrypted([...cachedLocked, ...feedRef.current.locked])
+        .catch(() => null)
       const locked =
         fetchedLocked === null
           ? cachedLocked
@@ -1341,7 +1392,7 @@ export default function App() {
         } else if (result.status === null) {
           setPublishMessage(t('notice.encNoNode'))
         } else if (result.error) {
-          setPublishMessage(t('notice.encRefused', { error: `HTTP ${result.status}: ${result.error}` }))
+          setPublishMessage(t('notice.encRefused', { error: plainNodeError(t, result.status, result.error) }))
         } else {
           setPublishMessage(t('notice.encNotHeld'))
         }
@@ -1364,7 +1415,7 @@ export default function App() {
         if (result.status === null) {
           setPublishMessage(t('notice.pubNoNode'))
         } else if (result.error) {
-          setPublishMessage(t('notice.pubRefused', { error: `HTTP ${result.status}: ${result.error}` }))
+          setPublishMessage(t('notice.pubRefused', { error: plainNodeError(t, result.status, result.error) }))
         } else {
           setPublishMessage(t('notice.pubNotHeld'))
         }
@@ -1867,6 +1918,10 @@ export default function App() {
   const importWork = async (file: File) => {
     // A newly chosen file supersedes one still waiting for a yes.
     setPendingWorkImport(null)
+    // Busy from the first moment: checking a large file's
+    // signatures takes a while, and a mute screen reads as stuck.
+    setWorkImporting({ done: 0, total: 0 })
+    setWorkMessage(null)
     try {
       if (file.size > MAX_ARCHIVE_BYTES) throw new Error('too large')
       const work = await parseArchive(await file.text())
@@ -1891,6 +1946,7 @@ export default function App() {
           lockedTotal > MAX_CACHED_ENCRYPTED)
       if (needsConfirmation) {
         setWorkMessage(null)
+        setWorkImporting(null)
         setPendingWorkImport({
           kept,
           keptLocked,
@@ -1901,6 +1957,7 @@ export default function App() {
       }
       await applyWorkImport(kept, keptLocked, work.refused)
     } catch {
+      setWorkImporting(null)
       setWorkMessage(t('work.failed'))
     }
   }
@@ -1908,10 +1965,17 @@ export default function App() {
   // The merging half of an import, reached only straight away for
   // the person's own texts within the caps, or after the explicit
   // yes above. Keeps the texts here whatever the node says, and
-  // offers them to the node best-effort so a later sync can carry
-  // them. A cache save that fails (quota, blocked storage) is
-  // said in the open: the texts show now, but may not survive
-  // closing the program, and "imported" alone would be a lie.
+  // offers them to the node counted (lib/workImport.ts): this
+  // program's own import door when the node is this computer's,
+  // which answers new / already there / refused per text instead
+  // of dropping a restore at the public anti-spam quota in
+  // silence, and the public publish door with its read-back
+  // counted anywhere else. The message says how many of how many
+  // the node actually holds; a text it did not keep lives only in
+  // this browser's bounded cache and syncs nowhere, and calling
+  // that "imported" was the lie this replaced. A cache save that
+  // fails (quota, blocked storage) is said in the open too: the
+  // texts show now, but may not survive closing the program.
   const applyWorkImport = async (
     kept: Post[],
     keptLocked: EncryptedPost[],
@@ -1927,16 +1991,34 @@ export default function App() {
     const locked = mergeEncryptedPosts(encryptedPosts, keptLocked, firstSeen)
     applyEncryptedPosts(locked)
     const lockedSaved = saveCachedEncryptedPosts(localStorage, locked, firstSeen)
-    const client = new NodeClient(effectiveNodeUrl)
-    for (const post of kept) await client.publish(post).catch(() => null)
-    for (const post of keptLocked)
-      await client.publishEncrypted(post).catch(() => null)
-    const n = kept.length + keptLocked.length
-    setWorkMessage(
-      t('work.imported', { n }) +
-        (refused > 0 ? t('work.refused', { n: refused }) : '') +
-        (!postsSaved || !lockedSaved ? t('work.cacheFailed') : ''),
-    )
+    const total = kept.length + keptLocked.length
+    setWorkImporting({ done: 0, total })
+    try {
+      const outcome = await sendWorkImport(
+        new NodeClient(effectiveNodeUrl),
+        kept,
+        keptLocked,
+        {
+          ownOrigin: isOwnOriginNode(effectiveNodeUrl),
+          onProgress: (done) => setWorkImporting({ done, total }),
+        },
+      )
+      setWorkMessage(
+        (total === 0
+          ? t('work.imported', { n: 0 })
+          : t('work.importedNode', { n: outcome.kept, total }) +
+            (outcome.alreadyPresent > 0
+              ? t('work.alreadyPresent', { n: outcome.alreadyPresent })
+              : '') +
+            (outcome.notKept > 0
+              ? t('work.notKept', { n: outcome.notKept })
+              : t('work.importedDone'))) +
+          (refused > 0 ? t('work.refused', { n: refused }) : '') +
+          (!postsSaved || !lockedSaved ? t('work.cacheFailed') : ''),
+      )
+    } finally {
+      setWorkImporting(null)
+    }
   }
 
   // Advanced only: point the reader at another node, or come back
@@ -3085,12 +3167,13 @@ export default function App() {
                     })}
                   </button>
                 )}
-                <label className="btn">
+                <label className="btn" aria-disabled={workImporting !== null}>
                   {t('work.import')}
                   <input
                     type="file"
                     accept="application/json,.json"
                     className="visually-hidden"
+                    disabled={workImporting !== null}
                     onChange={(e) => {
                       const file = e.target.files?.[0]
                       e.target.value = ''
@@ -3137,6 +3220,16 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+              )}
+              {workImporting && (
+                <p className="message progress" role="status">
+                  {workImporting.total > 0
+                    ? t('work.importing', {
+                        done: workImporting.done,
+                        total: workImporting.total,
+                      })
+                    : t('work.importingCheck')}
+                </p>
               )}
               {workMessage && (
                 <p className="message progress" role="status">{workMessage}</p>
@@ -3203,6 +3296,7 @@ export default function App() {
             </a>
             .
           </p>
+          <p className="hint">{t('advanced.version', { version: APP_VERSION })}</p>
         </footer>
         )}
       </div>

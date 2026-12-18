@@ -21,9 +21,9 @@
 <p class="eyebrow">Free publishing · open source</p>
 <h1>Publish under a pseudonym. <em>Ask no permission.</em></h1>
 <p class="lede">CypherStack lets you write and read <strong>with no account, no company in the middle, and no central delete button</strong>. You sign posts on your own computer; volunteer nodes can store and replicate copies.</p>
-<div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.0.exe" download>Download free for Windows · about 11 MB</a>
+<div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.1.exe" download>Download free for Windows · about 11 MB</a>
 <a class="btn btn-ghost" href="#how">See how it works</a></div>
-<p class="hero-note">Free, no account, no ads · version 0.2.0 · made for Windows 11 · nothing pre-installed · networking off by default. <a href="#download">How to check the file before running it</a></p>
+<p class="hero-note">Free, no account, no ads · version 0.2.1 · made for Windows 11 · nothing pre-installed · networking off by default. <a href="#download">How to check the file before running it</a></p>
 </div>
 <img class="logo" src="../logo.jpg" width="720" height="576" alt="CypherStack logo: a dark chrome scorpion before a circular emblem, with pink and cyan accents">
 </div></div>
@@ -56,7 +56,7 @@
 
 <section id="today"><div class="wrap">
 <h2>What exists today, really</h2>
-<p class="intro">This is already in the app and the public code — not a list of promises. The project has <strong>710 tests</strong> and is open source under the MIT license.</p>
+<p class="intro">This is already in the app and the public code — not a list of promises. The project has <strong>850 tests</strong> and is open source under the MIT license.</p>
 <div class="cards">
 <article class="card"><h3>Write, read, follow, search</h3><p>Publish posts, follow pseudonyms, and search what your app already holds. Your filters shape your reading, never anyone else's.</p></article>
 <article class="card"><h3>Locked posts</h3><p>An author can lock a post body with a key and share it through their own channel. A node storing the copy never receives that key.</p></article>
@@ -77,28 +77,28 @@
 <li><strong>Paid subscriptions are a design.</strong>Locked posts and direct tips exist; recurring paid subscriptions are not a finished product.</li>
 <li><strong>Lose the key, lose the pseudonym.</strong>There is no password reset, because no company holds your account.</li>
 <li><strong>The pseudonym is not a pen name yet.</strong>Today it is a code like anon-883200433010; the protocol has nowhere to keep a chosen name without breaking signatures yet. When it does, it will be announced — not faked.</li>
-<li><strong>It is young software.</strong>710 tests help, but they do not replace time in use or an independent security review. Keep copies of what you cannot lose.</li>
+<li><strong>It is young software.</strong>850 tests help, but they do not replace time in use or an independent security review. Keep copies of what you cannot lose.</li>
 </ul></div></section>
 
 <section id="download"><div class="wrap"><div class="download-box">
-<p class="version">Version 0.2.0</p><h2>Download CypherStack</h2>
+<p class="version">Version 0.2.1</p><h2>Download CypherStack</h2>
 <p class="intro" style="margin-bottom:30px">Free. An installer made for Windows 11 — on Windows 10 it was not tested by us and is not promised. You do not need to install anything else first or create an account to begin.</p>
-<div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.0.exe" download>Download for Windows · 0.2.0</a></div>
+<div class="actions"><a class="btn btn-primary" href="../download/CypherStack-Setup-0.2.1.exe" download>Download for Windows · 0.2.1</a></div>
 <div class="meta">
 <div><strong>Requirements</strong>Windows 11 (Windows 10 untested). Nothing pre-installed.</div>
 <!-- RELEASE: on republishing, replace MB, bytes and SHA-256 here and in ../index.html (data-release markers) -->
-<div><strong>Installer size</strong><span data-release="installer-mb">about 11 MB</span> (<code data-release="installer-bytes">11160568</code> bytes)</div>
+<div><strong>Installer size</strong><span data-release="installer-mb">about 11 MB</span> (<code data-release="installer-bytes">11196019</code> bytes)</div>
 <div><strong>Networking</strong>Off by default. Connect when you choose.</div>
 </div>
-<p><strong>Installer fingerprint (SHA-256):</strong><br><code data-release="installer-sha256">3443334f4fa3b96030017fef4d6eadbf6c2c85e97f33d962e935da503c926b22</code></p>
+<p><strong>Installer fingerprint (SHA-256):</strong><br><code data-release="installer-sha256">26757e1a51567255c565901765b6f3af91d0ae73f844288ccce07733b8be5e25</code></p>
 <div class="notice"><p><strong>How to check the SHA-256 on Windows, step by step (2 minutes):</strong></p>
 <ol><li>Download the installer and open the <strong>Downloads</strong> folder.</li>
 <li>Right-click an empty spot in the folder and choose <strong>“Open in Terminal”</strong>.</li>
-<li>Paste this command and press Enter:<br><code>certutil -hashfile CypherStack-Setup-0.2.0.exe SHA256</code></li>
+<li>Paste this command and press Enter:<br><code>certutil -hashfile CypherStack-Setup-0.2.1.exe SHA256</code></li>
 <li>Windows shows a string of letters and numbers. It must be <strong>exactly</strong> the fingerprint above (case does not matter). If one character differs, delete the file and do not run it.</li></ol></div>
 <div class="notice"><p><strong>A blue Windows warning may appear. That is expected.</strong></p>
 <p>The installer has no commercial digital signature yet, so SmartScreen may say “Windows protected your PC.” That alone does not prove the file is dangerous; it means Windows does not know this new program yet. If you downloaded it here, check the SHA-256 above and, if you want to continue, choose <strong>“More info”</strong> and then <strong>“Run anyway.”</strong> If the fingerprint does not match, do not run it.</p></div>
-<p class="alt">Prefer a single file and already have Python with the PyNaCl library? Download <a href="../download/cypherstack.pyz" download>cypherstack.pyz</a>. For most people, the Windows installer is the simple path.</p>
+<p class="alt">Prefer a single file and already have Python 3.10 or newer with the PyNaCl library? Download <a href="../download/cypherstack.pyz" download>cypherstack.pyz</a> (<code data-release="pyz-bytes">676684</code> bytes) and run <code>python3 cypherstack.pyz</code> in a terminal — without PyNaCl it will not start, and it says so. Its fingerprint (SHA-256):<br><code data-release="pyz-sha256">9b9a61f8f69b18febe11f542cdc57f03fbad3a16a01b319dc79054cda4f8fac0</code><br>For most people, the Windows installer is the simple path: no Python, no libraries.</p>
 </div></div></section>
 
 <section id="help"><div class="wrap help">

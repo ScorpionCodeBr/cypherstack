@@ -39,7 +39,7 @@ switch. Just keys, hashes, and volunteers.
   server: somebody serves each visit, nobody is the center. Design,
   honest limits, and a signed-mirror proof of concept that runs today.
 
-## Download — the installed app (0.2.0)
+## Download — the installed app (0.2.1)
 
 **[scorpioncodebr.github.io/cypherstack](https://scorpioncodebr.github.io/cypherstack/)**
 — a Portuguese-first Windows 11 installer, nothing to pre-install,
@@ -193,7 +193,7 @@ node count, computed from public gossip listings, never from
 tracking readers), and any
 volunteer can regenerate a static copy with `scripts/status_page.py`
 — see [`docs/STATUS_PAGE.md`](docs/STATUS_PAGE.md).
-768 Python tests passing; the frontend production build passes. The
+850 Python tests passing; the frontend production build passes. The
 protocol is implemented in Python and in TypeScript. It has had an
 internal adversarial review (by a separate agent that did not write
 the code under review — not an independent third-party review, a

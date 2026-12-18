@@ -167,3 +167,127 @@ def test_exact_term_and_and_semantics_unchanged(author):
     # A repeated exact term still scores per repetition.
     (result,) = index.search_scored("mesh mesh")
     assert result.score == 16
+
+
+# ---------------------------------------------------------------------------
+# Response-speed round (2026-12-18): folded-text memo, bisected prefix
+# ranges, query caps. The expected values below were captured from the
+# code BEFORE the fix, on this exact corpus — speed was not bought by
+# changing what matches, what it scores, or the order it returns in.
+# ---------------------------------------------------------------------------
+
+_EQUIVALENCE_SPECS = [
+    ("Café mesh network",
+     "The mesh, network! café café café meshing node_2x résumé",
+     ["mesh network", "café"], 1000),
+    ("Mesh-network diary",
+     "a mesh network and meshes. naive facade? naïve façade!",
+     ["mesh"], 2000),
+    ("File systems", "ﬁle systems and ﬁle systems; Straße und İstanbul",
+     ["files"], 3000),
+    ("Cooking", "recipes for cafe food, mesh strainer",
+     ["food", "cafe"], 4000),
+    ("Mesh", "mesh mesh mesh mesh", ["meshing"], 5000),
+    ("Résumé notes", "my resume and résumé, node_2 node_22",
+     ["career"], 6000),
+]
+
+# query -> [(title, score)], as the pre-fix code answered: accents,
+# phrases spanning punctuation and one-letter words, ligatures, ß,
+# dotted İ, prefixes over underscores and digits, AND, repetition.
+_EQUIVALENCE_EXPECTED = {
+    "cafe": [("Café mesh network", 10), ("Cooking", 5)],
+    "CAFÉ": [("Café mesh network", 10), ("Cooking", 5)],
+    '"mesh, network"': [("Café mesh network", 3)],
+    '"mesh network"': [("Café mesh network", 10),
+                       ("Mesh-network diary", 3)],
+    "mesh*": [("Mesh", 10), ("Mesh-network diary", 9),
+              ("Café mesh network", 9), ("Cooking", 1)],
+    "mesh* cafe": [("Café mesh network", 19), ("Cooking", 6)],
+    '"cafe mesh"': [("Café mesh network", 9)],
+    "meshing": [("Mesh", 4), ("Café mesh network", 1)],
+    "mesh mesh": [("Mesh-network diary", 16), ("Café mesh network", 16),
+                  ("Mesh", 12), ("Cooking", 2)],
+    '"ﬁle systems"': [("File systems", 9)],
+    "file": [("File systems", 5)],
+    "strasse": [],
+    "straße": [("File systems", 1)],
+    "node_2*": [("Résumé notes", 2), ("Café mesh network", 1)],
+    "zz*": [],
+    "a mesh": [("Mesh-network diary", 8), ("Café mesh network", 8),
+               ("Mesh", 6), ("Cooking", 1)],
+    '"a mesh"': [("Mesh-network diary", 3)],
+    '"mesh network" mesh* cafe': [("Café mesh network", 29)],
+    "cafe* network*": [("Café mesh network", 18)],
+    '"naive facade"': [("Mesh-network diary", 3)],
+    "résumé": [("Résumé notes", 5), ("Café mesh network", 1)],
+    "resume*": [("Résumé notes", 5), ("Café mesh network", 1)],
+    '"mesh-network"': [("Mesh-network diary", 6)],
+    "istanbul": [("File systems", 1)],
+}
+
+
+def test_speed_caches_return_exactly_what_the_old_code_returned(author):
+    index = SearchIndex([
+        Post.create(author, title, body, tags=tags, created_at=created)
+        for title, body, tags, created in _EQUIVALENCE_SPECS])
+    # Twice: the first pass fills the folded and sorted-term caches,
+    # the second is served from them, and both must agree with the
+    # pre-fix answers.
+    for _ in range(2):
+        for query, expected in _EQUIVALENCE_EXPECTED.items():
+            assert [(r.post.title, r.score)
+                    for r in index.search_scored(query)] == expected, query
+
+
+def test_fold_ascii_fast_path_is_the_general_path():
+    from cypherstack.search import fold
+    assert [fold(s) for s in ("ABC-123_!", "Café", "ﬁle", "İstanbul",
+                              "Straße", "ＡＢＣ", "é", "")] == \
+        ["abc-123_!", "cafe", "file", "istanbul", "straße", "abc", "e", ""]
+
+
+def test_query_over_the_caps_finds_nothing_never_a_truncated_and(author):
+    from cypherstack.search import MAX_QUERY_CHARS, MAX_QUERY_CLAUSES
+    index = SearchIndex([_honest(author)])
+    # At the caps the query still means what it says.
+    assert index.search("mesh " * MAX_QUERY_CLAUSES)
+    assert index.search("mesh" + " " * (MAX_QUERY_CHARS - 4))
+    # Over either, refused whole: dropping clauses from an AND would
+    # return posts the query excluded (here, one impossible clause
+    # hides past the cap).
+    assert index.search("mesh " * MAX_QUERY_CLAUSES + "zzzznope") == []
+    assert index.search("mesh" + " " * MAX_QUERY_CHARS) == []
+    started = time.perf_counter()
+    assert index.search('"ab" ' * 250_000) == []
+    assert index.search("word " * 100_000) == []
+    # The length check runs before any regex; before the cap these
+    # two parses alone took seconds.
+    assert time.perf_counter() - started < 1.0
+
+
+def test_caches_never_serve_a_removed_or_replaced_post(author):
+    import dataclasses
+    post = Post.create(author, "Alpha", "the mesh network",
+                       tags=["mesh"], created_at=1000)
+    index = SearchIndex([post])
+    assert index.search('"mesh network"') == [post]  # fills folded cache
+    assert index.search("mesh*") == [post]            # fills sorted terms
+    index.remove(post.cid)
+    assert index.search('"mesh network"') == []
+    assert index.search("mesh*") == []
+    # Re-adding the same CID with different text (the index contract:
+    # re-adding replaces) must not resurrect the old folded text or
+    # the old term list.
+    replaced = dataclasses.replace(post, title="Beta",
+                                   body="a quiet harbour", tags=["sea"])
+    index.add(replaced)
+    assert index.search('"mesh network"') == []
+    assert index.search("mesh*") == []
+    assert index.search('"quiet harbour"') == [replaced]
+    assert index.search("harb*") == [replaced]
+    # And a post added after a prefix search is found by the next one.
+    later = Post.create(author, "Gamma", "harbour lights",
+                        created_at=2000)
+    index.add(later)
+    assert {p.title for p in index.search("harb*")} == {"Beta", "Gamma"}

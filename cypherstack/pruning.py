@@ -59,6 +59,7 @@ same clock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -74,6 +75,26 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .store import ContentStore
 
 ARCHIVE_FORMAT = "cypherstack-archive/1"
+
+#: Byte cap on one archive line, checked while streaming, before
+#: the line is ever parsed. The same 2 MiB the node allows one post
+#: or envelope document on the wire (``node.MAX_POST_JSON_BYTES``;
+#: not imported — the node imports this module), and provably above
+#: anything this program exports: the largest plain post is a
+#: 256 KiB body whose every byte JSON-escapes to six, plus escaped
+#: title/tags and fields, under 1.6 MB; the largest envelope is
+#: 1 MiB of ciphertext base64-encoded (1,398,104 characters) plus
+#: the same small fields, under 1.45 MB. So no legitimate archive
+#: this program wrote can hold a refused line, while a 50 MB junk
+#: line is skipped by length instead of read and parsed whole.
+#: There is deliberately no cap on the archive *file*: a large
+#: restore is legitimate, exports may be split or not, and the
+#: reader streams line by line, so no line is ever held beyond
+#: this cap however long the file runs. The honest limits that
+#: remain: restore time is linear in the number of distinct lines,
+#: one line hash is remembered per distinct line, and the verified
+#: documents themselves are returned as a list, as before.
+MAX_ARCHIVE_LINE_BYTES = 2 * 1024 * 1024
 
 #: The canonical forms a pin may name: a prunable CID (a post or an
 #: encrypted envelope — the same forms ``store.is_valid_pruned_cid``
@@ -299,22 +320,67 @@ def write_archive(items: Sequence[PrunableItem], path: str | Path,
     return written
 
 
+def _bounded_archive_lines(fh):
+    """Yield archive lines within ``MAX_ARCHIVE_LINE_BYTES``, streaming.
+
+    ``readline`` is given a bound, so an oversized line is never
+    held whole: its first chunk already proves it too long, and the
+    rest is discarded in small chunks up to its newline, after
+    which the next line is read normally — one giant junk line
+    costs its own length in I/O, never memory, and never the valid
+    lines around it.
+    """
+    # Room for a full-size line plus its terminator (\r\n at most);
+    # a chunk that fills this without a newline is oversized.
+    bound = MAX_ARCHIVE_LINE_BYTES + 3
+    while True:
+        chunk = fh.readline(bound)
+        if not chunk:
+            return
+        if len(chunk) == bound and not chunk.endswith(b"\n"):
+            while chunk and not chunk.endswith(b"\n"):
+                chunk = fh.readline(64 * 1024)
+            continue
+        line = chunk.rstrip(b"\r\n")
+        if len(line) <= MAX_ARCHIVE_LINE_BYTES:
+            yield line
+
+
 def _archive_documents(path: str | Path):
     """Yield the JSON objects in an archive file, skipping junk lines.
 
     An archive is untrusted input, just like a peer's gossip:
-    malformed lines and non-objects never reach the parsers.
+    malformed lines and non-objects never reach the parsers. That
+    now covers the lines that used to abort the whole restore — a
+    line nested too deeply for the JSON parser (``RecursionError``
+    inside ``json.loads``, refused cleanly by
+    ``post.loads_strict_json``), a line that is not UTF-8 at all
+    (the old whole-file ``read_text`` raised on it), and a line
+    over ``MAX_ARCHIVE_LINE_BYTES`` — each skipped on its own, with
+    the valid posts around it kept. Signed documents are read
+    strictly, as on the wire: a duplicated key gets no second
+    reading. Identical lines are yielded once, by hash, before any
+    parsing: the same valid post pasted 5,000 times is parsed and
+    verified once, not 5,000 times.
     """
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict) and "cid" in data:
-            yield data
+    from .post import loads_strict_json
+
+    seen_lines: set[bytes] = set()
+    with Path(path).open("rb") as fh:
+        for raw in _bounded_archive_lines(fh):
+            raw = raw.strip()
+            if not raw:
+                continue
+            digest = hashlib.sha256(raw).digest()
+            if digest in seen_lines:
+                continue
+            seen_lines.add(digest)
+            try:
+                data = loads_strict_json(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(data, dict) and "cid" in data:
+                yield data
 
 
 def read_archive(path: str | Path) -> list["Post"]:
@@ -326,14 +392,24 @@ def read_archive(path: str | Path) -> list["Post"]:
     from .post import Post
 
     posts: list[Post] = []
+    verified: set[str] = set()
     for data in _archive_documents(path):
         if str(data.get("cid", "")).startswith("cs1-enc-"):
+            continue
+        # A CID already verified in this file is not verified again
+        # under a different spelling of the same line (identical
+        # lines never even reach here). Only *verified* CIDs are
+        # remembered: a forged line squatting on a CID must never
+        # block the genuine post further down the file.
+        if isinstance(data.get("cid"), str) \
+                and data["cid"] in verified:
             continue
         try:
             post = Post.from_dict(data)
         except (ValueError, KeyError, TypeError):
             continue
         if post.verify():
+            verified.add(post.cid)
             posts.append(post)
     return posts
 
@@ -348,14 +424,21 @@ def read_archive_envelopes(path: str | Path) -> list:
     from .encrypted import EncryptedPost
 
     envelopes = []
+    verified: set[str] = set()
     for data in _archive_documents(path):
         if not str(data.get("cid", "")).startswith("cs1-enc-"):
+            continue
+        # As in read_archive: verified CIDs only, so a forged line
+        # cannot squat on a genuine envelope's CID.
+        if isinstance(data.get("cid"), str) \
+                and data["cid"] in verified:
             continue
         try:
             envelope = EncryptedPost.from_dict(data)
         except (ValueError, KeyError, TypeError):
             continue
         if envelope.verify():
+            verified.add(envelope.cid)
             envelopes.append(envelope)
     return envelopes
 
