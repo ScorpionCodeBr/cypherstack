@@ -170,15 +170,22 @@ def main(argv: list[str] | None = None) -> int:
 
     policy = None
     if args.max_posts is not None or args.max_age_days is not None or args.max_bytes_mb is not None or args.pin_cid or args.pin_author:
-        policy = PrunePolicy(
-            max_posts=args.max_posts,
-            max_bytes=(args.max_bytes_mb * 1024 * 1024
-                       if args.max_bytes_mb is not None else None),
-            max_age_seconds=(args.max_age_days * 86400
-                             if args.max_age_days is not None else None),
-            pinned_cids=frozenset(args.pin_cid),
-            pinned_authors=frozenset(args.pin_author),
-        )
+        try:
+            # A pin that can never match — a character lost in a
+            # paste, a tip-profile ID — is a startup error here,
+            # before any pruning runs, never a pin counted in
+            # /info while the item it meant to keep is deleted.
+            policy = PrunePolicy(
+                max_posts=args.max_posts,
+                max_bytes=(args.max_bytes_mb * 1024 * 1024
+                           if args.max_bytes_mb is not None else None),
+                max_age_seconds=(args.max_age_days * 86400
+                                 if args.max_age_days is not None else None),
+                pinned_cids=frozenset(args.pin_cid),
+                pinned_authors=frozenset(args.pin_author),
+            )
+        except ValueError as exc:
+            parser.error(f"--pin-cid/--pin-author: {exc}")
 
     try:
         node = VolunteerNode(args.name, args.data, port=args.port,

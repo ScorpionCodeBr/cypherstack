@@ -5,6 +5,8 @@ Run with:  .venv/bin/python -m pytest tests/ -v
 
 import json
 import socket
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
@@ -505,3 +507,106 @@ def test_restore_archive_never_lifts_operator_deletion(author):
         fresh = VolunteerNode("m", Path(tmp) / "m", port=_free_port())
         assert fresh.restore_archive(archive) == 2
         assert fresh.encrypted_cids() == [envelope.cid]
+
+
+# ---------------------------------------------------------------------------
+# Pins are validated before they are believed (post-v1.0 maintenance)
+#
+# A pin used to be adopted exactly as typed: capitals, stray spaces,
+# one character lost in a paste, a tip-profile ID, or plain garbage
+# were all counted as pins in /info while matching nothing, so the
+# item the operator meant to keep forever was pruned on schedule.
+# An uppercase author pin was worse: the node normalized it for the
+# anti-spam exemption but not for pruning, so the author was trusted
+# and deleted at the same time.
+
+def test_malformed_pins_are_refused_not_counted(author):
+    post = _posts(author, 1)[0]
+    bad_cids = (
+        post.cid[:-1],                # one character lost in a paste
+        post.cid + "0",               # one character too many
+        "cs1-tip-" + "0" * 64,        # pruning never touches tips
+        "cs1-rev-" + "0" * 64,        # ... or revocations
+        "cs1-ret-" + "0" * 64,        # ... or tombstones
+        author.public_key_hex,        # an author key is not a CID
+        "not-a-cid", "", 42, None,
+    )
+    for cid in bad_cids:
+        with pytest.raises(ValueError):
+            PrunePolicy(max_posts=0, pinned_cids=frozenset({cid}))
+    bad_authors = (
+        author.public_key_hex[:-1], "alice", "g" * 64,
+        post.cid, "", 42, None,
+    )
+    for key in bad_authors:
+        with pytest.raises(ValueError):
+            PrunePolicy(max_posts=0, pinned_authors=frozenset({key}))
+    # Refused even with no limit set, so a limit added later cannot
+    # turn a silent typo into a deletion; and one bare string is
+    # not a collection of one-character pins.
+    with pytest.raises(ValueError):
+        PrunePolicy(pinned_cids=frozenset({"not-a-cid"}))
+    with pytest.raises(ValueError):
+        PrunePolicy(pinned_cids=post.cid)
+    # A well-formed pin for content not held yet stays legal:
+    # pinning ahead of arrival is the point of a pin.
+    ahead = PrunePolicy(max_posts=0,
+                        pinned_cids=frozenset({"cs1-" + "0" * 64,
+                                               "cs1-enc-" + "1" * 64}),
+                        pinned_authors=frozenset({"2" * 64}))
+    assert ahead.to_dict()["pinned_posts"] == 2
+    assert ahead.to_dict()["pinned_authors"] == 1
+
+
+def test_pin_spellings_normalize_and_actually_protect(author):
+    bob = Identity.generate()
+    post = _posts(author, 1, start=1000)[0]
+    envelope = _envelope(author, 2000)
+    other = _posts(bob, 1, start=3000)[0]
+    policy = PrunePolicy(
+        max_posts=0,
+        pinned_cids=frozenset({post.cid.upper(),
+                               f"  {envelope.cid}  ",
+                               post.cid}),  # same pin, two spellings
+        pinned_authors=frozenset({author.public_key_hex.upper()}))
+    assert policy.pinned_cids == frozenset({post.cid, envelope.cid})
+    assert policy.pinned_authors == frozenset({author.public_key_hex})
+    assert policy.to_dict()["pinned_posts"] == 2
+    # The pins protect, not merely count: only the unpinned post goes.
+    pruned = select_for_prune([post, envelope, other], policy, now=NOW)
+    assert pruned == [other]
+
+
+def test_uppercase_pinned_author_is_exempt_and_not_pruned(author):
+    post = _posts(author, 1, start=1000)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        node = VolunteerNode(
+            "n", Path(tmp) / "n", port=_free_port(),
+            prune_policy=PrunePolicy(
+                max_posts=0,
+                pinned_authors=frozenset(
+                    {author.public_key_hex.upper()})))
+        # One spelling, one meaning: trusted by anti-spam AND kept
+        # by pruning, never one without the other.
+        assert author.public_key_hex in \
+            node.admission_policy.exempt_authors
+        assert node.publish(post)
+        assert node.prune() == []
+        assert node.post_count() == 1
+
+
+def test_cli_refuses_a_malformed_pin_cleanly(tmp_path):
+    root = Path(__file__).resolve().parent.parent
+    for flag, value in (("--pin-cid", "cs1-" + "0" * 63),
+                        ("--pin-cid", "cs1-tip-" + "0" * 64),
+                        ("--pin-author", "alice")):
+        result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "run_node.py"),
+             "--data", str(tmp_path / "n"), "--port", str(_free_port()),
+             "--max-posts", "0", flag, value],
+            capture_output=True, text=True, timeout=30, cwd=root)
+        assert result.returncode != 0, (flag, value)
+        assert "Traceback" not in result.stderr
+        assert "--pin" in result.stderr
+        # Refused before serving or pruning anything.
+        assert "is up" not in result.stdout

@@ -102,8 +102,23 @@
   JSON-lines format, CID prefix tells them apart, envelope lines
   are ciphertext only and older readers skip them;
   `VolunteerNode.restore_archive` re-imports both, lifting pruned
-  memory but never an operator deletion). 26 tests in
-  `tests/test_pruning.py`.
+  memory but never an operator deletion). Hardened 2026-12-17
+  (post-v1.0 maintenance): a pin is validated before it is believed
+  — `--pin-cid`/`--pin-author` used to be adopted exactly as typed,
+  so capitals, stray spaces, one character lost in a paste, a
+  tip-profile ID or plain garbage were counted as pins in `/info`
+  while matching nothing, and the item the operator meant to keep
+  forever was pruned on schedule (an uppercase author pin was even
+  normalized for the anti-spam exemption but not for pruning, so
+  the author was trusted and deleted at the same time);
+  `PrunePolicy` now normalizes harmless spellings and refuses a pin
+  that can never match, even with no limit set, and `run_node.py`
+  reports it as a clean startup error before serving or pruning.
+  Limits: a well-formed pin for content not held yet stays legal
+  (pinning ahead of arrival is the point), so a well-formed but
+  wrong CID still protects nothing, and a 64-hex private seed
+  pasted as an author key is indistinguishable from a public key
+  by form alone. 30 tests in `tests/test_pruning.py`.
 - [x] Cross-implementation interop test: a post created by the Python
   library verifies in the TypeScript frontend and vice versa, in CI.
   Implemented 2026-12-08: `scripts/interop_check.py` + Node harness

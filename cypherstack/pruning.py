@@ -60,6 +60,7 @@ same clock.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +74,45 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .store import ContentStore
 
 ARCHIVE_FORMAT = "cypherstack-archive/1"
+
+#: The canonical forms a pin may name: a prunable CID (a post or an
+#: encrypted envelope — the same forms ``store.is_valid_pruned_cid``
+#: accepts) and an author key. Kept local so this module stays free
+#: of the document modules, as the store's own copies are.
+_PINNED_CID_RE = re.compile(r"^cs1-(?:enc-)?[0-9a-f]{64}$")
+_PINNED_AUTHOR_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _normalized_pins(pins, pattern: re.Pattern, what: str) -> frozenset[str]:
+    """Operator pins in canonical form, or a refusal naming the pin.
+
+    A pin is a promise that something will never be deleted, so a
+    pin that can never match must fail loudly at startup, not be
+    counted in ``/info`` while the item it was meant to keep is
+    pruned: one character lost in a paste, a tip-profile or
+    revocation ID (kinds pruning never touches), or plain garbage
+    all used to be accepted exactly as typed. Harmless spellings
+    are not typos, though — capitals and stray whitespace normalize
+    away, the same leniency reader input gets
+    (``post.normalize_author_hex``), so another spelling of a pin
+    is the same pin. Documents on the wire get no such leniency.
+    """
+    if isinstance(pins, (str, bytes)):
+        # One bare string would otherwise iterate as single
+        # characters, none of them a pin.
+        raise ValueError(f"{what} pins must be a collection of pins, "
+                         "not one string")
+    normalized = set()
+    for pin in pins:
+        cleaned = ("".join(pin.split()).lower()
+                   if isinstance(pin, str) else "")
+        if not pattern.match(cleaned):
+            shown = repr(pin)
+            if len(shown) > 90:
+                shown = shown[:87] + "..."
+            raise ValueError(f"not a {what} pin: {shown}")
+        normalized.add(cleaned)
+    return frozenset(normalized)
 
 
 class PrunableItem(Protocol):
@@ -117,6 +157,18 @@ class PrunePolicy:
                             ("max_age_seconds", self.max_age_seconds)):
             if value is not None and value < 0:
                 raise ValueError(f"{name} must not be negative")
+        # Pins are validated even when no limit is set: a pin typed
+        # today and a limit added next month must not turn a silent
+        # typo into a deletion. A well-formed pin for content this
+        # node does not hold yet stays legal — pinning ahead of
+        # arrival is the point of a pin.
+        object.__setattr__(self, "pinned_cids", _normalized_pins(
+            self.pinned_cids, _PINNED_CID_RE,
+            "post or encrypted-envelope CID (cs1- or cs1-enc- plus "
+            "64 hex characters)"))
+        object.__setattr__(self, "pinned_authors", _normalized_pins(
+            self.pinned_authors, _PINNED_AUTHOR_RE,
+            "author public key (64 hex characters)"))
 
     @property
     def is_empty(self) -> bool:

@@ -30,10 +30,19 @@ archival.
    ciphertext only; the archive never contains a decryption key
    (the node never sees one), so cold storage leaks nothing the
    network did not already carry.
-4. **Pins are absolute.** A pinned item (a post CID or an envelope
-   CID, `--pin-cid`) or a pinned author is never pruned, whatever
-   the limits say. An operator who cares about a particular author
-   or item can keep them forever.
+4. **Pins are absolute — and validated before they are believed.**
+   A pinned item (a post CID or an envelope CID, `--pin-cid`) or a
+   pinned author is never pruned, whatever the limits say. An
+   operator who cares about a particular author or item can keep
+   them forever. A pin that can never match — a character lost in
+   a paste, a tip-profile or revocation ID (kinds pruning never
+   touches), an author key given as a CID — is a startup error,
+   never a pin counted in `/info` while the item it meant to keep
+   is deleted; capitals and stray whitespace normalize away, so
+   another spelling of a pin is the same pin. Limits: a
+   well-formed pin for content this node does not hold yet stays
+   legal (pinning ahead of arrival is the point), so a well-formed
+   but wrong CID still protects nothing.
 5. **Honesty.** A node that prunes says so: its `/info` endpoint
    reports the policy (`max_posts`, `max_bytes`, `max_age_seconds`,
    pin counts), the pruned counts (`pruned_posts`,
