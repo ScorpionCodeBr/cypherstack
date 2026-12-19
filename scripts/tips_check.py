@@ -91,7 +91,7 @@ def main() -> int:
             return 1
         shutil.copy2(HARNESS, tmpdir / HARNESS.name)
         harness_result = subprocess.run(
-            ["node", str(tmpdir / HARNESS.name),
+            [shutil.which("node") or "node", str(tmpdir / HARNESS.name),
              str(tmpdir / "tips.js"), expected.tid, expected.signature,
              expected_empty.tid, expected_empty.signature],
             capture_output=True,
