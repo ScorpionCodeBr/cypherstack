@@ -31,6 +31,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -388,7 +389,7 @@ def build_frontend(repo_root: Path, epoch: int) -> None:
     env["SOURCE_DATE_EPOCH"] = str(epoch)
     print("building frontend (npm run build) ...")
     result = subprocess.run(
-        ["npm", "run", "build"],
+        [shutil.which("npm") or "npm", "run", "build"],
         cwd=repo_root / "frontend",
         env=env,
         capture_output=True,

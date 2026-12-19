@@ -145,7 +145,7 @@ def main() -> int:
             return 1
         shutil.copy2(HARNESS, tmpdir / HARNESS.name)
         harness_result = subprocess.run(
-            ["node", str(tmpdir / HARNESS.name), str(tmpdir / "search.js")],
+            [shutil.which("node") or "node", str(tmpdir / HARNESS.name), str(tmpdir / "search.js")],
             input=json.dumps(fixture),
             capture_output=True,
             text=True,

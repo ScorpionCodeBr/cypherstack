@@ -114,7 +114,7 @@ def main() -> int:
         shutil.copy2(HARNESS, tmpdir / HARNESS.name)
         harness_result = subprocess.run(
             [
-                "node",
+                shutil.which("node") or "node",
                 str(tmpdir / HARNESS.name),
                 str(tmpdir / "crypto.js"),
                 str(PYTHON_FIXTURE),

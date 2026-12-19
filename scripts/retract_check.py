@@ -144,7 +144,7 @@ def main() -> int:
         fixture_path = tmpdir / "fixture.json"
         fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
         harness_result = subprocess.run(
-            ["node", str(tmpdir / HARNESS.name),
+            [shutil.which("node") or "node", str(tmpdir / HARNESS.name),
              str(tmpdir / "retract.js"), str(fixture_path)],
             capture_output=True,
             text=True,
