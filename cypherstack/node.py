@@ -66,6 +66,8 @@ from .revocation import (KINDS as REVOCATION_KINDS, MAX_SEQ,
 from .publication import (is_author_hex, render_atom,
                           render_encrypted_post_page, render_post_page,
                           render_publication_page, render_rss)
+from .safety import (ContentFilter, export_denylist_bundle,
+                     import_denylist_bundle)
 from .status import (NetworkStatus, NodeSample, collect_status,
                      render_status_page)
 from .search import search_encrypted_posts
@@ -795,6 +797,8 @@ class VolunteerNode:
         self._admission = AdmissionLedger(
             base_policy,
             state_path=Path(data_dir) / ADMISSION_STATE_FILE)
+        self._data_dir = Path(data_dir)
+        self.content_filter = ContentFilter.load(self._data_dir)
         # Serializes check-quota-then-store so two concurrent
         # publishes cannot both slip past a cap, and quota is only
         # consumed by a post that is actually newly stored.
@@ -921,6 +925,10 @@ class VolunteerNode:
                 return "present"
             if self.store.refuses(post.cid):
                 return "refused"
+            if self.content_filter.match_reason(
+                title=post.title, body=post.body, tags=post.tags,
+            ) is not None:
+                return "refused"
             admitted_at = time.time()
             is_new_author = self._is_new_author(post.author)
             if not self._admission.admit(
@@ -938,6 +946,21 @@ class VolunteerNode:
             self._author_content_counts[post.author] += 1
         self._notify_ws_subscribers(post)
         return "new"
+
+    def set_content_filter(self, content_filter: ContentFilter) -> None:
+        """Replace and persist this node's local unwanted-content filter."""
+        with self._admission_lock:
+            self.content_filter = content_filter
+            content_filter.save(self._data_dir)
+
+    def export_denylist_bundle(self, *, reason: str = "illegal") -> dict:
+        """Export this node's local CID denylist as a portable JSON bundle."""
+        return export_denylist_bundle(self.store.denied_ids(), reason=reason)
+
+    def import_denylist_bundle(self, bundle: dict) -> int:
+        """Import a validated CID blocklist bundle into this node's store."""
+        with self._admission_lock:
+            return import_denylist_bundle(self.store, bundle)
 
     def _is_new_author(self, author: str) -> bool:
         """True when this node holds no post or envelope by ``author``
