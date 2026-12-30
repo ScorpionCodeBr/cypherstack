@@ -37,8 +37,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
-          python -m zipapp cypherstack -p "/usr/bin/env python3" -m "cypherstack.cli:main" -o dist-win/cypherstack.pyz
+          New-Item -ItemType Directory -Force -Path dist-win, stage | Out-Null
+          Copy-Item -Recurse -Force cypherstack stage/cypherstack
+          python -m zipapp stage -p "/usr/bin/env python3" -m "cypherstack.cli:main" -o dist-win/cypherstack.pyz
           $hash = (Get-FileHash dist-win/cypherstack.pyz -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path dist-win/cypherstack.pyz.sha256 -Value "$hash  cypherstack.pyz"
           $helpOut = python dist-win/cypherstack.pyz --help
