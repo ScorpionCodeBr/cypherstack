@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'cypherstack/**'
+      - 'packaging/windows/**'
+      - 'scripts/build_windows_installer.py'
       - 'tests/test_safety.py'
       - 'tests/test_cluster_pilot.py'
       - '.github/workflows/windows-verify.yml'
@@ -18,36 +20,115 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-verify:
-    name: Verify CypherStack & Portable Bundle on Windows
-    runs-on: windows-latest
+  build-windows-installer:
+    name: Build 64-bit CypherStack .exe & .pyz (amd64-unicode) via NSIS
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install dependencies and run native Windows cluster & safety tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install NSIS and build CypherStack Windows installer (.exe + .pyz)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis
+          makensis -VERSION
+          python3 scripts/build_windows_installer.py . dist-win
+          ls -lh dist-win/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cypherstack-windows-installer-verified
+          path: dist-win/*
+          retention-days: 30
+
+  windows-verify:
+    name: Install, Execute, Upgrade & Uninstall CypherStack .exe on Windows
+    needs: build-windows-installer
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Prevent CRLF conversion
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Download built CypherStack Windows installer & .pyz
+        uses: actions/download-artifact@v4
+        with:
+          name: cypherstack-windows-installer-verified
+          path: dist-win
+
+      - name: Verify SHA-256 and silently install, execute, upgrade, and uninstall .exe on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem "dist-win\*.sha256" | ForEach-Object {
+            $line = (Get-Content $_.FullName -Raw).Trim()
+            $parts = $line -split '\s+'
+            $expected = $parts[0].ToLowerInvariant()
+            $file = Join-Path "dist-win" $parts[1]
+            if (-not (Test-Path $file)) { throw "Missing artifact: $file" }
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1])" }
+            Write-Host "[OK] SHA-256 verified: $($parts[1])"
+          }
+
+          $exe = Get-ChildItem "dist-win\CypherStack-Setup-*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No CypherStack-Setup-*.exe found" }
+          Write-Host "Testing installer: $($exe.Name)"
+
+          $instDir = Join-Path $env:LOCALAPPDATA "Programs\CypherStackTest"
+          $userData = Join-Path $env:LOCALAPPDATA "CypherStack"
+          New-Item -ItemType Directory -Force -Path $userData | Out-Null
+          $sentinel = Join-Path $userData "sentinel_identity_keep.txt"
+          Set-Content -Path $sentinel -Value "user-identity-must-survive-uninstall"
+
+          # 1. Clean silent install
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "/S", "/D=$instDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Silent install failed ($($p.ExitCode))" }
+
+          # 2. Verify installed layout & registry
+          foreach ($rel in @("python\python.exe", "python\pythonw.exe", "cypherstack.pyz", "cypherstack_launcher.pyw", "Desinstalar.exe")) {
+            $full = Join-Path $instDir $rel
+            if (-not (Test-Path $full)) { throw "Expected installed file missing: $full" }
+          }
+          $reg = Get-ItemProperty "HKCU:\Software\CypherStack" -ErrorAction Stop
+          Write-Host "[OK] Installed to $($reg.InstallLocation)"
+
+          # 3. Execute bundled embedded Python + installed cypherstack.pyz + PyNaCl & safety check
+          $py = Join-Path $instDir "python\python.exe"
+          $pyz = Join-Path $instDir "cypherstack.pyz"
+          $ver = & $py $pyz --version
+          if ($LASTEXITCODE -ne 0) { throw "Installed cypherstack.pyz --version failed ($LASTEXITCODE)" }
+          & $py -c "import nacl.signing, cypherstack.safety as s; print('CYPHERSTACK_OK', hasattr(s, 'AdmissionPolicy'))"
+          if ($LASTEXITCODE -ne 0) { throw "Bundled Python failed PyNaCl / cypherstack.safety import" }
+          Write-Host "[OK] Bundled Python executed installed cypherstack.pyz + PyNaCl + safety cleanly: $ver"
+
+          # 4. Upgrade-in-place re-install
+          $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "/S", "/D=$instDir" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Upgrade-in-place install failed ($($p2.ExitCode))" }
+          Write-Host "[OK] Upgrade-in-place install succeeded"
+
+          # 5. Silent uninstall preserving user identity & texts
+          $u = Start-Process -FilePath (Join-Path $instDir "Desinstalar.exe") -ArgumentList "/S", "_?=$instDir" -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Silent uninstall failed ($($u.ExitCode))" }
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path $sentinel)) { throw "CRITICAL: User identity sentinel was deleted by uninstaller!" }
+          if (Test-Path "HKCU:\Software\CypherStack") { throw "Registry key HKCU:\Software\CypherStack was not removed" }
+          Write-Host "[OK] Silent uninstall removed program/registry and preserved user identity sentinel"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run native Windows cluster & safety tests
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           python -m pip install -e ".[dev]"
           python -m pytest tests/test_safety.py tests/test_cluster_pilot.py -v
-      - name: Build and verify portable zipapp bundle (.pyz) on Windows
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist-win, stage | Out-Null
-          Copy-Item -Recurse -Force cypherstack stage/cypherstack
-          python -m zipapp stage -p "/usr/bin/env python3" -m "cypherstack.cli:main" -o dist-win/cypherstack.pyz
-          $hash = (Get-FileHash dist-win/cypherstack.pyz -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -Path dist-win/cypherstack.pyz.sha256 -Value "$hash  cypherstack.pyz"
-          $helpOut = python dist-win/cypherstack.pyz --help
-          if ($LASTEXITCODE -ne 0) { throw "Portable cypherstack.pyz failed on Windows ($LASTEXITCODE)" }
-          $helpOut | Select-Object -First 5
-          Write-Host "[OK] Built and verified dist-win/cypherstack.pyz ($hash)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: cypherstack-windows-portable
-          path: dist-win/*
-          retention-days: 30
