@@ -25,11 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install NSIS and build CypherStack Windows installer (.exe + .pyz)
@@ -39,7 +39,7 @@ jobs:
           makensis -VERSION
           python3 scripts/build_windows_installer.py . dist-win
           ls -lh dist-win/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cypherstack-windows-installer-verified
           path: dist-win/*
@@ -55,10 +55,10 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download built CypherStack Windows installer & .pyz
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cypherstack-windows-installer-verified
           path: dist-win
@@ -122,7 +122,7 @@ jobs:
           if (Test-Path "HKCU:\Software\CypherStack") { throw "Registry key HKCU:\Software\CypherStack was not removed" }
           Write-Host "[OK] Silent uninstall removed program/registry and preserved user identity sentinel"
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
