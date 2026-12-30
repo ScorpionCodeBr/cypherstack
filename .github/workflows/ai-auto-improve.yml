@@ -2,7 +2,7 @@ name: AI Auto-Improve
 
 on:
   schedule:
-    - cron: '0 3 * * 4'
+    - cron: '0 9 * * 4,0'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +16,6 @@ jobs:
       setup_cmd: 'pip install -r requirements.txt && (cd frontend && npm ci)'
       build_cmd: '(cd frontend && npm run build)'
       test_cmd: 'python -m pytest tests/ -q && python scripts/demo.py'
-      auto_merge: false
+      auto_merge: true
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
