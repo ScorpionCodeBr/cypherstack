@@ -1,0 +1,51 @@
+name: Windows Native & Portable Bundle Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cypherstack/**'
+      - 'tests/test_safety.py'
+      - 'tests/test_cluster_pilot.py'
+      - '.github/workflows/windows-verify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cypherstack-windows-verify
+  cancel-in-progress: true
+
+jobs:
+  windows-verify:
+    name: Verify CypherStack & Portable Bundle on Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies and run native Windows cluster & safety tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install -e ".[dev]"
+          python -m pytest tests/test_safety.py tests/test_cluster_pilot.py -v
+      - name: Build and verify portable zipapp bundle (.pyz) on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          python -m zipapp cypherstack -p "/usr/bin/env python3" -m "cypherstack.cli:main" -o dist-win/cypherstack.pyz
+          $hash = (Get-FileHash dist-win/cypherstack.pyz -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path dist-win/cypherstack.pyz.sha256 -Value "$hash  cypherstack.pyz"
+          python dist-win/cypherstack.pyz --help | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { throw "Portable cypherstack.pyz failed on Windows" }
+          Write-Host "[OK] Built and verified dist-win/cypherstack.pyz ($hash)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cypherstack-windows-portable
+          path: dist-win/*
+          retention-days: 30
