@@ -4,6 +4,11 @@ Thank you for helping build a publishing network no one can shut down.
 There is no permission process here — that is the point. Pick something
 below and start.
 
+**Volunteer project — no bounties.** Contributions are voluntary.
+The project does not pay rewards or bounties to developers or to any
+other contributors, in any currency, and no payment is promised for
+a merged contribution.
+
 ## Ways to contribute
 
 - **Run a volunteer node.** The network needs many small nodes more

@@ -29,8 +29,10 @@ switch. Just keys, hashes, and volunteers.
   responsive layout with thumb-sized targets, and already-fetched
   posts cached locally so the reader works with no connection.
 - 💸 **[Voluntary tips for authors](docs/TIPS.md)** — authors publish
-  signed payment addresses and readers tip them directly, no
-  processor, no cut.
+  signed payment addresses and readers tip them directly, or pay by
+  any means the two sides agree on outside the protocol, fiat
+  included. The platform never pays authors, processes nothing, and
+  takes no cut.
 - 🔐 **[Optional encrypted posts](docs/ENCRYPTED_POSTS.md)** — an author
   locks a post's body behind a key they sell or share through their own
   channel; the title stays public, the node never sees the key.

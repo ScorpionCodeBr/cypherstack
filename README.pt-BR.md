@@ -32,8 +32,10 @@ derrubada. Apenas chaves, hashes e voluntários.
   layout responsivo com alvos de toque grandes e publicações já obtidas em
   cache local para leitura sem conexão.
 - 💸 **[Gorjetas voluntárias para autores](docs/TIPS.md)** — autores publicam
-  endereços de pagamento assinados e leitores enviam diretamente, sem
-  intermediário nem comissão.
+  endereços de pagamento assinados e leitores pagam diretamente, ou por
+  qualquer meio que os dois combinarem fora do protocolo, inclusive
+  dinheiro comum. A plataforma nunca paga autores, não processa nada e
+  não fica com comissão.
 - 🔐 **[Publicações criptografadas opcionais](docs/ENCRYPTED_POSTS.md)** — o
   autor bloqueia o corpo da publicação com uma chave vendida ou compartilhada
   em seu próprio canal; o título permanece público e o nó nunca vê a chave.

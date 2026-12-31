@@ -7,6 +7,24 @@ and no cut — the protocol never touches money, and nobody takes a
 percentage, because there is nobody to take it *for*. A post is always
 readable; tips are voluntary, and reading is never gated on paying.
 
+## Policy: the platform never pays
+
+- **The platform never pays authors.** CypherStack does not
+  remunerate writers — no salary, no revenue share, no grants, no
+  payout program, in any currency, through any channel.
+- **Remuneration, when it happens, is voluntary and direct.** A
+  reader who values a text may pay its author directly, reader to
+  author. Inside the protocol, that is the signed tip profile
+  described below. Outside the protocol, a reader and an author may
+  agree between themselves on any other means — another existing
+  cryptocurrency, or fiat money — and that arrangement is theirs
+  alone.
+- **The platform is neutral and touches nothing.** CypherStack does
+  not process, intermediate, custody, or take a cut of any payment,
+  inside or outside the protocol. A payment agreed outside the
+  protocol is not a platform feature and creates no obligation for
+  the platform or for any node operator.
+
 ## The profile
 
 A tip profile is a separate signed document, not a post: the post
