@@ -829,7 +829,7 @@ class VolunteerNode:
         self._ingress_lock = threading.Lock()
         # Unauthenticated /sync trigger: cooldown + single flight (F1).
         self.sync_cooldown_seconds = SYNC_COOLDOWN_SECONDS
-        self._last_sync_trigger = 0.0
+        self._last_sync_trigger: float | None = None
         self._sync_trigger_lock = threading.Lock()
         # Public status page cache (v1.0, see status.py): computing
         # status polls every configured peer, so unauthenticated
@@ -3628,8 +3628,9 @@ class VolunteerNode:
                         return
                     with node._sync_trigger_lock:
                         now = time.monotonic()
-                        if now - node._last_sync_trigger < \
-                                node.sync_cooldown_seconds:
+                        if (node._last_sync_trigger is not None
+                                and now - node._last_sync_trigger <
+                                node.sync_cooldown_seconds):
                             self._send_json(
                                 {"error": "sync rate limited"}, status=429)
                             return

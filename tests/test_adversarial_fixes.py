@@ -380,6 +380,22 @@ def test_f1_http_body_cap_rate_limit_and_sync_cooldown(tmp_path, author):
         node.stop()
 
 
+def test_f1_sync_cooldown_allows_first_trigger_at_low_monotonic_uptime(
+        tmp_path, monkeypatch):
+    clock = {"now": 5.0}  # < SYNC_COOLDOWN_SECONDS (30.0), as on freshly booted VMs
+    monkeypatch.setattr(node_module.time, "monotonic", lambda: clock["now"])
+    node = _live_node(tmp_path)
+    try:
+        first, _ = _http("POST", f"{node.base_url}/sync", b"")
+        second, _ = _http("POST", f"{node.base_url}/sync", b"")
+        assert (first, second) == (200, 429)
+        clock["now"] += node.sync_cooldown_seconds + 1.0
+        third, _ = _http("POST", f"{node.base_url}/sync", b"")
+        assert third == 200
+    finally:
+        node.stop()
+
+
 # -- F7: tips/directory future-pinning and internal peers ---------------------
 
 def test_f7_future_tips_cannot_pin_addresses(tmp_path, author):
